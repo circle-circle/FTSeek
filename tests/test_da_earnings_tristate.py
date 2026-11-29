@@ -92,6 +92,28 @@ def _collected(earnings=_MISSING, ts=_TS, n_bars=3):
     return col
 
 
+@pytest.fixture(autouse=True)
+def _pin_srcstatus_off():
+    """§42 测试隔离: 本模块验正交开关(财报三态), 字节对比基线为 pre-srcstatus 备份
+    (bak 无 srcstatus 代码). 生产 DA_SOURCE_STATUS_FULL 激活后若不钉死 OFF, live 渲染
+    会增 dict 源状态行 ⇒ 与 bak 比较假失败. 钉死正交开关=标准隔离, 非掩盖回归:
+    srcstatus 增量由 test_da_srcstatus_full.py＋67 份真实 checkpoint 探针专验 (隔离 67/67).
+    """
+    if L is None:
+        yield
+        return
+    old = getattr(C, "DA_SOURCE_STATUS_FULL", None)
+    C.DA_SOURCE_STATUS_FULL = False
+    try:
+        yield
+    finally:
+        if old is None:
+            if hasattr(C, "DA_SOURCE_STATUS_FULL"):
+                del C.DA_SOURCE_STATUS_FULL
+        else:
+            C.DA_SOURCE_STATUS_FULL = old
+
+
 def _render(col, fix, input_full=None):
     old = getattr(C, "DA_EARNINGS_TRISTATE", None)
     old_full = getattr(C, "DA_INPUT_FULL", None)

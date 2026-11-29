@@ -66,6 +66,28 @@ def _collected(n, zero_volume=False, zero_close_at=None):
             "kline": bars, "_timestamp": 1764200000.0}
 
 
+@pytest.fixture(autouse=True)
+def _pin_srcstatus_off():
+    """§42 测试隔离: 本模块验正交开关(短K N/A), 字节对比基线为 pre-srcstatus 备份
+    (bak 无 srcstatus 代码). 生产 DA_SOURCE_STATUS_FULL 激活后若不钉死 OFF, live 渲染
+    会增 dict 源状态行 ⇒ 与 bak 比较假失败. 钉死正交开关=标准隔离, 非掩盖回归:
+    srcstatus 增量由 test_da_srcstatus_full.py＋67 份真实 checkpoint 探针专验 (隔离 67/67).
+    """
+    if L is None:
+        yield
+        return
+    old = getattr(C, "DA_SOURCE_STATUS_FULL", None)
+    C.DA_SOURCE_STATUS_FULL = False
+    try:
+        yield
+    finally:
+        if old is None:
+            if hasattr(C, "DA_SOURCE_STATUS_FULL"):
+                del C.DA_SOURCE_STATUS_FULL
+        else:
+            C.DA_SOURCE_STATUS_FULL = old
+
+
 def _render(col, fix, input_full=None):
     """在指定开关态下渲染整段 prompt (helper 调用时读 config, monkeypatch 即生效)."""
     old = getattr(C, "DA_SHORTK_NA", None)
