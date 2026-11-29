@@ -293,3 +293,130 @@ n=0**（含 11-27 下午盘）⇒ 与补丁效力一致。样本仅 ~1.5 个交�
   blob 对比 `git hash-object <file>` vs `git rev-parse origin/main:<file>`；沙箱
   /tmp/merge_probe1.*（identical 未跟踪仍拒）/merge_probe2.*（different 拒）。
 - 未做：真多线程压测、新变异测试（引原批 4 变异红→还原凭据 + 今日 148 绿）、合并动作。
+
+## 10. 缺口二 A3 独立性合同：四类真值表已固定（2026-11-29 续批，只读，归一化待裁②）
+
+### 10.1 范围与方法
+
+兑现另一 agent 方案缺口二「**先固定**正常挑战/备用挑战/同模型自辩/缺字段四类真值表，
+**再**归一独立性合同」的**前半**（真值表）。归一化属行为变更，须影子先行 + 用户裁②，
+本轮**零行为变更、不注册影子、不合并、不改阈值/补分**。
+
+- 三层按真实管线顺序 **merge → gate/adapter** 镜像（gate/adapter 消费 merge 输出，
+  含 merge 改判后的 direction/score 与 debate_outcome 文案）。
+- 镜像逐字对照行号（2026-11-29 读自仓外 skill 本体 `/root/.hermes/skills/deep-stock-analysis/scripts/`，
+  **只读未改**）：`debate_state.py:31-58`（classify 优先级 1-8，ABSTAIN 先于 AGREE）；
+  `llm_synth.py:3210-3217`（agreed 归一，DA_DEBATE_STATE_FIX 默认 1）、`3224`（sd）、
+  `3293-3305`（升级谓词）、`3306-3330`（SKIP 文案）、`3331-3347`（真反向）；
+  `signal_gate.py:386-435`（live conf/tier）、`414-422`（B2 抑制）；`adapter.py:191-254`。
+- 新脚本 `scripts/deb20261129_a3_truth_table.py`（stdlib、print-only、glob+json 只读、
+  不 import app.*、不连 OpenD/LLM/订单/拉数据）。Part A 合成枚举（score=7/conf0=中/state_fix=1）；
+  Part B 历史发生数与 §3 同窗（10-28→11-27，22 天，742 checkpoint）。
+- **镜像保真已对真实行抽验**：R8 US.CAT 10-28（confidence=中高、outcome="✅ 2模型一致(SKIP)"、
+  agreed=False/state=ANALYST_SKIP）、R7 US.BA 10-29（明确反对文案/state=ABSTAIN）、
+  R6 US.BABA 10-28（合法弃权文案/score=8）字段逐字吻合。
+
+### 10.2 四类定义（+ 两个边界态）
+
+| 类 | tier | fb | sd | 说明 |
+|---|---|---|---|---|
+| C1 正常挑战 | primary | F | F | T1 deepseek-v4.1-flash |
+| C2 备用挑战 | fallback_independent* | T | F | T2 kimi-k2.6 / T3 glm-5.2（换家族） |
+| C3 同模型自辩 | self_debate | T | T | T4 主模型 qwen（末位兜底） |
+| C4 缺字段 | None/缺 | 缺→F | 缺→F | 历史行/非标准写入侧；三层 .get 默认 False |
+| C0 无_debate | — | — | — | 挑战者全失败 `llm_synth:2671` 不 merge / `_fallback_synthesize:3619`→SKIP |
+
+- 打标来源：`llm_synth:3073` sd **无条件写**、`3076` fb **仅非 primary 写**（故 T1 正常缺
+  fb 键，非异常）；tier 自 v0.83/09-23 无条件写。C4 当前活代码成功路径**不产生**（sd 恒写）；
+  窗内 tier=None n=0、sd 键缺 n=0、fb 键缺 n=0。
+
+### 10.3 三层合同现状（独立性轴 / agreed 谓词 / 效应）
+
+| 层 | 独立性轴 | 同向升级谓词 | 效应 |
+|---|---|---|---|
+| merge `llm_synth:3293` | **¬sd** | `(agreed ∨ verdict=="AGREE")` | conf_map 升 1 档 + outcome"✅2模型一致" |
+| gate `signal_gate:395` | **¬fb** | `(agreed ∨ "AGREE"∈outcome.upper())` | 数值 +0.20 → tier |
+| adapter `adapter:218` | **¬fb** | `(agreed ∨ "AGREE"∈outcome.upper())` | 数值 +0.20；score 差衰减 adapter-only(242-243) |
+
+- **gate 内部轴不一致**：同向用 ¬fb(393)，SKIP-DISAGREE 抑制用 **¬sd**(414-422)。
+- **子串死代码**：gate/adapter 的 `"AGREE"∈outcome` 当前恒不命中（outcome 文案全中文无
+  ASCII AGREE；`llm_synth:3316-3321` 注释明示并**禁止写 DISAGREE 入文案**以免子串误命中）。
+  故有效谓词实际只剩 `agreed`。
+- **两套独立输出**：gate decision_conf/tier(386-435) 与 adapter voting_result confidence
+  均从 0.50 起算（gate 386 / adapter 207），**不读 merge 中文 confidence 档**；后者另落
+  raw_instruction/llm_self_conf 记录。**D1 分歧即 merge 中文档升而 gate/adapter 数值 conf 平。**
+- gate v2 P0 影子(505-535，record-only 非 live) 同向 PARTIAL_AGREE +0.10 亦用 **¬fb** 轴；
+  若将来转正，其独立性轴选择须与归一化合同一致（属另一待裁项，本轮不动）。
+
+### 10.4 真值表（4 类 × 8 关系，合成枚举；格式 M升/G conf·tier/A conf）
+
+| 关系 | C1 正常 | C2 备用 | C3 自辩 | C4 缺字段 | 分歧 |
+|---|---|---|---|---|---|
+| R1 同向 AGREE | Y/0.70优/0.70 | **Y/0.50中/0.50** | N/0.50中/0.50 | Y/0.70优/0.70 | **D1**(C2) |
+| R2 同向 PARTIAL(raw=T) | N/0.50中/0.50 | N/0.50中/0.50 | N/0.50中/0.50 | N/0.50中/0.50 | — |
+| R3 同向 DISAGREE | N/0.50中/0.50 | N/0.50中/0.50 | N/0.50中/0.50 | N/0.50中/0.50 | — |
+| R4 真反向小分差 | N/0.35差/0.35 | N/0.35差/0.35 | N/0.35差/0.35 | N/0.35差/0.35 | — |
+| R5 真反向大分差→SKIP | N/0.50SKIP/0.50 | N/0.50SKIP/0.50 | N/0.60SKIP/0.50 | N/0.50SKIP/0.50 | D2 余波(C3,不可执行) |
+| R6 合法弃权 | N/0.70优/0.50 | N/0.70优/0.50 | N/0.70优/0.50 | N/0.70优/0.50 | **①**gate-only 抬升 |
+| R7 DISAGREE+SKIP | N/0.50中/0.50 | N/0.50中/0.50 | **N/0.70优/0.50** | N/0.50中/0.50 | **D2**(C3) |
+| R8 双 SKIP+verdict=AGREE | **Y**/0.50SKIP/0.50 | **Y**/0.50SKIP/0.50 | N/0.50SKIP/0.50 | **Y**/0.50SKIP/0.50 | **D3**(C1/C2/C4,不可执行) |
+
+探针（固定 score=7/conf0=中，另注除外）：
+- **②score 差衰减**（C1/R1，7 vs 3）：G=0.70优 / A=**0.685**（adapter −(4−3)×0.015，gate 无）。
+- **legacy 回滚**（state_fix=0，R2 PARTIAL raw=T）：C1 Y/0.70优/0.70、C2 **Y/0.50中/0.50（D1 再现）**、C3 N/0.50中/0.50。
+- **C0 无_debate**：三层一致 0.50/SKIP，无独立性问题。
+
+### 10.5 三个分歧 cell + 两个已知非独立性差异
+
+- **D1 同向 AGREE × C2**：merge 升（¬sd，T2/T3 换家族视为独立，09-18 设计意图）/
+  gate+adapter 不升（¬fb，P1 07-10 旧轴）。同一指令中文档升而数值 conf 平。**历史 n=0。**
+- **D2 DISAGREE+SKIP × C3**：gate B2 抑制用 ¬sd ⇒ T4 自辩**反而被 score/10 抬升**（0.70/优），
+  T1/T2/T3 被抑制（0.50/中）；adapter 全 0.50。gate 同向轴(¬fb)与 B2 轴(¬sd)内部不一致。
+  **历史 T4 臂 n=0**（窗内 self_debate tier=0）；D2 总人群 23=T1 21+T2/T3 2，均被抑制（无分歧物化）。
+- **D3 双 SKIP+verdict=AGREE（第二谓词轴）**：merge 谓词含 `verdict=="AGREE"` 析取 ⇒
+  agreed=False(ANALYST_SKIP) 仍升中文档（实例 US.CAT 10-28 confidence=中高）；gate/adapter
+  子串死代码 ⇒ 不升。方向 SKIP 不可执行。**历史 n=184，可执行 0。**
+- **① 合法弃权 gate 抬升 vs adapter 中性**（已知，gate 注释 381-385 自认）：全类，score≥6
+  时实际改 conf/tier，窗内 **n=108**。非独立性轴问题，是 gate↔adapter 弃权分支差异。
+- **② score 差衰减 adapter-only**（已知）：同向全类，diff>3 时 A 比 G 低 (diff−3)×0.015。
+- **子串死代码隐患**：若未来 outcome 文案含 DISAGREE/PARTIAL_AGREE，`"AGREE"∈outcome` 变 True
+  ⇒ 同向 ¬fb 类白捡 +0.20。merge 3316-3321 已设防，但合同本身脆弱。
+- **legacy 回滚轴**：DA_DEBATE_STATE_FIX=0 ⇒ agreed=bool(raw∨verdict==AGREE)，PARTIAL raw=T
+  升级；窗内敏感行 **n=221**（10-23 修复的保护人群）。回滚会重新引入 D1(C2) 并放大升级面。
+
+### 10.6 历史发生数（与 §3 同窗，复核 + 新增）
+
+- 742 checkpoint：tier primary 737 / fallback_independent 5 / self_debate 0 / tier=None 0；C0 n=0。
+- 5 笔 fallback **全挑战者 SKIP**（R6 合法弃权 3 + R7 DISAGREE+SKIP 2）⇒ **D1 n=0**（复核 §3）。
+- **D2 人群 23**（T1 21 / T2/T3 2），**T4 臂 0**。
+- **D3 184** 全 (SKIP,SKIP,AGREE)，**可执行 0**（复核 §3）。
+- ① score≥6 合法弃权 **108**；legacy 敏感 **221**。
+- **结论：三个独立性分歧 cell 的历史物化数全为 0**（D1=0、D2-T4=0、D3 可执行=0）。
+  A3 是合同正确性/未来鲁棒性问题，**不是已量到的盈利杠杆或已发生的错误分级**。与 §3/§8 一致。
+
+### 10.7 归一化合同 DRAFT（待裁②，本轮零行为变更、不注册影子）
+
+- **单一独立性函数（建议）**：`independent = tier ∈ {primary, fallback_independent,
+  fallback_independent_nonthinking}`；tier 缺时回退 `¬fb`（保守处理 C4 历史行，避免
+  pre-09-18 伪独立被当独立）。sd 存在时等价 ¬sd，但对缺字段更稳健。
+- **单一 agreed 谓词**：`state == "AGREE"`（classify_debate 归一），删 merge 的
+  `verdict=="AGREE"` 析取与 gate/adapter 的 `"AGREE"∈outcome` 子串（消除 D3 与死代码隐患）。
+- **gate B2 抑制轴统一**到同一独立性函数（消除 D2 内部不一致）。
+- **方向选择须裁**：统一到 merge 语义（¬sd，T2/T3 独立）⇒ D1 cell gate/adapter 改为升级
+  （供给增加，但理由是合同正确**非供给目标**）；统一到 fb ⇒ B2 改为也抑制 T4（T4 行为变更）。
+  两方向都改行为，须影子量化分级分布 + 用户裁，**不以增加供给为目标**。
+- **若推进**：影子先行（record-only 对照现/归一 conf/tier），n≥30 ∧ ≥10 交易日，
+  判据=分级分布差异 + 供给 + edge，停止=不可解释账实异常；D1/D2-T4 发生数 0 ⇒ **优先级可降**，
+  不必为修而修。本轮不实施、不注册、不改阈值/补分。
+
+### 10.8 裁决与凭据
+
+- **真值表已固定**（四类 × 八关系 × 三层 + 两边界态 + 两已知差异 + legacy 回滚轴），
+  **历史发生数已量**（三 cell 物化 0）。归一化属行为变更，待用户裁②（含第二谓词轴与 B2 轴）；
+  优先级可降（发生数 0）。本节不改变 §1–§9 任何裁决；缺口一合并待裁①、MAT/EXT 12-21 §6
+  待裁③ 处置不变。
+- **凭据**：新脚本 `scripts/deb20261129_a3_truth_table.py`（stdlib/print-only/glob+json 只读/
+  不 import app.*/不连 OpenD/LLM/订单/拉数据）；复跑 → `/tmp/a3_truth_table.log`（提交前复跑
+  `_precommit.log` diff identical）；`py_compile`+`check_undefined_names`+`check_stale_index_guard` rc0；
+  镜像保真抽验 R8 US.CAT 10-28 / R7 US.BA 10-29 / R6 US.BABA 10-28 字段逐字吻合。
+- **未做**：归一化实施、影子注册、多线程/新变异、DB join 复算（§3 已做 sanity 89.2%）。
