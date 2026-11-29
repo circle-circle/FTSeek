@@ -892,3 +892,44 @@ framing 不准确，§13.3「推荐路径甲」过于乐观，须勘误。** 零
   execution_tca Phase 0→PERM **未改**（须用户裁）；注册表**零写入**；A 类逐项六面本批未重跑（引 11-14 定论）。
   无 app/config/.env/注册表/crontab 改动、无重启、无订单/LLM/OpenD/拉数据；DB 未触。他人 WIP（38 项）未触碰未提交。
 - **回滚**：`git revert` 本 commit（纯 .md，无服务回滚）。
+
+## 16. Canary 重跑根因闭合（2026-11-29 续批，只读）：注入身份哈希=验收器仪表 bug，非生产安全问题；真实安全 kill 条件 32/32 全过
+
+### 16.1 结论（先给判断）
+
+- 承接用户「按照建议继续」→ 兑现 §14.4 ask6（canary 重跑，优先）。重跑最近完整交易日 **11-27** 到 **/tmp**（零生产写：`paid_calls=0`／`db_writes=False`／`production_write=False`）。
+- 表面 `status=WARN`／`canary_pass=False`，但**唯一驱动是 32× `injection_hash_mismatch`**（`canary_issues` 32 条全是它，non-hash=0）。经代码＋时间线＋32/32 实证三重取证＝**验收器仪表 bug**（`expected_injection_hash` 多算一个 `status` 键），**不是生产注入安全问题**。
+- 真实 RFC-208 安全 kill 条件 **32/32 全过**：`grounding_ok`（ungrounded_event_count=0）／`role_event_ids_consistent`（role_none_with_event_ids_count=0）／`prompt_hash_not_baseline`（注入确改 prompt）／`as_of_match`／`brief_id_match`／`status_match`；`valid_card_rate=1.0`／`price_geometry_rate=1.0`／`research_complete_rate=0.96875`。无任何其它安全 check 为 false。
+- claim 质量（unsupported_claim_count=34／valuation_contradiction_count=31）是 **record-only**（`claim_validation.affects_canary_pass=False`／`gate_visible=False`／`record_only=True`），只驱动 `evidence_quality_pass=False`＋WARN，**永不触 canary_pass／Gate／订单**（脚本 31-33／125-127／1579-1581 行明写，assembly 显式跳过 claim_codes）。
+- **处置：不翻注入 flag、不改注册表、不单方改代码、不刷生产 latest.json**。仪表坏时刷新会写入假 `canary_pass=False`，可能被误读成生产安全回归；现生产产物仍是 11-13 的 PASS（陈旧但非假）。保留 /tmp 证据，呈裁仪表修复。
+
+### 16.2 根因取证（代码＋时间线＋实证三重）
+
+- **代码分歧**：生产 `EventContextLoad.identity()`（`app/event_stream/da_prompt_injection.py:156-165`）=**7 键** {contract_version, enabled, injected, reason, brief_id, as_of, valid_until}，**无 status**；验收器 `expected_injection_hash()`（`scripts/da_event_inject_report.py:461-486`）=**8 键**，**多 status**（478-482 行）。`_hash_identity`=sha1(json sort_keys, separators=(",",":"), ensure_ascii=False)[:12]，多一键必改哈希。生产 240／327 行 `injection_hash=_hash_identity(load.identity())` 确认 stored 由 7 键 identity 写下。
+- **设计意图站生产侧**：生产模块 docstring（22-26 行）明写注入身份=「contract version + brief_id + as_of + valid_until + **outcome**」，且「**Writer status flips between OK and ALREADY_CURRENT do not change content identity**」⇒ status 按设计**必须排除**。验收器 docstring 谎称「Contract copied from identity … + status + …」，与生产代码＋设计**双矛盾**。
+- **时间线解 puzzle（11-13 为何过）**：两文件同生于 commit `1773403c6`（**2026-11-14 10:34**，`--diff-filter=A` 仅此一笔），此后两函数均未改（`-L` 各仅 1 笔）。11-13 通过产物（generated 11-13T14:23Z）**早于**该 commit，其 metrics schema **根本无 injection_hash_mismatch 检查**⇒ 该检查是 11-14 新引入、自引入后**从未对生产跑过**（验收器末跑 11-13，16 天停摆）⇒ 坏重导从未被 caught。
+- **32/32 实证**（`/tmp/canary_hash_probe_1129.py`）：对 11-27 全部 32 checkpoint，生产 7 键哈希 == stored injection_hash **32/32**；验收器 8 键哈希 != stored **32/32**；**去掉 status 一键即修复全部 32**，零异常。全局哈希同值 `91dcbd0b103f`（身份故意 symbol-independent，docstring 24-26 行；per-symbol 内容由 `section_hash` 另覆盖）。样例 US.AMD：stored=`91dcbd0b103f`=prod7；can8=`37167d6bb851`。
+- **canary_pass 逻辑**：1587 行 `canary_pass = not canary_issues`；`metadata_ok=False`→blocking **仅由** hash mismatch 触发（1203-1204 行），无任何其它安全 check 为 false（逐 symbol 探针确认）。
+
+### 16.3 精确修复提案（呈裁，未执行；仪表-only，零生产行为变更，零安全覆盖损失）
+
+- **修复方向定为「验收器去 status」**，不是「生产加 status」：生产 identity() 是写下全部 stored 哈希的活合同，加 status 会改未来注入哈希＋违反「status flip 不改身份」设计＋使历史 checkpoint 失配。验收器是应匹配生产的仪表。
+- **最小 diff**（`scripts/da_event_inject_report.py:461-486`）：从 `expected_injection_hash` 的 identity dict 删除 `"status": (...)` 整段（478-482 行）；docstring 把「+ status +」改为「+ outcome（status 不入哈希，另由 status_match 独立校验）」。
+- **零安全覆盖损失**：status 一致性已由验收器 `status_match` 独立 check（1188-1193 行，ctx.status==brief.status，本批 32/32=True）覆盖；哈希去 status 不丢任何校验。
+- **修后预期**（已 /tmp 模拟）：`canary_issues=[]`⇒ **canary_pass=True**；`evidence_quality_issues` 仍 87⇒ `evidence_quality_pass=False`⇒ **status 仍 WARN**（record-only 质量）。**与 11-13 通过产物同形**（11-13 即 status=WARN／canary_pass=True）。
+- **属行为变更（监控合同）**：仍走影子先行＋落档＋一次一变量；本批不 unilateral 改，呈用户裁后执行＋重跑＋（获批后）刷生产产物。
+
+### 16.4 诚实局限（重跑本身的缺口，与仪表 bug 分开）
+
+- **control kill 条件未验证**：本次未带 `--control`（`control.enabled=False`），rate-drop-vs-control（>5pp）**既未过也未败＝未验证**；须同 raw control 回放才能核。
+- **单日 n=32，日轴未达**：毕业须 ≥30 对 ∧ ≥10 ET 日 ∧ post-fee 经济评估；本次仅 11-27 单日，**day 轴未满足**，修后 canary_pass=True 也**不等于毕业**，更不等于盈利证明（`economic_value_claimed=False`）。
+- **record-only 质量 WARN 持续**：unsupported_indicator_claim（MACD/KDJ/CCI/BOLL 等）＋valuation_contradiction（material_deviation/undisclosed_estimators/small_peer_sample）是真实存在的审议质量观察，**非仪表 bug**，修哈希后仍 WARN；属 RFC-208 记录层，不阻生产，但是「DA 审议质量」的独立待改进信号（与本 DEB §3 A3 独立性、原始方案「不靠 LLM 更聪明」取舍呼应）。
+- **16 天监控停摆是独立治理缺口**：验收器＋姊妹 `da_event_preexecute_shadow` 均 on-demand 无 cron，末跑 11-13；即便仪表修好，仍须接 cron 或纳入结算前检，否则「监控停摆」复发（§14 已揭）。
+
+### 16.5 凭据 / 验证 / 未验证 / 回滚
+
+- **凭据**：`/tmp/canary_rerun_1129/latest.json`＋`_stdout.log`（重跑 rc1，status=WARN／canary_pass=False，32×hash_mismatch，paid_calls=0／db_writes=False／production_write=False）；`/tmp/canary_hash_probe_1129.py`＋`.log`（32/32 实证）；代码 `da_prompt_injection.py:156-165/22-26/240/327`、`da_event_inject_report.py:461-486/1188-1204/1587`；commit `1773403c6`（11-14）；生产 11-13 产物 `data/shadow/da_event_prompt_canary/latest.json`（status=WARN／canary_pass=True，无 hash 检查）。本节纯追加（§0–§15.5 逐字不动）；handoff prepend。
+- **验证**：32/32 探针实跑 rc0 与 log 一致（prod7==stored 32/32，can8!=stored 32/32，去 status 修全部，零异常）；canary_issues non-hash=0 实证；control.enabled=False／claim_validation.record_only=True 磁盘真值；DEB git diff 纯追加删除行=0、handoff prepend。
+- **未验证/未做**：仪表修复**未改代码**（呈裁）；生产 latest.json **未刷**（仍是 11-13 产物，避免写假 False）；control 回放**未跑**；多日 day 轴**未攒**；post-fee 经济**未评**；注册表**零写入**；无 app/config/.env/注册表/crontab 改动、无重启、无订单/LLM/OpenD/拉数据；DB 未触（验收器 db_writes=False）。他人 WIP（38 项）未触碰未提交。
+- **回滚**：`git revert` 本 commit（纯 .md，无服务回滚）。
+- **呈裁（累积 §13.4 五项＋§14.4 ask6/7＋§15.3）**：新增 **ask8＝批准验收器去 status 仪表修复**（最小 diff，零生产行为变更，零安全覆盖损失）→ 修后重跑（带 control）→ 获批刷生产产物 → 接 cron 防再停摆；canary 毕业仍须 day 轴＋post-fee，非本批可结。
