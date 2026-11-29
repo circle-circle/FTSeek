@@ -420,3 +420,61 @@ n=0**（含 11-27 下午盘）⇒ 与补丁效力一致。样本仅 ~1.5 个交�
   `_precommit.log` diff identical）；`py_compile`+`check_undefined_names`+`check_stale_index_guard` rc0；
   镜像保真抽验 R8 US.CAT 10-28 / R7 US.BA 10-29 / R6 US.BABA 10-28 字段逐字吻合。
 - **未做**：归一化实施、影子注册、多线程/新变异、DB join 复算（§3 已做 sanity 89.2%）。
+
+## 11. 缺口一合并执行 + 优化空间普查闭合（2026-11-29 续批，用户「授权你完善优化」）
+
+### 11.1 授权与执行
+
+- 用户「授权你完善优化」→ 按 §9 建议方向执行 **fix→main 合并**。merge `cf08f1c7e`
+  （双亲 main `9dac65aee` + fix `a8948d333`），经临时 worktree `/tmp/ftseek-merge-20261129`
+  提交推送 `origin/main`（`9dac65aee..cf08f1c7e`）。
+- §9 所述「所有者先处置 3 个未跟踪 ADR 文件」阻断经 **worktree 路线消解**：不触碰所有者 WIP；
+  C 批 handoff 自述同款 worktree 推 main 先例。主 checkout HEAD/WIP（38 项）原样，
+  服务 active/running 启动时刻 11-28 18:00:53 CST 未变（**无重启**）。
+
+### 11.2 安全证据链（零部署行为变更）
+
+- main 侧 since merge-base `244705657` 仅 4 文件（ADR 三件套 + handoff）**零 app/**。
+- **时间线疑点澄清**：`e09487efd` commit 时刻 18:03:04 晚于服务启动 18:00:53，但其 app/ 文件
+  mtime 17:51:31–43 **早于**启动 ⇒ 重启加载的是该批工作区状态，commit 是事后记录；
+  `d10df98da` mtime 02:52；`e09487efd..HEAD` 零 app/ commit；工作区 app/==HEAD
+  ⇒ **运行代码 == HEAD app/ == 合并内容**，合并纯 SSOT 对齐。
+- 合并树 vs 分支 diff 仅 4 个 main 侧文件，app/tests/scripts/config **逐字节一致**。
+- 主 checkout 全家族 **148 passed**（`/tmp/merge_20261129_family_primary.log`）。
+  worktree 内 1 红 = `test_main_uses_tail_objective` 打开未跟踪生产库 `data/ftseek_us.db`
+  在干净 worktree 不存在（**环境因非代码回归**；未复制/软链生产库入 worktree，conftest 守卫防生产写）。
+- handoff 冲突解析：保留双方时间倒序，C 批 03:50 插入 18:05 与 02:57 之间；
+  412 = 分支 411 + main 独有 1，union-superset **零丢失**，无残留标记。
+
+### 11.3 优化空间普查闭合（「优化」的诚实结论）
+
+本轮普查安全非冗余优化空间，结论 = **受限，无新解锁盈利杠杆**：
+
+- **成本/执行杠杆已被现役 RFC 覆盖**，贸然介入 = 撞车/重复：RFC-152（TCA spread 影子）/
+  153（fade-short 开盘追价 cap）/163（入场滑点影子）/185（reprice quote-age 门）。
+- `entry_cost_decomposition_latest.json`（n34，已核实）：exec→fill **−0.9bps ∧
+  execution_optimal=true** ⇒ 限价 vs 市价已证伪（④段无可回收）；open→exec **+36.3bps** =
+  唯一可回收段但由 RFC-153/163 覆盖；prev_close→open +57.1bps 不可回收（隔夜跳空）。
+- `execution_tca_latest.json`（11-19，已核实）：gate_passed=false（filled 9<30、2 日<10）
+  样本不足；planned_to_exec 121.84bps、exec_to_fill −3.14bps。
+- **A3 归一化（②）**：§10 三 cell 历史物化 0 ⇒ 合同正确性非盈利杠杆，优先级可降；
+  正式本体在仓外只读 skill（`/root/.hermes/...`），live 影子须改该体 = 受阻，须所有者授权。
+- **MAT（③）**：§5 数据 BLOCKED（EFA/TLT/GLD 日线全缺）+ 预算包络 $1668 vs $10000
+  差一个数量级；12-21 §6 与 EXT 竞争 C1/KR4 不并行。
+- ⇒ 唯一已审查 PASS/就绪/零部署行为变更动作 = **本合并（已执行）**。其余杠杆均 gated，
+  不新增门/不调阈值/不造第二套 MOM。
+
+### 11.4 剩余裁决与日历（不变）
+
+- ② A3 归一化影子：优先级可降（发生数 0）；须仓外 skill 本体修改授权 + 影子先行 + 用户裁。
+- ③ 12-21 §6：MAT 命题包 vs EXT 盘前复活，竞争 C1/KR4，不并行。
+- 日历：11-30 KR1 结算（不顺延）/ 12-02 RFC-213 首切片 / 12-15 MOM 再平衡 / 12-21 §6。
+- 合并后状态：fix 分支 handoff 比 main 多本条记录（正常，下次合并平凡冲突）；
+  3 个未跟踪 ADR 文件仍留主 checkout（main 已跟踪逐字节相同内容，所有者可安全处置，本 agent 不动）。
+
+### 11.5 凭据与回滚
+
+- **凭据**：merge `cf08f1c7e`；本节纯追加（§0–§10 逐字不动）；handoff prepend 本条；
+  无 app/config/.env.us/注册表/crontab 改动，无重启，无订单/LLM/OpenD/拉数据。
+- **回滚**：`git revert -m 1 cf08f1c7e`（main，纯 SSOT 对齐，运行服务不受影响）；
+  本节 `git revert` 本 commit（纯 .md）。
