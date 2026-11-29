@@ -1316,3 +1316,74 @@ e. **单独再确认后**才刷生产 latest.json（当前仍 11-13 陈旧）；
 - **验证**：py_compile rc0；探针逐字（OBSERVING/PERM/eval_on_demand=True/recheck_after=''/一致性 0/check_mounting execution_tca=0/KR4 core=5/PERM 20）；48 passed；stash 隔离复跑；DEB git diff --numstat 删除=0、grep -c '^-[^-]'=0；handoff prepend。
 - **未验证/未做**：ask7/Tier1/s1+thesis/Tier4/ask9 层 2 **未执行**（逐项待裁）；Phase1 点差门**未提案**（仍占未来 C1，须另立 RFC＋预注册＋用户批准）；层 2 staged 工程退役未启动（12-05 周检锚点）；budget_p3_sizing 悬空＝既有另项未修；仓外周检 skill 本体未直读；KR4 最终合规判属用户官方结算。无重启（live 路径不消费 execution_tca status）；他人 WIP（38 项）未触碰未提交。
 - **回滚**：git revert 本 commit（2 .py＋DEB＋handoff）；采集未停故无采集回滚；config 未动；数据产物未删。**定性反转披露**：本项反转 11-14 KEEP5 实质取舍（放弃 Phase0 作为毕业门实验的定性），非免费腾位；Phase1 仍占未来 C1、不自动消失。
+
+## §25 ask7 可执行批准项就绪（预案，未执行）：_count_samples 复合 distinct 计数修复——唯一变异＝`distinct:` 分支解析复合键（~+8 行）＋新单测文件；零判据/min_n/状态机/其他计数分支改动
+
+> 承接用户「继续」（有界只读，§21 先例）→把 §22.2 ask7 整理为可一键批准项。**本节只读取证＋预案，未改码/未写注册表/未调 refresh_counts/未重启。** 推荐顺序第三项（§22.6：ask9 层 1✅→execution_tca✅→**ask7**→Tier1→s1/thesis→Tier4→ask9 层 2）。
+
+### 25.1 取证（bug 机理＋磁盘真值＋唯一复合用户＋消费方＋影响面）
+
+- **bug 精确位**（app/playbook/shadow_registry.py:5418-5430，`.jsonl` 块内 `distinct:` 分支）：`fld=s.count_mode.split(":",1)[1]` 把整串 `"(date_et,symbol,exit_reason)"` 当**单字段名**⇒`row.get(fld)`=None⇒`seen={None}`⇒`seen.discard(None)`⇒**恒 0**。
+- **磁盘真值**（data/shadow/exit_session_window_shadow.jsonl 实读）：4 行 0 坏行，date_et/symbol/exit_reason 三字段全在，**4 个不同元组**＝(11-05, US.ALB, SL_BREAKEVEN)/(11-11, US.NET, SL_TRAIL_LOCK)/(11-16, US.PDD, SL_TRAIL_LOCK)/(11-25, US.BABA, SL_TRAIL_LOCK)。修前真实 `_count_samples` 探针＝**0**（/tmp/ask7_probe_1129.log）。
+- **唯一复合用户**：全注册表 16 个 `distinct:` 用户，复合键仅 exit_session_window（:4489；条目 :4476-4500，min_n=20，created 2026-11-04，stale_expected=True，eval_on_demand=True，no_adjudication_reason=''）；其余 15 个均标量（ts_et/collected_at/trade_id/date/decision_id/et_date/intent_id/stop_order_id）。
+- **修前基线＋内联模拟**（不改文件，带 `.jsonl` 后缀守卫）：仅 exit_session_window **0→4**，其余 15 项逐项不变（ofi 5168/gap_alignment 820/fee_gate 405/blocked_exit 174/instruction_conflict 24/short_funnel 69/ue_quote_freshness 53/eth_held 2/overnight_earnings 2/ue_tier 20/premarket_peer 98/regime_divergence 51/ue_short_boost 54/iv_hv 317/broker_stop_drift None）。**诚实披露（模拟伪影）**：首轮模拟未带后缀守卫曾把 iv_hv 误算 0——其 data_path＝`iv_hv_residual_latest.json`（**.json** 走固定键扫描分支，根本不经过 `distinct:` 分支）；加守卫后消除。真实修复只动 `.jsonl` 块内 `distinct:` 分支，iv_hv 型路径零影响。broker_stop_drift None＝数据文件缺失（另轴，本项不覆盖）。
+- **消费方与状态机**：`refresh_counts`（:5327）提升条件 :5346-5348＝`OBSERVING ∧ not no_adjudication_reason ∧ current_n≥min_n`；调用方＝criteria_status.py:100（pending_adjudications）/shadow_board.py:709/verify_entry_anchor_dual_live.py:74。esw min_n=20，**4<20 ⇒ 修后无状态迁移**；no_adjudication_reason='' ⇒ 未来 n≥20 机械迁 READY 是**设计路径**（修前被 bug 永久堵死，修后恢复）。探针**不调 refresh_counts**（避免内存态迁移副作用）。
+- **影响面＝测量显示层**：注册表 current_n 显示 0/20→4/20＋机械提升通道恢复；**eval_script 不受影响**——scripts/exit_session_window_shadow_report.py 自计 `len(rows)`/distinct date_et（:78/:84），不 import `_count_samples` ⇒ 判据证据面从来独立于本 bug。写方 app/playbook/exit_session_window_shadow.py＋config unified_config.yaml:1137 `exit_session_window_shadow_enabled: true` 不动 ⇒ 采集不停。
+- **无词典/ADJUDICATED 条目**（grep rc=1）⇒ 本项＝单 .py 文件＋新测试文件，不触词典一致性哨兵（esw OBSERVING 非终态，哨兵 :296-318 只查 KILLED/SUPERSEDED/GRADUATED）。
+- **KR4 算术不变**（探针实跑）：OBSERVING 68/PERM 20/core_open 5（be_half_at_arm_d/budget_p3_sizing/da_frequency_cap_pivot_shadow/entry_confirm_forward/risk_size_tier_shadow）；esw 属超编候选非核心 7 ⇒ 本项**不腾名额**，总体合规未成立结论不变。check_mounting esw 命中＝0（stale_expected=True 豁免超龄；总 6 属其他项）。
+- **测试面**：tests/test_exit_session_window_shadow.py 只测写方模块，无断言依赖 buggy 0；既有测试无 `distinct:` 计数覆盖（grep 空白）⇒ 新增独立测试文件，不改既有测试。
+
+### 25.2 精确改动（预案，未应用；唯一 .py 变异＝`distinct:` 分支）
+
+app/playbook/shadow_registry.py :5418-5430 替换为（净 ~+8 行，执行时以 git diff --numstat 实测为准）：
+
+```python
+            if s.count_mode.startswith("distinct:"):
+                fld = s.count_mode.split(":", 1)[1]
+                # 2026-11-29 ask7: 复合键 "(a,b,c)" 解析为字段元组 (此前整串当单字段名 ⇒ 恒 0);
+                # 标量路径逐字保留; 复合行缺任一键字段 ⇒ 跳过不伪造样本。
+                _compound = fld.startswith("(") and fld.endswith(")")
+                _fields = [f.strip() for f in fld[1:-1].split(",")] if _compound else [fld]
+                seen = set()
+                for _line in open(p, encoding="utf-8"):
+                    if not _line.strip():
+                        continue
+                    try:
+                        _r = _j.loads(_line)
+                        if len(_fields) > 1:
+                            _key = tuple(_r.get(f) for f in _fields)
+                            if any(v is None for v in _key):
+                                continue
+                            seen.add(_key)
+                        else:
+                            seen.add(_r.get(_fields[0]))
+                    except Exception:
+                        _log.warning("jsonl parse failed", exc_info=True)
+                        continue
+                seen.discard(None)
+                return len(seen)
+```
+
+- **语义取舍（与 §22.2 的微差，诚实披露）**：复合行**缺任一键字段即跳过**（不伪造样本），较 §22.2「丢弃全 None 元组」略收紧；当前数据 4 行全字段齐，两种语义同＝4。标量分支（含 `seen.discard(None)`／异常 warning 日志）行为逐字保留；单字段括号 `"(date)"` 退化标量。
+- **零其他改动**：`distinct_where:`/`where:`/`where_nonempty:`/`json_key:`/目录分支/固定键扫描/`.json` 分支全不动；判据/min_n/count_mode/状态机/注册表条目/词典/config/cron 全不动。
+- **新单测** tests/test_shadow_registry_compound_distinct.py（新文件，不改既有测试）：①复合 4 行 4 元组⇒4；②重复元组去重；③缺字段行不计；④坏 JSON/空行跳过；⑤标量回归（distinct:date 等）行为不变；⑥单字段括号退化标量；⑦非 .jsonl 路径不经过本分支（iv_hv 型 .json 固定键回归）。
+
+### 25.3 影子先行验证门 / 零生产风险 / 回滚
+
+- **批准后验证门**：a. py_compile OK；b. 修后同探针（**不调 refresh_counts**）核 esw＝4 ∧ 其余 15 distinct 用户逐项＝修前基线（/tmp/ask7_probe_1129.log）；c. 新单测＋registry/lexicon/pending/criteria 8 文件（48 基线）＋test_exit_session_window_shadow.py 全过；既有 mounting batch_a 失败若复现按 pathspec 限定 stash 隔离 pristine HEAD 复跑实证归属（WIP 不触碰）；d. KR4 分桶探针不变（OBSERVING 68/PERM 20/core 5）∧ check_mounting esw＝0；e. config:1137=true/写方/cron 实读未动。任一不符即停不落档执行记录。
+- **零生产风险**：`_count_samples` 仅治理测量层消费（refresh_counts/看板/待裁面），live 交易路径不 import；无重启（治理消费方 fresh read）；DB 未触/无订单/LLM/OpenD/拉数据。
+- **回滚**：git revert 单 commit（1 .py＋1 新测试＋DEB＋handoff）；数据未删/config 未动/采集未停。
+
+### 25.4 诚实边界 / 批准触发
+
+- **修计数≠实验毕业≠盈利**：esw 4/20 仍远未达门；预注册判据（≥10 交易日 ∧ ≥20 记录 ∧ 09:35 档 ΣΔ>0 ∧ 日聚类 t≥2 ∧ 正日占比≥60%）逐字不变；历史 35 笔同类回放六档全负 ⇒「不改行为先留痕」定性不变。
+- **本项不腾 KR4 名额**（esw 仍 OBSERVING 超编候选）；总体 KR4 ≤5 合规未成立结论不变（§12.7/§15.4），最终判属用户官方结算。
+- **修后未来 n≥20 会机械迁 READY**（设计路径恢复，非本项新增行为）；READY≠毕业，仍须 eval_script 实测判据。
+- 仓外 Hermes 周检 skill 本体未直读（消费方据 §21 取证＋仓内 grep）。
+- **批准触发**：用户回复「**批准 ask7**」⇒应用 §25.2 diff＋新单测＋验证门 a–e＋落档执行记录（§25.x）；**未批准前零变异**。
+
+### 25.5 凭据 / 验证 / 未验证
+
+- **凭据**：/tmp/ask7_probe_1129.log（修前 16 项基线＋内联模拟仅 esw 0→4＋磁盘真值 4 元组＋KR4 分桶 68/20/5＋check_mounting esw=0）；代码逐字 :5418-5430/:5346-5348/:4476-4500；config:1137 实读；词典/ADJUDICATED grep rc=1；tests grep（写方测试无 buggy 0 依赖）。本节纯追加（§0–§24.3 逐字不动）＋handoff prepend。取证前 HEAD 3cdf2a701。
+- **验证**：探针实跑（未调 refresh_counts）；数据 4 行实读；DEB git diff --numstat 删除=0、grep -c '^-[^-]'=0；handoff prepend。
+- **未验证/未做**：diff **未应用**；新单测**未写未跑**；修后探针**未跑**（执行时跑）；注册表/flag/config/app/cron **零改动**；无重启；DB 未触/无订单/LLM/OpenD/拉数据。他人 WIP（38 项）未触碰未提交。呈裁：**ask7**＋后续 Tier1（B7→PERM＋ticket KILL＋esw KEEP）/s1+thesis/Tier4 lexicon/ask9 层 2 仍逐项待裁。
