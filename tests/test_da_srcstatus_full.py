@@ -338,27 +338,33 @@ def test_on_complete_old_data_unchanged():
 # ── 6. 开关互不牵连 ──────────────────────────────────────────────────
 
 def test_independent_from_earnings_tristate(monkeypatch):
+    # §38 测试隔离: 显式钉 capital_fix=False — ticker-code payload 仅在 OFF 门构成
+    # 「资金丢弃」场景; .env.us 激活后 env 默认 ON, 不钉则夹具随生产开关漂移 (非生产病灶).
     col = _collected(capital_distribution=_cap("US.TEST"))
     monkeypatch.setattr(C, "DA_EARNINGS_TRISTATE", True, raising=False)
-    a = _render(col, True)
+    a = _render(col, True, capital_fix=False)
     monkeypatch.setattr(C, "DA_EARNINGS_TRISTATE", False, raising=False)
-    b = _render(col, True)
+    b = _render(col, True, capital_fix=False)
     assert _status_section(a) == _status_section(b)
 
 
 def test_independent_from_shortk(monkeypatch):
+    # §38 测试隔离: 同上, 钉 capital_fix=False 固定「资金丢弃」夹具.
     col = _collected(capital_distribution=_cap("US.TEST"))
     monkeypatch.setattr(C, "DA_SHORTK_NA", True, raising=False)
-    a = _status_section(_render(col, True))
+    a = _status_section(_render(col, True, capital_fix=False))
     monkeypatch.setattr(C, "DA_SHORTK_NA", False, raising=False)
-    b = _status_section(_render(col, True))
+    b = _status_section(_render(col, True, capital_fix=False))
     assert a == b
 
 
 @pytest.mark.parametrize("input_full", [True, False])
 def test_status_notes_invariant_to_input_full(input_full):
+    # §38 测试隔离: 本例断言 RENDER_DROPPED 披露, 前提是资金修复 OFF (旧 code==0 门丢弃
+    # ticker-code payload). 激活后 env 默认 ON ⇒ 有效 payload 走正式块无披露, 不钉则假失败.
+    # 钉 False 还原确定场景; fix-ON 正式块行为由第4节 capital_fix=True 用例独立覆盖.
     col = _collected(capital_distribution=_cap("US.TEST"), fundamentals={"_error": "x"})
-    sec = _status_section(_render(col, True, input_full=input_full))
+    sec = _status_section(_render(col, True, input_full=input_full, capital_fix=False))
     assert "资金分布: RENDER_DROPPED" in sec and "基本面指标: FAILED" in sec
 
 
