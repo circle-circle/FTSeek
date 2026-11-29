@@ -2,6 +2,13 @@
 
 > **写入约定（2026-11-11 起）**：每条交接必须带三件可核凭据 —— `**凭据**`（commit sha / 改动文件数，`git show --stat` 可核）、`**验证**`（可复跑命令 + 日志路径，不写“已通过”）、`**未验证**`（显式列出没验的部分，无则写“无”）。自述≠事实，这三行是给下一个人核的。
 
+## 2026-11-29 19:27 CST · 【运维】用户要求重启＋启动冒烟 7/7（零代码变更，纯运维核验）——MainPID 299974→383386，4 仓逐字一致，在途出场 0，启动段 0 ERROR/CRITICAL
+
+- **结论**：用户「请做一次重启服务，确保正常」。重启前核（AGENT.md:13 两件）：①未平仓/在途出场——trade_records exit_time IS NULL＝4 仓 BA/GS/BABA/META（sim 库 ftseek_us.db；live 库 0），exit_ledger exit_intents/exit_legs＝0/0 在途 0；②git status app/scripts＝0，磁盘代码＝已部署 HEAD af623a8b5（＝main＝分支，§36 合并后），本次重启零新变量（周日休市）。19:26:41 `systemctl restart ftseek-us`→冒烟 **7/7**（ConfigValidator/漂移/热重载/SSOT 0 BLOCKING/双臂安全/退出快循环/零 Traceback）exit＝0。
+- **凭据**：MainPID 299974→**383386**（ExecMainStartTimestamp 19:26:41 CST，启动段 19:26:45）；仓后核 POS-IDENTICAL（BA 23@160.17／BABA 42@90.18／GS 5@789.14／META 6@628.92，entry_time 逐字）；journalctl 启动段 ERROR|CRITICAL|Traceback＝0；冒烟 log `/tmp/restart_smoke_1129.log`；他人 WIP 35 项未触碰，app/scripts porcelain＝0。
+- **验证**：可复跑——`systemctl show ftseek-us -p MainPID -p ActiveState`（383386/active）；`PYTHONPATH=. ./venv/bin/python scripts/startup_smoke_check.py --wait 90`（7/7）；仓/账本只读 SQL（mode=ro，见结论①）。回滚＝无需（零代码变更；如异常按军规排查，不手动 python main.py）。
+- **未验证/下一步**：全量 pytest 未跑（零代码变更，111＋84 已在 §36 验过）；周一自然交易窗口行为未观察。下一步不变：①11-30 周一 22:30 CST 后核 ask10 首触发（先看 data/da_checkpoint/2026-11-30/ 目录）；②12-01 09:10–09:30 CST 按 §35.4 官方结算＋三件凭据；③12-02 RFC-213＋thesis 复核；④12-05 周检；⑤12-15 MOM 再平衡；⑥12-21 §6 MAT vs EXT 先裁 C1/KR4。**最后更新：2026-11-29。**
+
 ## 2026-11-29 19:25 CST · 【DEB-20261129-another-agent-proposal-review §36】push＋合并 main 已执行（用户「请push 合并到main主线，确保主线和分支一致」）——合并提交 8da847be3（parents cf08f1c7e＋0821e1dba）落 main，分支 FF 同步，main＝分支；零冲突（handoff 自动 union +7/0）；合并树 111 passed＋FF 后 84 passed；app/ 零差异无重启 MainPID 299974；ADR untracked×3 备份移除→tracked 恢复字节同一，他人 WIP 38→35 未触碰
 
 - **结论**：兑现用户「请push 合并到main主线，确保主线和分支一直（一致）」。临时 worktree `/tmp/merge_main_1129` --no-ff 合并（先例 cf08f1c7e 同法，绕开本目录 untracked ADR 覆盖拒绝）；M=`8da847be3` push origin/main（cf08f1c7e..8da847be3 FF）→本地 main fetch FF→生产 checkout 分支 FF 同步→本落档 commit 再推两侧 ⇒ 最终 main＝分支＝HEAD，分支 28 commits（§12–§35）全入 main。冲突＝0：handoff 分支顶部 prepend vs main 侧 ADR 条目时间位插入 :282 不重叠，自动合并纯 +7/0 双方条目全保留。app/ 对 0821e1dba 零差异（main 侧本就无 app/ 改动）⇒ 零部署行为变更无重启；DB/订单/LLM/OpenD/config/crontab 全未触。ADR 3 untracked 副本 blob SAME×3→备份 `/tmp/adr_untracked_backup_1129/`→移除→FF 恢复 tracked→RESTORED-SAME×3（owner 批C留痕指引同法）；他人 WIP 38→35（29M＋6?? 全 obsidian）未触碰未提交；cron collector 路径字节不变。
