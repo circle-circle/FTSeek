@@ -819,3 +819,76 @@ KEEP5 + 活跃前瞻 entry_confirm_forward + be_half_at_arm_d = **7 > 5**。三�
   路径甲 fee_gate/execution_tca 实验 vs 测量定性仍须用户裁。无 app/config/.env/注册表/crontab 改动、
   无重启、无订单/LLM/OpenD/拉数据；DB 未触。他人 WIP（38 项）未触碰未提交。
 - **回滚**：`git revert` 本 commit（纯 .md，无服务回滚）。
+
+## 15. 路径甲取证勘误：fee_gate / execution_tca 是已批开放轴实验，不是「测量项」（纠正 §13.3 推荐）
+
+承接用户「继续」。§13.3 推荐路径甲（fee_gate＋execution_tca「转 PERM 测量项」腾 2 名额），§13.5 已 flag
+「实验 vs 测量定性须用户裁」。本轮逐件取证（注册表＋11-14 定论＋最新产物），**结论：路径甲的「测量项」
+framing 不准确，§13.3「推荐路径甲」过于乐观，须勘误。** 零行为变更、无重启、无注册表写入、DB 未触。
+
+### 15.1 取证：两者是用户已批的开放轴净期望实验，有活毕业门
+
+- **11-14 用户定论把它们批进 KEEP5（实验），不在测量基建名单**：DEB-20261114 §2 KEEP 表逐字——
+  fee_gate_shadow 轴=「费地板成本守卫（**开放**）」、execution_tca_spread_shadow 轴=「点差/滑点 TCA（**开放**）」；
+  §76 用户「同意」KEEP5=`da_frequency_cap_pivot / fee_gate / execution_tca_spread / risk_size_tier_forward /
+  budget_p3_sizing`。§1 的 **16 条 PERMANENT_MEASURE（无毕业门测量基建）名单不含这两条**；§3B B 类测量
+  名单也不含（B 类是 capital_flow/ofi/penetration/canary 等）。⇒ 它们在 11-14 被明确定性为**有毕业门的实验**。
+- **fee_gate_shadow： ripe 开放轴，待终裁**（探针 `/tmp/kr4_pathjia_probe_1129.log`）：status OBSERVING、
+  `count_mode=distinct:trade_id` **n=405**（min_n=30）、`eval_on_demand=False`（cron `45 6 * * 2-6` 采集＋
+  `47 6` 报表，产物 mt **11-28** 活跃）、`intent=fee_floor_cost_guard`。毕业门=「n≥30 后机械产出各候选门
+  blocked/kept 净期望…**10/11 结合影子读数与双窗口回放终裁真门槛**」。最新产物 baseline n405 笔均−$8.72／
+  fee 9.48bps；notional<4000 候选 blocked n108 笔均−$17.20 vs kept n297 −$5.64（n_loss 26.67%，
+  decision_boundary 明示 observational）。**轴仍开放**：`fee_gate_enforce=false`（11-06 用户裁），
+  DEB-20261112 §269「费用拒单恢复…只有在执行费率校准＋前瞻影子证明高费桶净期望显著为负且误杀可控后才讨论
+  fee_gate_enforce=true」⇒ 本影子正是为该**未决生产决策**攒前瞻证据，n405 已 ripe 待终裁。
+- **execution_tca_spread_shadow：Phase 0 只读 TCA，毕业门通向 Phase 1 点差门**：status OBSERVING、
+  `count_mode=where:success=True` n=124 行、`eval_on_demand=True`。毕业门=RFC-152 §5「≥10 ET 日∧≥30 笔成功成交…
+  **本 Phase 0 不设自动转生产**，任何点差门生效须另立 RFC＋用户批准并占用 C1 名额」。最新产物（mt 11-19）
+  sample **filled_n=9／distinct_days=2／gate_passed=False**（门须≥10 日∧≥30 成交）⇒ n124 是 jsonl 成功行数，
+  **门相关样本远未达**（又一计数轴 nuance），Phase 1 假设仍在攒样、未结案。
+
+### 15.2 勘误：路径甲不是「干净重分类」，是裁撤两个已批活实验
+
+- **PERMANENT_MEASURE 的定义是「无毕业门」**（11-14 §1）。fee_gate／execution_tca **都有活毕业门**
+  （终裁真门槛／Phase 1 点差门提案），不符合 PERM 定义。把它们「转 PERM」≠ 纠正分类错误，而是
+  **反转 11-14 用户 KEEP5 定论＋放弃两条活成本削减假设**（费用拒单恢复／点差门）。这是实质研究取舍，
+  不是免费腾名额。
+- **自我勘误**：§13.3 把路径甲标「推荐」并称「测量项」，本轮取证证伪该 framing。路径甲与路径乙
+  **本质同类**——都要砍掉活实验，区别只在砍哪两条假设，不存在「甲是测量重分类所以更干净」的优越性。
+
+### 15.3 更有原则的收敛建议（取代笼统路径甲，仍须用户裁）
+
+腾名额最干净的方式是**结案 ripe 实验**（自然闭轴），而非把活实验降级 PERM：
+
+1. **fee_gate 走预注册终裁**（n405 ripe，自 10/11 待终裁）：授权跑双窗口回放＋日聚类 t／MDE80／误杀
+   分析（毕业门要求，**非仅点估计**；产物自述 observational），由用户终裁 fee_gate_enforce 恢复与否。
+   无论采纳（转生产行为，另批）或否掉，**开放实验轴即结案**⇒ 以「结案」而非「放弃」腾 1 名额。这是最干净路径。
+2. **execution_tca Phase 0 → PERM TCA 测量**（此条重分类**较可辩护**：Phase 0 本是只读 TCA 基建，
+   Phase 1 点差门是**另一个未来 C1 假设**；n9 远未达门，暂缓 Phase 1 损失小）。须用户裁，且明确
+   Phase 1 仍占未来 C1 名额、不自动消失。
+3. 上两项若批 ⇒ KEEP3（da_frequency_cap／risk_size_tier／budget_p3）＋entry_confirm＋be_half=**5**。
+   与路径甲名额数相同，但**理由更正**：fee_gate 是 ripe 结案、execution_tca 是可辩护的 Phase 0 测量降级，
+   不是「两条都是测量项」的一刀切。
+
+### 15.4 诚实底线：无无痛收敛，真正可腾 slack 在 A 类闭轴
+
+- **活开放轴核心 KEEP5＋entry_confirm＋be_half=7>5 不可无痛压到 5**。路径甲／乙都要砍活假设（取舍），
+  路径丙（临时=7＋日落）违反严格≤5 须显式豁免。三者均须用户拍板，agent 不独断。
+- **真正可退休的 slack 是 A 类 ~24 闭轴**（已结案假设，六面全命中活跃消费方⇒staged 逐项路由，
+  DEB-20261114 §8／§110），不是砍 KEEP5 活实验。但 A 类路由是工程前置（路由消费方→配置停→观察一周→代码退役），
+  非即时；§6 12-21 竞争新名额前须先腾位。
+- **对明天结算的含义**：KR4 仍按 §12.7 诚实披露超编未收敛；本节不改变「合规未成立」结论，只把
+  「路径甲推荐」修正为「fee_gate ripe 终裁＋execution_tca Phase 0 降级」的更有原则建议，并明示无无痛路径。
+
+### 15.5 凭据与回滚
+
+- **凭据**：`/tmp/kr4_pathjia_probe_1129.py`＋`.log`（importlib 纯读：fee_gate n405/distinct:trade_id/
+  eval_on_demand=False/intent=fee_floor_cost_guard；execution_tca n124/where:success=True/eval_on_demand=True）；
+  DEB-20261114 §1（16 PERM 名单）/§2（KEEP 表开放轴）/§3B（B 类名单）/§76（用户批 KEEP5）/§110（A 类 staged）；
+  fee_gate_shadow_latest.json（mt 11-28，baseline n405，gates notional<4000 blocked −17.20/kept −5.64）；
+  execution_tca_latest.json（mt 11-19，sample filled_n=9/2days/gate_passed=False）；crontab fee_gate `45 6`/`47 6`；
+  DEB-20261112 §238/§269（fee_gate_enforce=false 11-06＋恢复条件）。本节纯追加（§0–§14.5 逐字不动）；handoff prepend。
+- **未验证/未做**：fee_gate 双窗口回放终裁**未跑**（须用户授权，毕业门要求日聚类 t/MDE/误杀非点估计）；
+  execution_tca Phase 0→PERM **未改**（须用户裁）；注册表**零写入**；A 类逐项六面本批未重跑（引 11-14 定论）。
+  无 app/config/.env/注册表/crontab 改动、无重启、无订单/LLM/OpenD/拉数据；DB 未触。他人 WIP（38 项）未触碰未提交。
+- **回滚**：`git revert` 本 commit（纯 .md，无服务回滚）。
