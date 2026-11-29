@@ -1189,3 +1189,69 @@ e. **单独再确认后**才刷生产 latest.json（当前仍 11-13 陈旧）；
 - **凭据**：crontab grep（inject/canary=0，line425 上游简报）；/etc/cron*=0；Hermes jobs.json 42/da_event 0；check_mounting:5684/①eval_on_demand 免检/②_STALE_DAYS=14:5505；canary 条目无 stale_expected（5019-5040）；latest_checkpoint_date:356＋resolved_date:1862；11-27 checkpoint mt 21:34–21:40 CST；refresh_counts 调用方 shadow_board:709。本节纯追加（§0–§20.7 逐字不动）＋handoff prepend。取证前 HEAD f4673801d。
 - **验证**：挂载三面（crontab/etc/hermes）grep 实跑 rc；哨兵①②逻辑代码逐字；auto-date 函数逐字；checkpoint mt 实读；DEB git diff --numstat 删除=0、grep -c '^-[^-]'=0；handoff prepend。
 - **未验证/未做**：cron **未挂**（待批）；注册表/flag/app **零改动**；仓外 Hermes 周检 skill 本体**未直读**；跨 DST  firing **未观察**；实时 canary_pass=False 推送**未接**（另裁）。呈裁：**ask10（cron 挂载，推荐监控模式 A）**＋ask9/ask7/§13.4 五项/§15.3 仍独立待裁。
+
+### 21.6 ask10 执行记录（2026-11-29 16:54 CST，用户「按照建议执行」＝批准监控模式 A）——cron 已挂，覆盖 §21.5「cron 未挂」状态
+
+- **精确变异**：crontab 460→461 行，diff 仅 `460a461` 一行新增（§21.2 原文逐字），无其他改动；备份 /tmp/crontab_backup_1129.txt（460 行）。`crontab -l | grep -c da_event_inject_report.py`=1。
+- **验证②手动跑精确命令**（flock+timeout600，监控模式无 control）：rc=1 WARN 预期；产物 date=2026-11-27（auto 最新 checkpoint）∧canary_pass=True∧status=WARN∧issues=0∧**control.enabled=False（监控模式如设计）**∧安全 13 项 32/32∧production_write=False/paid_calls=0/db_writes=False；generated_at 2026-11-29T08:54:03Z；日志 logs/da_event_inject_report.log。
+- **验证④哨兵**：`check_mounting()` canary 告警=**NONE**（无悬空/超龄/缺失；总 6 条属其他项）。
+- **披露后果兑现**：latest.json 由带 control（§20.7）覆盖为 enabled=False；**带 control 版本仍存** content-addressed 2026-11-27/640c3bdf8430….json（enabled=True）＋/tmp/canary_ask8_fix_ctrl_1129/，监控版＝c4e0d523d9d8….json（enabled=False），两版并存不丢。
+- **验证③次工作日 22:30 CST firing**：今日周日（11-29）cron 1-5 不 firing，**未观察**（待 11-30 周一 22:30 CST 后核 log＋mt＋date 推进）。
+- **零批准范围外变异**：注册表/flag/config/app 零改动、无重启、DB 未触、无订单/LLM/OpenD/拉数据；eval_on_demand 维持 True。他人 WIP（38 项）未触碰未提交。
+- **回滚**：删该 crontab 行（crontab 备份 /tmp/crontab_backup_1129.txt 可恢复）；产物层备份 /tmp/canary_prod_backup_1129/。
+- **凭据**：/tmp/crontab_backup_1129.txt＋diff 460a461；logs/da_event_inject_report.log；生产 latest.json 实读；check_mounting canary=NONE；content-addressed 两版并存。本节纯追加＋handoff prepend。执行前 HEAD 7578555b4。
+- **未验证/未做**：次工作日 firing 未观察（周日）；跨 DST firing 未观察；实时 canary_pass=False 推送未接（另裁）；仓外周检 skill 本体未直读。呈裁：ask9/ask7/§13.4 五项/§15.3 仍独立待裁（本轮核查给方案，见 §22）。
+
+## §22 其余累积项核查确认＋可执行方案（2026-11-29 16:57 CST，只读提案，未执行任何治理变异）
+
+> 承接用户「其余累积项请核查确认给出合理有效方案」。本节逐项核查现状（注册表纯读＋代码逐字）＋给可一键批准方案。**未写注册表/未改码/未停 cron/未翻 flag/无重启/DB 未触。** 每项独立待裁，一次一变量。
+
+### 22.1 现状核查（注册表纯读，全 OBSERVING）
+
+- 18 相关项全 `ShadowStatus.OBSERVING`（探针逐字）。ask7 复合 distinct 键**全注册表仅 exit_session_window 一条**（count_mode=`distinct:(date_et,symbol,exit_reason)`，:4442）。
+- **ask7 bug 精确位**（_count_samples `distinct:` 分支）：`fld=count_mode.split(":",1)[1]` 把整串 `"(date_et,symbol,exit_reason)"` 当单字段名⇒`row.get(fld)`=None⇒`seen.discard(None)`⇒len=0；磁盘真值 distinct=4（§14.1）。其余 distinct 用户均单字段（fee_gate trade_id／ofi ts_et／instruction_conflict date／blocked_exit intent_id）⇒不受影响。
+- §13.4 第 5 项（canary 另查）**已闭合**：ask6 重跑（§16）→ask8 仪表修复（§20）→e 刷产物（§20.7）→ask10 cron 挂载（§21.6）。
+
+### 22.2 ask7＝_count_samples 复合 distinct 计数 bug 修复（测量层，独立低风险，建议批）
+
+- **精确最小 diff**（仅 `distinct:` 分支，约 +6 行）：解析复合键——`if fld.startswith("(") and fld.endswith(")"): fields=[f.strip() for f in fld[1:-1].split(",")] else: fields=[fld]`；行内 `key=tuple(row.get(f) for f in fields) if len(fields)>1 else row.get(fields[0])`；`seen.add(key)`；标量分支 `seen.discard(None)` 行为逐字保留，复合分支丢弃全 None 元组。
+- **向后兼容**：单字段用户 fields=[fld]⇒key=row.get(fld)⇒行为逐字不变；唯一变化 exit_session_window 0→4。**不改判据/不改 min_n/不改状态机**。
+- **影子先行**：修前纯读探针 `_count_samples` 核 exit_session_window=0＋其余 distinct 项基线；修后同探针核 exit_session_window=4∧其余逐项不变（**不调 refresh_counts，避免状态迁移副作用**）；补单测（复合 4 记录/4 日⇒4、单字段回归、缺字段/空行）。
+- **KR4 含义**：显示 0→4 **不改超编算术**（§14.1）；exit_session_window 是合法慢实验**不应 KILL**。
+- **回滚**：git revert 单 commit（纯 .py＋测试）。**批准触发**：回复「批准 ask7」。
+
+### 22.3 ask9 层 1＝fee_gate 治理结案（腾 1 KR4 名额，证据已齐 §17/§18，建议批）
+
+- **依据**：§17 费用因果机制证伪（gross_gap 占 net_gap 105.9%，费用反抵消）＋欠功效（MDE80 $42.38）＋误杀 74.1%；§18 六面审计 9 活跃消费方⇒**结案≠即时退役**。
+- **同批三件**（用户裁后一次执行）：① ShadowItem fee_gate_shadow status→KILLED＋verdict note（负结果留档，405 行不删）；② 词典 conclusion→终态标记（一致性哨兵 lexicon:296-318 强制）；③ ADJUDICATED note 更新（摘 2027-01-31 重看闹钟、标终态）。自动路由：check_mounting（KILLED skip）＋pending_adjudication（离 READY 面）。
+- **cron 中间态＝record-only 续采**（eod_depth_gate §42.4-1 先例）：零代码变更、名额即腾、周检继续显示活读数（终态语境由词典/待裁面承载）；停采与代码退役留层 2。
+- **维持 fee_gate_enforce=false**（零变更）；生产 admission fee_gate/fee_floor 独立（admission.py 字面量 0）不受影响。
+- **层 2 staged 工程退役另裁**：周检路由→gate_ledger→audit 硬 import→停 cron→观察≥1 周检（12-05）→退役代码（DEB-20261114 §110），每步影子先行＋一次一变量。
+- **回滚**：git revert 单 commit（注册表/词典/ADJUDICATED 纯 .py/.md）＋cron 未停故无调度回滚。**批准触发**：回复「批准 ask9 层 1」。
+
+### 22.4 §15.3＝execution_tca Phase0→PERM（腾 1 KR4 名额，较可辩护，建议批）
+
+- **依据**：Phase0 本只读 TCA 基建（n124 行但 gate 相关 filled_n=9/2days，远未达≥10 日∧≥30 成交门）；Phase1 点差门是**另一未来 C1 假设**，暂缓损失小。
+- **精确改动**：ShadowItem execution_tca_spread_shadow graduation_criteria→PERMANENT_MEASURE（无毕业门）＋status 路由＋note（Phase0 只读 TCA 测量；Phase1 点差门须另立 RFC＋占未来 C1，不自动消失）。eval_on_demand 维持 True。
+- **与 ask9 互补**：ask9（fee_gate KILL）＋本项（execution_tca PERM）⇒KEEP3（da_frequency_cap/risk_size_tier/budget_p3）＋entry_confirm＋be_half=**5**（§15.3 核心收敛）。**一次一变量：先 ask9 后本项，分两次批准/执行。**
+- **诚实边界**：这是反转 11-14 KEEP5 定论的实质取舍（放弃点差门活假设的 Phase0 实验定性），非免费；Phase1 仍占未来 C1。最终 KR4 合规判属用户官方结算。
+- **回滚**：git revert 单 commit。**批准触发**：回复「批准 execution_tca Phase0→PERM」。
+
+### 22.5 §13.4 五项处置方案（第 5 项已闭）
+
+1. **Tier 1 三动作**：(a) B7 转 PERMANENT_MEASURE（blocked_exit_opportunity/instruction_conflict/futu_channel_capital_flow/futu_channel_ofi_baseline/ssr_shadow_daily/da_blocked_cf/penetration_shadow——测量基建非净期望实验，DEB-20261114 §3B 原建议）；(b) ticket_size_breakeven→KILLED（mechanical_certain 结案、stale 57 天、无攒样判据，干净）；(c) **exit_session_window 不 KILL**（§14.1 根因已明=合法慢实验＋计数 bug，保留 OBSERVING，显示经 ask7 纠正）。B7/ticket 是否计实验桶须按 F5 口径核（B 类测量倾向不计）。
+2. **Tier 3 名额分配＝采 §15.3 精化甲**（ask9＋execution_tca，见 22.3/22.4），非笼统「两条都是测量」一刀切；乙（砍 entry_confirm/be_half 浪费 n127/n80＋矛盾 11-05 重开裁）不推荐；丙（临时=7＋日落）须显式豁免非默认。
+3. **s1_short_after_open（n4/40 慢）/ thesis_management（n1/30 young）**：建议暂缓采集腾位、重新预注册（低机会成本）；属价值判断须用户裁。exit_session_window 保留（合法慢实验）。
+4. **Tier 4 A 类 ~24 闭轴 staged 路由**（最大占用但工程前置非即时）：先 lexicon-only（factor_neg_edge/confidence_tier_gate，§10 已起步）→路由生产消费方→配置停→观察一周→代码退役；**不 mass-KILLED**（六面全命中活跃消费方）。建议立 staged 责任人＋优先级清单，逐项六面（skill r1）。
+5. **canary 另查——已闭合**（ask6/8/10）。
+
+### 22.6 推荐执行顺序（一次一变量，每项独立批准）
+
+1. **ask9 层 1**（fee_gate 治理结案，腾 1 名额，证据齐）→ 2. **execution_tca Phase0→PERM**（腾 1 名额）⇒核心 KEEP3+2=5 → 3. **ask7**（计数修复，独立低风险）→ 4. **Tier 1 B7→PERM＋ticket KILL**（治理清理）→ 5. **s1/thesis 暂缓**（用户价值裁）→ 6. **Tier 4 A 类 lexicon-only 起步**（staged）→ 7. **ask9 层 2**（12-05 周检观察后）。
+- **KR4 收敛诚实底线**（§15.4）：无无痛路径；核心 7>5 经 ask9＋execution_tca 压到 5；A 类 ~24 闭轴是更大 slack 但 staged 工程前置；§6 12-21 MAT/EXT 竞争新名额前须先腾位。最终合规判属用户官方结算（明天 11-30 KR1）。
+
+### 22.7 凭据 / 验证 / 未验证
+
+- **凭据**：注册表纯读探针（18 项 status/count_mode/eval_on_demand 逐字）；_count_samples `distinct:` 分支代码逐字（fld=row.get 整串复合键⇒None⇒0）；复合键唯一用户 :4442；§13.1-§15.5/§17/§18 既有取证。本节纯追加（§0–§21.6 逐字不动）＋handoff prepend。取证前 HEAD 7578555b4（ask10 执行后未提交，本节与 §21.6 同批提交）。
+- **验证**：注册表探针实跑；distinct 分支逐字；复合键 grep 唯一；DEB git diff --numstat 删除=0、grep -c '^-[^-]'=0；handoff prepend。
+- **未验证/未做**：ask7/ask9/execution_tca/Tier1/Tier4 **任何一项未执行**（全待裁）；注册表零写入；计数 bug 未修；A 类逐项六面本批未重跑（引 11-14 定论）；F5 实验桶精确计数口径未逐条核（B 类是否计入须确认）；仓外周检 skill 本体未直读。无 app/config/.env/注册表/crontab 改动（ask10 cron 除外，已批）、无重启、无订单/LLM/OpenD/拉数据；DB 未触。他人 WIP（38 项）未触碰未提交。
