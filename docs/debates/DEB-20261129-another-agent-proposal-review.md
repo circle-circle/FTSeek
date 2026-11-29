@@ -606,3 +606,104 @@ DEB-20261122 §14 + handoff 11-22 条；11-14 盘点引 DEB-20261114 §1/§8。�
 （§0–§12.6 逐字不动）；handoff prepend 本条。无 app/config/.env/注册表/crontab 改动、
 无重启、无订单/LLM/OpenD/拉数据；DB 未触（注册表为 .py 非 DB）。
 **回滚**：`git revert` 本 commit（纯 .md，无服务回滚）。
+
+## 13. KR4 名额收敛裁决简报（2026-11-29 续批，只读逐件取证，呈裁非执行）
+
+> 用户「授权 下一步」。明天 11-30 官方结算须等周一交易入库（今天周日休市无法提前），
+> 故现在可推进且卡关键路径的下一步 = **KR4 名额收敛裁决**（自 11-14 KEEP5 批准悬置 15 天，
+> 既是明天结算 KR4 披露前置，也是 12-21 §6 MAT/EXT 竞争名额前置）。本节把 §12.7 的
+> 「待用户裁」推进到**逐件证据 + 分级处置建议 + ≤5 算术**，供用户一件件拍板。
+> **纪律：本节是建议非裁决；本批零注册表写入/零 KILLED/零退役/零 config/cron 改动**，
+> 执行须用户逐项批准 + 落档 + 退役走六面零引用（A 类命中活跃消费方=STOP，不 mass-batch）。
+
+### 13.1 逐件取证（`_count_samples` 纯读真实样本量 + 产物 mtime，`/tmp/kr4_routing_evidence_1129.log`）
+
+**KEEP5（用户 11-14 已批，全 OBSERVING）**
+
+| id | n/min_n | 产物 mt | 状态判读 |
+|---|---|---|---|
+| da_frequency_cap_pivot_shadow | 0/30 | 11-14 | RFC-209 前瞻 cohort 11-16 起攒日，n≥30 日≈**12-28** 决策；真开放 |
+| fee_gate_shadow | 405/30 | 11-28 | 样本远超门、在采；费地板候选门净期望测量，** ripe 待 eval** |
+| execution_tca_spread_shadow | 124/30 | 11-28 | RFC-152 **Phase0 只读 TCA 台账**，性质偏测量基建（见 §13.3） |
+| risk_size_tier_forward | 135/30 | 11-28 | RFC-155 前瞻仓位分层，在采，真开放 |
+| budget_p3_sizing | 50/60 | **11-07** | 未达门且 **mt 停 22 天**，须 eval/refresh 核是否断采 |
+
+**超编候选 5（全 OBSERVING，全净期望相关，名额归属待裁）**
+
+| id | n/min_n | 产物 mt | 状态判读 |
+|---|---|---|---|
+| entry_confirm_forward | 127/60 | 11-28 | **11-05 用户裁重开**（RFC-158），与刚合并缺口一直接相关，活跃 ripe |
+| be_half_at_arm_d | 80/30 | 11-28 | D 臂 BE 减半（breakeven_shadow_settle D 节+cron 06:38），活跃 **ripe 待结算** |
+| s1_short_after_open | 4/40 | 11-17 | B23 11-15 预注册，**14 天仅 4 样本**，慢、远未熟 |
+| thesis_management_shadow | 1/30 | 11-28 | 11-18 新建，**仅 1 样本**，极 young |
+| exit_session_window | **0/20** | 11-25 | 11-04 建，**25 天零样本**、stale_expected，疑似设计休眠/断采 |
+
+**B 类测量/审计 8（DEB-20261114 §3B 早建议转 PERM，未执行）**
+
+| id | n/min_n | mt | 备注 |
+|---|---|---|---|
+| blocked_exit_opportunity | 174/30 | 11-27 | 被阻退出机会测量 |
+| instruction_conflict_shadow | 24/5 | 11-09 | eval=None（NO_EVAL_SCRIPT），指令冲突测量 |
+| futu_channel_capital_flow | 1362/540 | 11-28 | FAIL_INTERIM 08-29（ic 0.051/t 0.595），测量继续 |
+| futu_channel_ofi_baseline | 5168/600 | 11-28 | OFI 基线测量 |
+| ssr_shadow_daily | —/30 | 11-29 | SHORT 日标记测量（BACKFILL_DONE 09-01） |
+| da_blocked_cf | 368/50 | 11-28 | 被阻信号反事实测量（KEEP_SAMPLING） |
+| penetration_shadow | 338/20 | 11-28 | 穿透 LLM 测量（B17 KEEP_SAMPLING） |
+| **da_event_prompt_canary** | 32/30 | **11-13** | **UNKNOWN**：n≥30 但记录停 16 天，F5 flag 注入开/记录停，**须先查非简单转 PERM** |
+
+**已结案/挂账**：ticket_size_breakeven n=—/30、mt **10-03（停 57 天）**、stale、
+mechanical_certain 机制已结案无攒样判据 ⇒ 干净 KILL 候选。
+
+### 13.2 分级处置建议（建议非裁决）
+
+- **Tier 1 干净动作（低争议，建议批准）**：
+  1. B 类 **7 条转 PERMANENT_MEASURE**（blocked_exit_opportunity / instruction_conflict_shadow /
+     futu_channel_capital_flow / futu_channel_ofi_baseline / ssr_shadow_daily / da_blocked_cf /
+     penetration_shadow）——测量基建非净期望实验，DEB-20261114 §3B 原建议；canary 除外。
+  2. **ticket_size_breakeven → KILLED**（mechanical_certain 结案、stale 57 天、无攒样）。
+  3. **exit_session_window → 先核 n0 根因**（设计休眠?断采?）再 KILL 或转 dormant/PERM；25 天零样本不宜占实验名额。
+- **Tier 2 先查后裁**：da_event_prompt_canary UNKNOWN（注入开/记录停）另查，不并入 Tier 1。
+- **Tier 3 真名额取舍（用户必须拍板，见 §13.3）**：entry_confirm_forward / be_half_at_arm_d
+  活跃 ripe 值得留；s1_short_after_open（n4 慢）/ thesis_management（n1 young）建议**暂缓采集、
+  腾位后重新预注册**（young 低机会成本）；KEEP5 组成是否调整见 §13.3。
+- **Tier 4 A 类 ~24 闭轴路由（staged 工程，非一次裁决）**：DEB-20261114 §8 逐项六面全命中
+  活跃消费方⇒全 STOP，须路由生产消费方/lexicon→真停采→观察一周→退役；**不 mass-KILLED**。
+  这是实验桶最大占用（37 中 ~18），建议先推 lexicon-only（factor_neg_edge / confidence_tier_gate，
+  §10 已起步）。**A 类未路由前仍占名额（F5 定论），不能算腾位。**
+
+### 13.3 ≤5 算术：不存在无痛收敛，名额分配须用户裁
+
+即便 Tier 1 全批（B7 转 PERM + ticket KILL + exit_session_window 处置），**核心超编仍在**：
+KEEP5 + 活跃前瞻 entry_confirm_forward + be_half_at_arm_d = **7 > 5**。三条可选路径（呈裁）：
+
+- **路径甲（重分类 KEEP5 中测量项，推荐）**：execution_tca_spread_shadow（RFC-152 Phase0 只读
+  TCA 台账）+ fee_gate_shadow（费地板测量）性质偏测量基建 ⇒ 转 PERM；KEEP3（da_frequency_cap /
+  risk_size_tier_forward / budget_p3）+ entry_confirm_forward + be_half_at_arm_d = **5**。
+  代价：**重开用户 11-14 KEEP5 组成**（fee_gate/execution_tca 原被批为实验），须用户重新批准；
+  budget_p3 mt 停 22 天须先 eval/refresh 核断采。
+- **路径乙（保 KEEP5 不动，砍活跃前瞻）**：KILL/暂缓 entry_confirm_forward + be_half_at_arm_d。
+  代价：浪费 n127/n80 已攒活跃样本、与 11-05 重开裁矛盾，**不推荐**。
+- **路径丙（用户批临时上限=7 + 日落）**：保 KEEP5 + 2 活跃前瞻，待 be_half/entry_confirm 结算后
+  回落 ≤5。代价：违反严格 ≤5，须用户显式豁免 + 明确日落日，**非默认**。
+
+**无论哪条，A 类 ~24 闭轴路由是独立工程前置**——不路由则实验桶永远 >5。§6 12-21 MAT/EXT
+竞争新名额前，须先经 Tier 1 + Tier 3 + Tier 4 腾出空位（C1 至多一个新入场假设）。
+
+### 13.4 呈裁项（用户拍板后本 agent 才执行，逐项落档）
+
+1. Tier 1 三动作是否批准（B7 转 PERM / ticket KILL / exit_session_window 先查根因）。
+2. Tier 3 名额分配选甲/乙/丙（甲须重批 KEEP5 组成；丙须显式豁免+日落）。
+3. s1_short_after_open / thesis_management 是否暂缓采集腾位。
+4. Tier 4 A 类路由优先级与责任人（staged，先 lexicon-only）。
+5. canary UNKNOWN 另查授权。
+
+### 13.5 凭据与回滚
+
+- **凭据**：`/tmp/kr4_routing_evidence_1129.log`（importlib 加载注册表，`_count_samples` 纯读
+  真实 n + 产物 mtime；未调 refresh_counts/未迁状态/未写盘）；处置建议引 DEB-20261114 §3B/§8/§10、
+  DEB-20261122 §14（F5）。本节纯追加（§0–§12.7 逐字不动）；handoff prepend 本条。
+  无 app/config/.env/注册表/crontab 改动、无重启、无订单/LLM/OpenD；DB 未触。
+- **未验证**：budget_p3/exit_session_window 断采 vs 设计休眠未定根因（仅 mtime+n 推断）；
+  canary 注入开/记录停未查；A 类逐项六面本批未重跑（引 11-14 定论）；路径甲重分类是否成立
+  须用户裁（fee_gate/execution_tca 实验 vs 测量定性非 agent 可独断）。
+- **回滚**：`git revert` 本 commit（纯 .md，无服务回滚）。
