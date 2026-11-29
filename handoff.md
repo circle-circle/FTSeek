@@ -2,6 +2,13 @@
 
 > **写入约定（2026-11-11 起）**：每条交接必须带三件可核凭据 —— `**凭据**`（commit sha / 改动文件数，`git show --stat` 可核）、`**验证**`（可复跑命令 + 日志路径，不写“已通过”）、`**未验证**`（显式列出没验的部分，无则写“无”）。自述≠事实，这三行是给下一个人核的。
 
+## 2026-11-29 20:15 CST · 【DEB-20261129-another-agent-proposal-review §37】用户三项收敛指令第1项＝DA_CAPITAL_CODE_FIX 单变量验证·搬运层取证完成（只读，**零激活**）——开关 OFF 三处确认，67/67 有效分布被丢（11-25 35＋11-27 32），OFF 回放与真实 prompt 逐字节一致 67/67，契约 48 passed；激活仍 BLOCKED 于 RFC-218 §10.4 A/B（n≥120∧≥20 独立 ET 日预注册 MDE），呈预注册草案 D1–D6 待裁
+
+- **结论**：用户「不新增角色/管理器/管线，一次只推进一项」，本轮＝第1项「先核生产开关及实际渲染」。三处 OFF 确认（skill config import False／.env.us 无 DA_* 行／进程 383386 environ 0 键）；只读回放探针量化：11-25 valid 35/35＋11-27 valid 32/32 全过 §19 八字段校验器，OFF 正式块 0（分时 66/无段 1），ON 恢复 67/67，OFF 回放 vs 真实保存 user_prompt 资金段逐字节一致 67/67（回滚不变量真实数据成立）；示例 US.AMD 11-27 OFF「最新主力流入 N/A」→ON「主力净流入 -2.98亿/占比 -6.90%」。红线四条全过：code==0 错判修复✓缺失保 N/A 不补零✓分析师/规则单一真源合同✓net_main_flow 仅 deep_analyzer:333 写/:746 读＝±0.5 规则子分 app/ 零引用非买卖门非加仓✓。**§10.4 条件未 met 不激活**；呈 A/B 预注册草案：D1 机制层 record-only 回放（LLM 预算另批）D2 经济层前向（.env.us 单变量，n≥120∧≥20ET 日≈4–5 周，MDE 新基线预注册）D3 日历冲突（建议最早激活在 12-01 官方结算冻结后，不给 11 月读数加变量；与 RFC-213/§6 错峰）D4 停止条件 D5 删行回滚无重启 D6 每组必报。第2项挑战者/第3项去重排队未启动。
+- **凭据**：探针＋log `/tmp/capital_fix_render_audit_1129.{py,log}`（rc0）；`tests/test_da_capital_code_fix.py` 48 passed（0.95s）；执行前 HEAD 1bb475bad；本落档 git diff 仅 2 文件＝DEB 纯追加 16/0＋handoff prepend 删除＝0；MainPID 383386 无重启；他人 WIP 35 项未触碰。回滚＝git revert 本 commit（纯 .md）零生产回滚面。
+- **验证**：可复跑——`PYTHONPATH=. ./venv/bin/python -m pytest tests/test_da_capital_code_fix.py -q`（48 passed）；`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. ./venv/bin/python /tmp/capital_fix_render_audit_1129.py`（67/67 恢复＋逐字节一致）；`grep -c DA_ .env.us`（0）；`tr '\0' '\n' < /proc/383386/environ | grep -c DA_`（0）。
+- **未验证/下一步**：机制层/经济层未跑（需批准＋LLM 预算＋前向样本）；ON 首个自然 tick 未观察（未激活）；全量 pytest 未跑（48 目标面）；11-25 无段 1 例分时超时原因承 RFC 冻结证据未逐笔复核。**诚实底线：67/67 是搬运层事实恢复非盈利证据，大单流入不得直接解释为机构确定看多。** 下一步：①用户裁 D1–D6；②裁后机制层回放；③经济层最早 12-01 结算后；④第2/3项排队。日历不变：11-30 ask10→12-01 官方结算→12-02 RFC-213＋thesis→12-05 周检→12-15 MOM→12-21 §6。**最后更新：2026-11-29。**
+
 ## 2026-11-29 19:27 CST · 【运维】用户要求重启＋启动冒烟 7/7（零代码变更，纯运维核验）——MainPID 299974→383386，4 仓逐字一致，在途出场 0，启动段 0 ERROR/CRITICAL
 
 - **结论**：用户「请做一次重启服务，确保正常」。重启前核（AGENT.md:13 两件）：①未平仓/在途出场——trade_records exit_time IS NULL＝4 仓 BA/GS/BABA/META（sim 库 ftseek_us.db；live 库 0），exit_ledger exit_intents/exit_legs＝0/0 在途 0；②git status app/scripts＝0，磁盘代码＝已部署 HEAD af623a8b5（＝main＝分支，§36 合并后），本次重启零新变量（周日休市）。19:26:41 `systemctl restart ftseek-us`→冒烟 **7/7**（ConfigValidator/漂移/热重载/SSOT 0 BLOCKING/双臂安全/退出快循环/零 Traceback）exit＝0。
