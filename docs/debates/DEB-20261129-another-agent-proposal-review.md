@@ -1148,3 +1148,44 @@ e. **单独再确认后**才刷生产 latest.json（当前仍 11-13 陈旧）；
 - **凭据**：/tmp/canary_prod_backup_1129/latest_1113.json（md5）；/tmp/canary_ask8_e_prod_1129_stdout.log；生产 latest.json 实读（date/canary_pass/control/safety 逐字）；c2 比对 diffs=[]。本节纯追加＋handoff prepend。执行前 HEAD e43a97857。
 - **验证**：生产产物 date=2026-11-27∧canary_pass=True∧issues=0∧control.pass=True∧安全 32/32 实读；与 c2 字段比对 diffs=[]；11-13 子目录 mt 不变；备份 md5 一致。
 - **未验证/未做**：cron **未挂**（另裁）；同日 control 不存在；多日 day 轴未攒；post-fee 经济未评。呈裁：cron 挂载＋ask9/ask7/§13.4 五项/§15.3 仍独立待裁。
+
+## §21 ask10 可执行批准项就绪（预案，未执行）：canary 验收器日更 cron 挂载——防再次停摆；唯一变异＝1 条 crontab 行，零注册表/flag/app 改动
+
+> 承接用户「继续」（有界只读）→把 §20.7 遗留的「cron 挂载另裁」整理为可一键批准项。**本节只读取证＋预案，未挂 cron/未改注册表/未改码。**
+
+### 21.1 取证（当前挂载状态＋哨兵机制＋时点）
+
+- **验收器未挂载**：crontab grep da_event_inject/da_event_prompt_canary＝0（仅有上游 da_event_context_shadow 06:30 CST 简报生成 line425）；/etc/cron*＝0；Hermes jobs.json 42 条 da_event 命中＝0。兄弟 on-demand 评估器（budget_p3/confidence_tier 等）亦无 cron＝真·按需。
+- **哨兵机制**（shadow_registry.py:5684 check_mounting）：①eval 挂载核对**仅对 `eval_on_demand=False`**⇒canary（eval_on_demand=True）刻意免「悬空」告警（框架已知设计，Hermes skill 文档明载「哨兵绿≠统计正常」）；②产出超龄 `_STALE_DAYS=14`（:5505）∧canary 条目**无 stale_expected/dormant_reason**⇒latest.json 超 14 天本应报「产出超龄」。11-13 产物至 11-27 已 16 天⇒停摆并非哨兵②盲区，而是①免检＋周检节奏＋未及处置。
+- **check_mounting 调用方**：仓内 scripts/app 仅 tests 调用；生产调用方在 **Hermes 周检 skill（仓外）**——skill 文档记载周检调 refresh_counts/check_mounting/check_intent_uniqueness/pending_adjudication_report（**仓外本体本轮未直读，诚实边界**）。refresh_counts 仓内调用方＝shadow_board.py:709/verify_entry_anchor_dual_live.py:74。
+- **auto-date**（da_event_inject_report.py:356 latest_checkpoint_date＋1862 resolved_date）：`--date` 缺省⇒取 data/da_checkpoint 下**最大有效 ISO 日期目录**（须 discover_checkpoints 非空）⇒cron 无需传日期，周末/假日/DA 缺跑自然兜底（评估最近一份 checkpoint，幂等）。
+- **DA checkpoint 落盘时点**：11-27（EST）目录文件 mt≈21:34–21:40 CST（≈08:34 ET 盘前）；DA 主批≈20:00 CST（EST）发车。DST 双季：EDT 季落盘≈20:40 CST。⇒**22:30 CST 全年晚于落盘**（EST 余 50min/EDT 余≈1h50）。
+
+### 21.2 精确改动（唯一变异＝1 条 crontab 行）
+
+```
+30 22 * * 1-5 cd /opt/ftseek/FTSeek-US && PYTHONPATH=. flock -n /tmp/da_event_inject_report.lock timeout 600 /opt/ftseek/FTSeek-US/venv/bin/python scripts/da_event_inject_report.py >> /opt/ftseek/FTSeek-US/logs/da_event_inject_report.log 2>&1 # canary验收器日更(22:30 CST, DA checkpoint~21:40 CST落盘后; 2026-11-29 ask10): 无--date自动取最新checkpoint日期, 无control=监控模式(control比对留待裁决时按需带同日control); 只写shadow产物零生产写(production_write=False不变量); 回滚=删本行
+```
+
+- **schedule**：30 22 * * 1-5（22:30 CST 工作日）；flock 防重入＋timeout 600＋log 重定向（仿 line425 兄弟范式）。
+- **无 --date**：auto latest_checkpoint_date（§21.1）⇒假日/缺跑兜底。
+- **无 control＝监控模式（关键取舍，须用户认可）**：每日 cron 不带 control⇒产物 control.enabled=False。理由：不存在同日 control，每日带 11-13 跨日期 control 会持续产出误导性方向漂移率；**日更职责＝新鲜度＋真实安全 kill 监控**，control 比对（毕业证据）留待裁决时按需带同日 control（如 ask8 c2）。**后果诚实披露**：cron 首次 firing 会把 §20.7 刚刷的带 control 产物覆盖为 enabled=False（带 control 版本仍存于 content-addressed 2026-11-27/640c3bdf….json 与 /tmp，不丢）。备选 B＝每日带 best-available 跨日期 control（保 enabled=True 但每日跨日期 caveat）；**推荐 A（监控模式）**，「批准 ask10」⇒执行 A。
+- **零注册表改动**：eval_on_demand 维持 True（①仍免悬空 nag，②超龄哨兵覆盖断流）；不改 flag/config/app/不重启。一次一变量。
+
+### 21.3 零生产风险 / 告警 / 验证 / 回滚
+
+- **零生产风险**：验收器只写 shadow 产物（production_write=False 硬编码自校验 1667/1747/1762-1763）；不改 DA 注入/订单/Gate/flag；无重启。挂载＝把已验证的 on-demand 评估自动化，非新行为假设。
+- **告警**：依赖既有周检 check_mounting ②「产出超龄>14d」（canary 无 stale_expected⇒覆盖）；cron 保鲜后②只在 DA 自身断供时 firing。**实时 canary_pass=False 推送＝可选后续（另占一变量，须走 app/push/ hub 默认静默），不在本批准项。**
+- **批准后验证**：① crontab grep 本行在挂；② 手动跑一次精确命令（写生产 shadow，rc1 WARN 预期）核产物 date=最新 checkpoint∧canary_pass=True∧安全 32/32；③ 次工作日 22:30 CST 后核 log＋latest.json mt 更新∧date 推进；④ check_mounting() canary 无「产出超龄」。
+- **回滚**：删该 crontab 行（纯调度，无服务/配置/数据迁移；产物层备份 /tmp/canary_prod_backup_1129/）。
+
+### 21.4 诚实边界 / 批准触发
+
+- **边界**：挂 cron≠毕业≠盈利（单日 n32；毕业须≥30 对∧≥10 ET 日∧费后）；监控模式 control.enabled=False 是刻意取舍非缺陷；跨 DST 首次须观察（22:30 CST 全年晚于落盘已核）；仓外 Hermes 周检 skill 本体未直读（check_mounting 调用方据 skill 文档）。
+- **批准触发**：用户回复「批准 ask10」⇒加 1 条 crontab 行（监控模式 A）＋验证①–④＋落档；备选 B 须用户显式指定。**未批准前零变异。**
+
+### 21.5 凭据 / 验证 / 未验证
+
+- **凭据**：crontab grep（inject/canary=0，line425 上游简报）；/etc/cron*=0；Hermes jobs.json 42/da_event 0；check_mounting:5684/①eval_on_demand 免检/②_STALE_DAYS=14:5505；canary 条目无 stale_expected（5019-5040）；latest_checkpoint_date:356＋resolved_date:1862；11-27 checkpoint mt 21:34–21:40 CST；refresh_counts 调用方 shadow_board:709。本节纯追加（§0–§20.7 逐字不动）＋handoff prepend。取证前 HEAD f4673801d。
+- **验证**：挂载三面（crontab/etc/hermes）grep 实跑 rc；哨兵①②逻辑代码逐字；auto-date 函数逐字；checkpoint mt 实读；DEB git diff --numstat 删除=0、grep -c '^-[^-]'=0；handoff prepend。
+- **未验证/未做**：cron **未挂**（待批）；注册表/flag/app **零改动**；仓外 Hermes 周检 skill 本体**未直读**；跨 DST  firing **未观察**；实时 canary_pass=False 推送**未接**（另裁）。呈裁：**ask10（cron 挂载，推荐监控模式 A）**＋ask9/ask7/§13.4 五项/§15.3 仍独立待裁。
