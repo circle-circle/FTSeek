@@ -1025,3 +1025,69 @@ framing 不准确，§13.3「推荐路径甲」过于乐观，须勘误。** 零
 - **未验证/未做**：build_report 全路径未逐行读（仅 _status＋registry import grep）；200 文件未逐行分类（file-level＋主导目录）；obsidian 精确数未单列；层 1/2 任何一步**未执行**；ask9 仍待裁；KR4 超编未收敛结论不变（§12.7）；明天 11-30 KR1 官方结算不受本节影响。
 - **回滚**：`git revert` 本 commit（纯 .md，无服务回滚）。
 - **呈裁（累积）**：ask9 精化为两层（层 1 KILLED＋词典/ADJUDICATED 同批路由＋record-only 中间态；层 2 staged 工程退役另裁）。**ask8（canary 仪表修复）仍建议优先**（零生产风险）。§13.4 五项＋§14.4 ask6/7＋§15.3＋§16 ask8＋§17/§18 ask9 均待用户逐项裁。
+
+## §19 ask8 可执行批准项（预案，未执行）：canary 验收器去 status 键——最小 diff＋零生产风险证据链＋验证门＋回滚
+
+承接用户「要」→ 把 §16 ask8 整理为**可直接拍板、批准即执行**的单一批准项。本节仍是预案落档：**未改码／未跑生产／未刷产物／未重启／DB 未触**。
+
+### 19.1 一句话与精确改动
+
+验收器 `expected_injection_hash` 多算一个 `status` 键⇒32/32 误报；去掉即与生产 `identity()` 逐字一致。**唯一文件** `scripts/da_event_inject_report.py`，两处：① 删 identity dict 的 status 块（477-481，5 行）；② docstring（464-467）去 status、把「Contract copied」改为「Mirrors…status deliberately EXCLUDED」。**不动** 1184-1193 独立 `status_match` 安全校验、1641 报表 status 输出⇒**安全覆盖零损失**（status 仍被独立校验＋仍报表，只是不进 content-identity 哈希）。
+
+```diff
+--- a/scripts/da_event_inject_report.py
++++ b/scripts/da_event_inject_report.py
+@@ docstring (464-467)
+-    Contract copied from ``EventContextLoad.identity``: the hash covers contract
+-    version + enabled + injected + reason + brief_id + status + as_of +
+-    valid_until.  The ``enabled`` flag is not persisted in ``result_fields`` but
+-    is necessarily true whenever a context metadata record exists.
++    Mirrors ``EventContextLoad.identity``: the hash covers contract version +
++    enabled + injected + reason + brief_id + as_of + valid_until.  ``status`` is
++    deliberately EXCLUDED: writer status flips OK<->ALREADY_CURRENT do not change
++    content identity (see da_prompt_injection module docstring).  ``enabled`` is
++    not persisted in ``result_fields`` but is necessarily true whenever a
++    context metadata record exists.
+@@ identity dict (477-481)
+-        "status": (
+-            brief_info.get("status")
+-            if latest and brief_info.get("status") is not None
+-            else ctx.get("status")
+-        ),
+```
+
+### 19.2 零生产风险证据链（逐条可核）
+
+1. 生产 `identity()` 7 键无 status（da_prompt_injection.py:150-157）；模块 docstring 22-26 明写「status flips OK↔ALREADY_CURRENT do not change content identity」（设计排除）。
+2. 验收器与生产**共用** `_hash_identity`＋`CONTRACT_VERSION`（import :105-107）⇒唯一差异＝status，去掉即恒等。
+3. 验收器 on-demand：`crontab -l | grep -c da_event_inject_report`＝0、hermes jobs grep＝0；只写 `data/shadow/da_event_prompt_canary/`，docstring 53-57 明写 zero production writes（no DB/playbook/config/cron/notifier/order），`production_write=false` 恒真。
+4. **生产不 import 该函数**：app/ 唯一引用＝shadow_registry.py:5034 `eval_script` 字符串（挂载登记，非函数 import）。
+5. 不改 app/、不改 flag/config/注册表/cron、不重启。
+6. 测试安全：唯一调用点 test_da_event_inject_report.py:121 是**往返自洽**（用同函数设 hash 再校验）⇒去 status 后仍自洽；生产 identity 测试不受影响（生产未改）。
+
+### 19.3 实证（今日 16:07 探针）
+
+`/tmp/canary_hash_probe_1129.log`：symbols_with_ec=32，prod7key==stored **32/32**，canary8key!=stored **32/32**，drop-status resolves ALL=**True**；全局哈希 `91dcbd0b103f` symbol-independent（AMD/AMZN/ARM/…逐行 PROD_OK/CAN_MISMATCH）。
+
+### 19.4 批准后执行步骤（一次一变量＋影子先行）
+
+a. 应用最小 diff（仅 scripts/da_event_inject_report.py）；
+b. py_compile＋跑 DA 家族测试（含 test_da_event_inject_report.py）；
+c. 重跑验收器到 /tmp（**带 control**，零生产写），预期 `canary_pass=True`∧`injection_hash_mismatch=0`∧non-hash issues=0∧`status_match` 32/32=True∧真实安全 kill 全过；status 仍 WARN（record-only，claim 质量真实持续）；
+d. 比对 11-13 PASS 产物同形；
+e. **单独再确认后**才刷生产 latest.json（当前仍 11-13 陈旧）；是否挂 cron 另裁（不在本批准项）。
+
+**验证门**：c 任一不符即停、不刷产物、呈报。
+
+### 19.5 回滚 / 诚实边界 / 批准触发
+
+- **回滚**：`git revert` 单 commit（纯脚本，无服务回滚／无配置／无数据迁移）。
+- **边界**：修仪表≠毕业≠盈利（单日 n32，毕业须≥30 对∧≥10 ET 日∧费后评估）；claim 质量 WARN（unsupported 34/valuation 31）真实持续非 bug；control 此前未带（enabled=False，rate-drop kill 未验证非败），c 步带 control 补验。
+- **批准触发**：用户回复「批准 ask8」⇒执行 a–d；e（刷生产产物）执行前单独再确认。
+
+### 19.6 凭据 / 验证 / 未验证
+
+- **凭据**：代码逐字（生产 150-157/22-26、验收器 461-486/1184-1195/1641、import 105-107）；`/tmp/canary_hash_probe_1129.py`＋`.log`；shadow_registry:5034；cron/hermes grep=0。本节纯追加（§0–§18.4 逐字不动）＋handoff prepend。
+- **验证**：行号逐字（status 块 477-481/docstring 464-467）；探针 32/32；DEB git diff --numstat 删除=0、grep -c '^-[^-]'=0；handoff prepend。
+- **未验证/未做**：diff **未应用**；测试**未跑**（执行时跑）；验收器**未重跑**（执行时跑）；生产 latest.json **未刷**；flag/注册表/cron 零改动；无重启；DB 未触。他人 WIP（38 项）未触碰未提交。
+- **呈裁**：**ask8 就绪待批（最优先零生产风险）**；ask9/ask7/§13.4 五项/§15.3 仍独立待裁。
