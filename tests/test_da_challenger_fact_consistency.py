@@ -135,10 +135,19 @@ def test_flag_is_bool():
     assert isinstance(getattr(C, "DA_CHALLENGER_FACT_CONSISTENCY", None), bool)
 
 
-def test_flag_default_off_fresh_import(monkeypatch):
+def test_flag_default_off_fresh_import(monkeypatch, tmp_path):
+    # §39 测试隔离: fresh-import 须与生产 .env.us 解耦 — config.FTSEEK_ENV 硬编码指向
+    # .env.us, 仅 delenv 不够; 一旦 .env.us 激活该开关, 本例读到文件值 ON 假失败 (§38 同类).
+    # 用空 env 文件的 config 副本验「真实默认 OFF」(只测 config 默认值, 不受生产文件干扰).
     monkeypatch.delenv("DA_CHALLENGER_FACT_CONSISTENCY", raising=False)
-    loader = importlib.machinery.SourceFileLoader(
-        "config_s28_fresh", str(Path(_SKILL) / "config.py"))
+    empty_env = tmp_path / "empty.env"
+    empty_env.write_text("")
+    src = (Path(_SKILL) / "config.py").read_text()
+    src = src.replace('FTSEEK_ENV = "/opt/ftseek/FTSeek-US/.env.us"',
+                      f'FTSEEK_ENV = "{empty_env}"')
+    cfg = tmp_path / "config_s28_iso.py"
+    cfg.write_text(src)
+    loader = importlib.machinery.SourceFileLoader("config_s28_fresh", str(cfg))
     spec = importlib.util.spec_from_loader("config_s28_fresh", loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
