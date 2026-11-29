@@ -182,7 +182,7 @@ SHADOW_LEXICON: dict[str, dict[str, str]] = {
     },
     "fee_gate_shadow": {
         "plain": "按『费用占比 / 名义额』立一道费用门, 把费用吃掉利润的单挡在外面, 划不划算",
-        "conclusion": "10/31 实跑 `fee_gate_shadow.py`: 基线 n=207 净 **−1.21/笔**（WR78.7%, 费 9.33bps）—— 高胜率+负期望 = 少数大亏主导。各候选门 **blocked 组反而更赚**（notional<5000: 被拦 +7.59/笔 vs 留下 −3.12/笔; <4000: +3.71 vs −1.48）⇒ **按这些轴立门会砍掉赚钱的单**, 无可立项门。下次重看 2027-01-31",
+        "conclusion": "**已结案（KILLED, 2026-11-29 终裁, ask9 层 1）** —— §17 只读重分析 405 行: 费用因果机制结构性证伪（notional<4000 门 blocked vs kept 净差 −$11.56/笔, **gross 选择贡献 105.9%**, 费用分量反而抵消: blocked 绝对费 $4.19 < kept $4.87; 高 fee_bps 纯小名义额分母效应）。§269 恢复条件未达: 日聚类 t=−1.285/CI 含 0/**MDE80=$42.38 欠功效**/双窗口不稳/**误杀 74.1%**（80/108 blocked 是净赢家）⇒ 按这些轴立门会砍掉赚钱的单。定性: 负结果治理结案（机制错, 攒更多 n 也救不了费用因果）, **非统计证明零效应**（observational 不能定因果）。fee_gate_enforce=false 维持; cron record-only 续采（层 2 退役另裁）。复活=notional 当**选择规则**（非费用）另立 RFC+预注册+攒功效。见 DEB-20261129 §17/§18/§22.3",
         "cls": "AUTO_WATCH",
     },
     "overnight_exposure_rules": {
@@ -214,8 +214,8 @@ SHADOW_LEXICON: dict[str, dict[str, str]] = {
     #    (推送原印「（未收录白话名）— 以注册表 description 为准」= 让用户自己翻译)
     "execution_tca_spread_shadow": {
         "plain": "我们的成交到底付了多少点差和滑点（按点差/报价年龄分桶看扣费后的净 bps）",
-        "conclusion": "10/31 实跑 `execution_tca_report.py`: 成交 37 笔但**只有 8 个 ET 交易日** ⇒ 预注册样本门（≥10 日 ∧ ≥30 笔）**未过**, 注册表 37/30 只数笔数不数交易日。读数（未过门, 只作参考）: 点差 p50 13.79 / p90 29.46 bps; 报价年龄 p50 1.89s / p90 14.3s; 计划→成交 均 +111.4 / 中位 +126.8 bps（**方向语义未定谳, 不得当成本**）。下次重看 2027-01-31",
-        "cls": "WINDOW",
+        "conclusion": "**已重分类为永久测量（PERMANENT_MEASURE, 2026-11-29 用户裁「批准 execution_tca」, DEB-20261129 §22.4）** —— Phase 0 只读 TCA 基建（implementation shortfall/点差/报价年龄量化），无毕业门、无自动转生产；采集不停（execution_tca_shadow_enabled=true 维持），按需复核。Phase 1 点差门是另一未来 C1 假设，须另立 RFC＋预注册＋用户批准并占未来 C1 名额，不自动消失。历史 10/31 读数留档（未过门, 只作参考）: 成交 37 笔但只有 8 个 ET 交易日 ⇒ 预注册样本门（≥10 日 ∧ ≥30 笔）未过; 点差 p50 13.79 / p90 29.46 bps; 报价年龄 p50 1.89s / p90 14.3s; 计划→成交 均 +111.4 / 中位 +126.8 bps（方向语义未定谳, 不得当成本）。KR4 核心开放轴 6→5（总体合规仍未成立, 最终判属用户官方结算）",
+        "cls": "AUTO_WATCH",
     },
     "entry_confirm_forward": {
         "plain": "触发后等 2 分钟再进场（价格还站在触发方向才进）, 到底救不救得回『一进场就反向』那族亏损",
@@ -241,7 +241,7 @@ SHADOW_LEXICON: dict[str, dict[str, str]] = {
     #    我已做过的事) — conclusion 逐条摘自 ADJUDICATED note (实测值, 非转述) ──
     "futu_channel_capital_flow": {
         "plain": "盘中大单资金流方向（分钟级采集）对次日收益有没有额外预测力（相对已有的 OFI 基线）",
-        "conclusion": "10/31 复算 `futu_channel_shadow_eval.py`（新样本 n_pairs=127, OFI 基线现有 51911 行）: 边际 rank IC **+0.0071**（t=0.079）不显著, 相对 OFI 增量 **−0.0248**, OOS 双窗 **异号**（−0.0708/+0.0547）⇒ 毕业判据（双窗 OOS≥40% 或 ρ≥0.15）**不过**, verdict=FAIL。⚠️ 9/26 那组数值（IC −0.1447 / 增量 −0.1326 / OOS 双负）**已作废**, 结论方向不变（无预测力）。**采集维持不停**（9/21 你已裁 + 分钟级原料在喂生产盘中资金背离门 `intraday_reentry`）⇒ 要动的是判据/门的方向, 不是采集; 下次重看 2027-01-31",
+        "conclusion": "**已结案（KILLED, 2026-11-29 终裁, B7②）** —— 10/31 复算 `futu_channel_shadow_eval.py`（n_pairs=127, OFI 基线 51911 行）: 边际 rank IC **+0.0071**（t=0.079）不显著, 相对 OFI 增量 **−0.0248**, OOS 双窗 **异号**（−0.0708/+0.0547）⇒ 毕业判据（双窗 OOS≥40% 或 ρ≥0.15）**不过**, verdict=FAIL。⚠️ 9/26 那组数值（IC −0.1447 / 增量 −0.1326 / OOS 双负）**已作废**, 结论方向不变（无预测力）。10/31 FAIL 满足 8/29 FAIL_INTERIM 预设升级条件（IC 0.0511→0.0071 继续衰减 + OOS 仍异号）⇒ 提前裁 KILLED, **保留负结果非洗白**。**采集维持不停**（🔒9/21 你已裁 + 分钟级原料在喂生产盘中资金背离门 `intraday_reentry`; collection_retired=False）⇒ 判据退役≠采集退役。复活=新 RFC+预注册+用户批准。见 DEB-20261129 §28",
         "cls": "AUTO_WATCH",
     },
     "eth_earnings_direction_path": {

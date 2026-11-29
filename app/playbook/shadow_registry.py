@@ -168,10 +168,14 @@ ADJUDICATED: dict[str, dict] = {
                 "定性: 6 个宏观事前特征无仓位排序力; 复活须换特征 (OBI/微价, 11/02 起) 重跑同判据。",
     },
     "execution_tca_spread_shadow": {
-        "read_at": "2026-10-31", "recheck_after": "2027-01-31", "needs_user": False,
-        "note": "10/31 实跑 execution_tca_report: 成交 37 笔但**仅 8 个 ET 交易日** ⇒ 预注册样本门 "
-                "(>=10 ET 日 AND >=30 笔) **未过** (gate_passed=false), 注册表 progress 37/30 只数笔数 "
-                "不数交易日 = 印像达标。点差 p50 13.79/p90 29.46 bps; 报价年龄 p50 1.89s/p90 14.3s; "
+        "read_at": "2026-11-29", "recheck_after": "", "needs_user": False,
+        "note": "✅ PERMANENT_MEASURE (2026-11-29 用户裁「批准 execution_tca」, DEB-20261129 §22.4): "
+                "Phase 0 重分类为只读 TCA 测量基建, 无毕业门/无自动转生产 ⇒ 摘 2027-01-31 重看闹钟 "
+                "(PERM 由 no_adjudication_reason 永久屏蔽裁决通道, 不周期性推回; 本条 read_at 记重分类治理决定日, "
+                "非新统计读数)。Phase 1 点差门仍占未来 C1, 须另立 RFC + 预注册 + 用户批准, 不自动消失。"
+                "历史 10/31 读数留档: 成交 37 笔但仅 8 个 ET 交易日 ⇒ 预注册样本门 (>=10 ET 日 AND >=30 笔) 未过 "
+                "(gate_passed=false), 注册表 progress 37/30 只数笔数不数交易日 = 印像达标。"
+                "点差 p50 13.79/p90 29.46 bps; 报价年龄 p50 1.89s/p90 14.3s; "
                 "计划→成交 均 +111.4/中位 +126.8 bps (方向语义未定谳, 只作上界, 不得当成本)。"
                 "复跑: scripts/execution_tca_report.py。注: 均值/中位为正不代表成本 (方向感知未定义)。",
     },
@@ -455,8 +459,11 @@ ADJUDICATED: dict[str, dict] = {
         # 补登欠账: 9/21 用户裁「不停采」已写在本条 notes (🔒 段), 但从未入 ADJUDICATED
         # ⇒ 周检每周把这条已裁项重复通知为「待裁」(skill 明载病灶: 已出读数不改状态
         # ⇒ 通知面 ≠ 真实待裁面)。本行只把既有裁决登记进 SSOT, 判据与采集均零改动。
-        "read_at": "2026-10-31", "recheck_after": "2027-01-31", "needs_user": False,
-        "note_latest": "2026-10-31 10/31 复算 IC +0.0071 (t=0.079, n_pairs=127), 增量 vs OFI -0.0248, OOS 异号 ⇒ FAIL 不变; 旧数值 (IC -0.1447) 作废 — 见 docs/decisions/DEB-20261031-shadow-clear.md §二",
+        # 〔2026-11-29 判据结案 (B7②, 用户裁「批准执行」): 10/31 FAIL 满足 8/29 预设升级条件
+        #   ⇒ KILLED 负结果留档, 摘 2027-01-31 重看闹钟; 采集不停 (🔒9/21, collection_retired=False,
+        #   原料喂 intraday_reentry 生产门)。见 DEB-20261129 §28。〕
+        "read_at": "2026-11-29", "recheck_after": "", "needs_user": False,
+        "note_latest": "2026-11-29 B7② 判据结案 KILLED (用户裁「批准执行」): 10/31 复算 FAIL 不变 (IC +0.0071, t=0.079, n_pairs=127; 增量 vs OFI −0.0248; OOS 异号 −0.0708/+0.0547; 9/26 旧值作废) 满足 8/29 FAIL_INTERIM 预设升级条件 ⇒ 提前裁 KILLED 保留负结果; 采集不停 (🔒9/21, collection_retired=False, 原料喂 intraday_reentry); 摘 2027-01-31 重看闹钟 — 见 DEB-20261129 §28 / DEB-20261031-shadow-clear §二",
 
         "note": "9/26 重跑 futu_channel_shadow_eval: rank_ic_marginal=-0.1447 (t=-1.52, "
                 "n_pairs=110) 不显著; 增量 vs OFI=-0.1326; OOS 双窗同号 (-0.1953/-0.0971) "
@@ -764,13 +771,12 @@ ADJUDICATED: dict[str, dict] = {
         #   注记「攒样至 10/11 双窗口回放终裁窗」已过期未裁 ⇒ 转 needs_user。
         #   ⚠️并陈 10-22 新证据: 「$3-5k 名义桶费/毛 2.16」结论已衰减 (9/1 起复测 1.03,
         #   近 11 日该桶净 +$129.72) ⇒ 名义地板类子门的靶面已变, 裁决时须用新口径复算。〕
-        "read_at": "2026-10-31", "recheck_after": "2027-01-31", "needs_user": False,
-        "note_latest": "2026-10-31 10/31 实跑: baseline n=207 净-1.21/笔 WR78.7% 费9.33bps; 各候选门 blocked 组反而更赚 (notional<5000: +7.59 vs -3.12) ⇒ 无可立项门 — 见 docs/decisions/DEB-20261031-shadow-clear.md §二",
-
-        "note": "fee_gate_shadow_latest.json (cron 45 6 产物): baseline n=64, 期望/笔 −$2.48; "
-                "各门 blocked 子集: price<$1 n=2 / 名义<$4k n=2 (exp −$41.6) / <$5k n=4 "
-                "(exp −$20.5) ⇒ 方向对 (被拦更差) 但子样本 2-4 笔太小, 不构成转正证据, "
-                "继续攒样至 10/11 双窗口回放终裁窗。",
+        # 〔2026-11-29 终态结案 (ask9 层 1, 用户裁「按建议执行」): §17 费用因果机制证伪+欠功效
+        #   (MDE80 $42.38)+误杀 74.1% ⇒ KILLED 负结果留档, 摘 2027-01-31 重看闹钟; cron record-only
+        #   续采 (层 2 staged 退役另裁)。见 DEB-20261129 §17/§18/§22.3。〕
+        "read_at": "2026-11-29", "recheck_after": "", "needs_user": False,
+        "note_latest": "2026-11-29 §17 只读重分析 405 行终裁: 费用因果机制证伪 (gross 选择贡献 105.9%, 费用反抵消) + 日聚类 t−1.285 CI含0/MDE80 $42.38 欠功效 + 误杀 74.1% ⇒ 治理结案 KILLED 负结果留档 (非统计证明零效应), 腾 1 KR4 名额; fee_gate_enforce=false 维持 — 见 DEB-20261129 §17/§22.3",
+        "note": "✅终态 (2026-11-29 用户裁「按建议执行」= ask9 层 1): fee_floor_cost_guard 费用因果假设治理结案 (机制证伪+欠功效+高误杀, 405 行留档不删)。cron 45 6/47 6 record-only 续采, collection_retired=False; 层 2 staged 工程退役另裁 (12-05 周检观察锚点)。复活=notional 当选择规则另立 RFC+预注册+攒功效, 与本费用假设无关。",
     },
     "trail_lock_pyramid": {
         "read_at": "2026-10-22", "recheck_after": "", "needs_user": False,
@@ -932,6 +938,13 @@ REGISTRY: list[ShadowItem] = [
                             "回滚 R1 连10日日均<3 / R2 笔均<−$1.84 / R3 热帽拒绝>60% / R4 在险超帽。",
         eval_script="scripts/budget_p3_eval.py",
         eval_on_demand=True,
+        # 2026-11-29 ask9层2 收口: 按需结算项 (eval_on_demand=True, 无 cron, read-only 重算
+        #   写 budget_p3_latest.json), 产物超龄属预期状态非采集断流 ⇒ stale_expected=True
+        #   抑制 check_mounting「产出超龄」告警 (文件缺失仍照常告警, :101-105 语义)。
+        #   兑 tests/test_shadow_mounting_batch_a.py::test_batch_a_items_no_longer_dangle
+        #   契约 (10694b619 收口 commit); 同 thesis_management_shadow / 2026-10-18 减法批先例。
+        #   仅抑制超龄误报, 不改采集/交易行为/current_n 口径。见 DEB-20261129 §31。
+        stale_expected=True,
         created="2026-10-31",
         last_evaluated=None,
         notes="生产行为变更 (三道帽同时生效)。2026-10-31 同日修正: 热帽 2.5→4.0 —— 实测 2.5% 砍掉 87 笔、"
@@ -992,6 +1005,10 @@ REGISTRY: list[ShadowItem] = [
                             "其余 WEAK/作废。",
         eval_script="scripts/confidence_tier_eval.py",
         eval_on_demand=True,
+        # 2026-11-29 ask9层2 收口: 同 budget_p3_sizing — 按需结算 read-only 重算写
+        #   confidence_tier_latest.json, 无 cron, 超龄属预期非断流 ⇒ stale_expected=True
+        #   (兑 batch_a 契约; 仅抑制超龄误报, 不改采集/交易/current_n)。见 DEB-20261129 §31。
+        stale_expected=True,
         created="2026-10-31",
         last_evaluated="2026-10-31",
         notes="只读影子, 零交易行为变更。**禁止**在 t 未达 2.0 前把它接成硬门 —— 那等于拿 57% 的笔数换一个"
@@ -1135,7 +1152,7 @@ REGISTRY: list[ShadowItem] = [
     ShadowItem(
         id="futu_channel_capital_flow",
         name="富途真资金流 (增量IC)",
-        status=ShadowStatus.OBSERVING,
+        status=ShadowStatus.KILLED,
         description="通道 B: get_capital_flow 分钟级大小单净流入 (真主力资金, 非量价合成代理)。"
                     "8/12 已上线采集, 8/29 复核发现未登记补录。8/24 初评: "
                     "rank_ic_marginal=0.1188, t=1.49, n_pairs=157 → WEAK_EVIDENCE (未显著)。",
@@ -1146,7 +1163,7 @@ REGISTRY: list[ShadowItem] = [
                             "或 ρ≥0.15 + 非空率 ≥95% + n≥30 交易日。评估: scripts/futu_channel_shadow_eval.py",
         eval_script="scripts/futu_channel_shadow_eval.py",
         created="2026-08-12",
-        last_evaluated="2026-08-29",
+        last_evaluated="2026-11-29",
         # eval=裁点手动触发 (runner ops/hermes/futu_channel_adjudication_run.py 自身无
         # cron, 8/24 与 8/29 两轮均为手动) — 2026-09-01 复查收口显式定性, 不再靠
         # 源码文本碰巧豁免挂载核对; 样本到量由周检 READY 通知触发裁决。
@@ -1156,7 +1173,10 @@ REGISTRY: list[ShadowItem] = [
              "evidence": "ic=0.1188 t=1.49 n_pairs=157 oos同号(0.194/0.086) 未显著"},
             {"date": "2026-08-29", "verdict": "FAIL_INTERIM",
              "evidence": "ic=0.0511 t=0.595 n_pairs=137 较8/24衰减; OOS双窗异号(+0.134/-0.051) "
-                         "→ 毕业判据FAIL; 未达min_n=540继续攒样, 但若下次IC继续衰减/OOS仍异号 → 建议提前裁KILLED"}],
+                         "→ 毕业判据FAIL; 未达min_n=540继续攒样, 但若下次IC继续衰减/OOS仍异号 → 建议提前裁KILLED"},
+            {"date": "2026-11-29", "verdict": "KILLED",
+             "evidence": "10/31 复算 FAIL (IC +0.0071, t=0.079, n_pairs=127; 增量 vs OFI −0.0248; OOS 异号 −0.0708/+0.0547; 9/26 旧值作废) 满足 8/29 FAIL_INTERIM 预设升级条件 (IC 0.0511→0.0071 继续衰减且 OOS 仍异号) ⇒ 提前裁 KILLED, 保留负结果非洗白; 采集不停 (🔒9/21 用户裁 collection_retired=False, 分钟级原料喂生产盘中资金背离门 intraday_reentry)"},
+        ],
         collection_retired=False,
         notes="行数口径: ~18标的×30交易日≈540行 (2026-09-20 活体核查实测 capital_flow_daily.jsonl=483行, "
               "原记(当前258)已过期); 分钟级原料 data/futu_capital_flow.jsonl; "
@@ -1174,7 +1194,12 @@ REGISTRY: list[ShadowItem] = [
               "理由: (a) 原料有生产消费者 (上条); (b) 判 FAIL 的是日级聚合增量**研究判据**, "
               "判据退役≠采集退役, 二者禁互相反推 (本字段与 status 刻意分开, 见 dataclass 注释); "
               "(c) 39MB 是累计体积而非单日成本 (实测 1.15–1.88MB/交易日, 消费侧已做尾部 4MB 增量读)。"
-              "要动的是**这条判据** (8/29 FAIL_INTERIM 后未再裁决) 与**盘中门自身**的方向问题, 不是采集。",
+              "要动的是**这条判据** (8/29 FAIL_INTERIM 后未再裁决) 与**盘中门自身**的方向问题, 不是采集。"
+              "〔2026-11-29 判据结案 (B7②, 用户裁「批准执行」): 日级聚合增量 IC 研究判据 KILLED — "
+              "10/31 复算 FAIL (IC +0.0071/t=0.079/n_pairs=127, 增量 vs OFI −0.0248, OOS 异号) "
+              "满足 8/29 FAIL_INTERIM 预设升级条件 (IC 继续衰减+OOS 仍异号) ⇒ 提前裁 KILLED 保留负结果。 "
+              "判据退役≠采集退役: collection_retired=False 维持 (🔒9/21 用户裁不停采), 分钟级原料继续喂 "
+              "intraday_reentry 生产门; 复活=新 RFC+预注册+用户批准。见 DEB-20261129 §28。〕",
     ),
     ShadowItem(
         id="futu_channel_deriv_unusual",
@@ -1417,13 +1442,30 @@ REGISTRY: list[ShadowItem] = [
         config_key="playbook.execution_parameters.execution_tca_shadow_enabled",
         min_n=30,
         count_mode="where:success=True",
-        graduation_criteria="预注册见 RFC-152 §5: 样本门 ≥10 个 ET 交易日且 ≥30 笔成功成交; "
+        graduation_criteria="PERMANENT_MEASURE: Phase 0 只读 TCA 测量基建 (implementation shortfall/点差/报价年龄量化), "
+                            "无毕业门、无自动转生产路径; 样本门 (≥10 ET 日 ∧ ≥30 笔成功成交) 仅用于复核而非自动裁决。"
+                            "Phase 1 点差门是另一未来 C1 假设, 须另立 RFC + 预注册 + 用户批准并占未来 C1 名额 (不自动消失)。"
+                            "原 RFC-152 §5 预注册判据留档: 样本门 ≥10 个 ET 交易日且 ≥30 笔成功成交; "
                             "必报点差/报价年龄分桶的扣费净 bps + 按日聚类 t + MDE80 + 误杀计数; "
-                            "Phase 1 提案门 = 宽点差组净 bps 显著为负(日聚类 t≤-2.0)+宽点差组 "
-                            "n≥30 且跨≥10 日+阈值前半窗定/后半窗验; **本 Phase 0 不设自动转生产**, "
-                            "任何点差门生效须另立 RFC + 用户批准并占用 OKR-2026-10 C1 名额。",
+                            "Phase 1 提案门 = 宽点差组净 bps 显著为负(日聚类 t≤-2.0)+宽点差组 n≥30 且跨≥10 日"
+                            "+阈值前半窗定/后半窗验; 本 Phase 0 不设自动转生产, 任何点差门生效须另立 RFC "
+                            "+ 用户批准并占用 OKR-2026-10 C1 名额。",
         eval_script="scripts/execution_tca_report.py",
         eval_on_demand=True,
+        last_evaluated="2026-11-29",
+        verdict_history=[{"date": "2026-11-29", "verdict": "PERMANENT_MEASURE",
+                          "evidence": "DEB-20261129 §22.4 (用户裁「批准 execution_tca」): Phase 0 重分类为只读 TCA "
+                                      "测量基建。依据: Phase 0 本是只读测量 (不拦截/不改路由/仓位/SL/TP/退出), "
+                                      "gate 相关 filled_n=9/2 ET 日远未达 ≥10 日 ∧ ≥30 成交门, 暂缓 Phase 1 损失小。"
+                                      "定性反转披露: 本项原属 11-14 KEEP5 活实验 (点差/滑点 TCA 开放轴), 降级 PERM = "
+                                      "反转 11-14 KEEP5 实质取舍, 非免费腾位。Phase 1 点差门仍占未来 C1, 须另立 RFC "
+                                      "+ 预注册 + 用户批准, 不自动消失。采集不停 (execution_tca_shadow_enabled=true 维持, "
+                                      "两写方续采, eval_on_demand=True 按需复核); status 维持 OBSERVING, PERM 不占 KR4 "
+                                      "实验名额。KR4 核心开放轴 6→5 (KEEP3+entry_confirm+be_half); 总体合规仍未成立 "
+                                      "(§12.7/§15.4), 最终判属用户官方结算。原 RFC-152 §5 判据留档于 graduation_criteria。"}],
+        no_adjudication_reason="PERMANENT_MEASURE: Phase 0 只读 TCA 测量基建 (implementation shortfall/点差/报价年龄量化), "
+                               "无毕业转硬闸路径; Phase 1 点差门另立 RFC 占未来 C1, 不自动消失 "
+                               "(DEB-20261129 §22.4, 2026-11-29 用户裁「批准 execution_tca」)。",
         created="2026-10-20",
         notes="2026-10-20 用户裁「同意，按照建议执行」落地 Phase 0。"
               "阶梯: 一杆秤(本项) → 点差/报价年龄门 → RS → ORB/ATR 衰竭 → 事件避雷针; "
@@ -1440,7 +1482,15 @@ REGISTRY: list[ShadowItem] = [
               "且 bid/ask/spread/quote_age 一律 None (到达报价无从追溯, 禁止事后伪造) ⇒ "
               "点差/报价年龄分桶不受影响, 只补 planned_to_fill/exec_to_fill 两列。"
               "count_mode=where:success=True 从此含两个写方, 分来源读数须按 late_fill 切。"
-              "同一 config_key 关闸即同时停两个写方。",
+              "同一 config_key 关闸即同时停两个写方。"
+              "〔2026-11-29 重分类 (DEB-20261129 §22.4, 用户裁「批准 execution_tca」): Phase 0 → PERMANENT_MEASURE。"
+              "定性反转披露: 原属 11-14 KEEP5 活实验 (点差/滑点 TCA 开放轴), 本次降级只读测量基建 = 反转 11-14 "
+              "KEEP5 实质取舍, 非免费腾位。依据: Phase 0 本只读 TCA 基建, gate 相关 filled_n=9/2 ET 日远未达门, "
+              "暂缓 Phase 1 损失小。Phase 1 点差门仍占未来 C1 名额、不自动消失, 须另立 RFC + 预注册 + 用户批准。"
+              "采集不停: config_key execution_tca_shadow_enabled=true 维持, 两写方续采, eval_on_demand=True 按需复核; "
+              "status 维持 OBSERVING (PERM 不占 KR4 实验名额, refresh_counts 不再机械迁 READY)。KR4 核心开放轴 6→5 "
+              "(KEEP3 da_frequency_cap/risk_size_tier/budget_p3 + entry_confirm + be_half); 总体合规仍未成立 "
+              "(§12.7/§15.4), 最终判属用户官方结算。回滚: git revert 本 commit。〕",
     ),
     # ── 既有影子 (Phase 0 / 7月) — 代表性事项, 非穷举 ──
     ShadowItem(
@@ -1981,14 +2031,30 @@ REGISTRY: list[ShadowItem] = [
         data_path="data/ftseek_us.db (playbook_instructions.raw_instruction_json.ssr_shadow)",
         config_key=None,
         min_n=30,
-        graduation_criteria="无独立毕业门 — 先验分布采集: SHORT 指令日标记累计≥30 后, "
+        graduation_criteria="PERMANENT_MEASURE: SSR 触及率先验分布采集测量基建 (供 RFC-062 G2-2 "
+                            "合规拒单门实盘化设计引用), 无毕业门、无自动转生产路径; 标记累计≥30 早已达标 "
+                            "(2026-11-07 只读 SQL 复算 191 行/56 日期), 达标≠转正/接线 (notes 2026-09-26 裁定, "
+                            "本次重分类固化)。原判据留档: 无独立毕业门 — 先验分布采集: SHORT 指令日标记累计≥30 后, "
                             "实盘化前供 RFC-062 G2-2 合规拒单门设计引用 (触及率分布)。",
         eval_script="scripts/ssr_shadow_daily.py",
         created="2026-08-02",
-        last_evaluated="2026-09-01",
+        last_evaluated="2026-11-29",
         verdict_history=[{"date": "2026-09-01", "verdict": "BACKFILL_DONE",
                          "evidence": "体检发现悬空 (标记停在 7/31): 补挂 cron 25 6 * * 2-6 + "
-                                     "回填 8/25-8/31 共 16 条标记 (3 触及: 8/25×1, 8/31×2 含 PCG)"}],
+                                     "回填 8/25-8/31 共 16 条标记 (3 触及: 8/25×1, 8/31×2 含 PCG)"},
+                        {"date": "2026-11-29", "verdict": "PERMANENT_MEASURE",
+                         "evidence": "DEB-20261129 §27 (用户裁「批准 继续」=批准纠正后 B7 逐项第①项, 唯一干净候选): "
+                                     "重分类为永久测量基建。依据: 判据自述「无独立毕业门 — 先验分布采集」, 是给未来 "
+                                     "RFC-062 G2-2 合规拒单门实盘化提供触及率分布的原料面, 不是一道要裁决的门 "
+                                     "(notes 2026-09-26 已裁「达标≠转正/接线」, 给 READY 反而造永不结案的假待裁项); "
+                                     "真 n 早已达标 (2026-11-07 只读 SQL 191 行/56 日期≥30)。采集不停: cron 25 6 * * 2-6 "
+                                     "维持 (PERM≠停采), eval 写库纪律不变 (不整跑, 真 n 走只读 SQL); status 维持 OBSERVING, "
+                                     "PERM 不占 KR4 实验名额 (refresh_counts 不再机械迁 READY)。腾 1 非核心名额 "
+                                     "(ssr 非 core7, activePERM 20→21, OBSERVING 67/core_open 5 不变); 总体合规仍未成立, "
+                                     "最终判属用户官方结算。原判据留档于 graduation_criteria。"}],
+        no_adjudication_reason="PERMANENT_MEASURE: SSR 触及率先验分布采集测量基建 (供 RFC-062 G2-2 "
+                               "合规拒单门实盘化设计引用), 无毕业转硬闸路径; 未来 G2-2 门实盘化须另立 RFC "
+                               "+ 预注册 + 用户批准, 不自动消失 (DEB-20261129 §27, 2026-11-29 用户裁「批准 继续」)。",
         notes="计数口径同 gap_chase_gate (DB 内标记, 注册表不计数, eval 现算); "
               "脚本自带 MarketDataRouter 拉日K, 盘后任意时点可跑。"
               "📐**真 n 读数 2026-09-26 (RFC-109⑤-B, 只读 SQL 复算)**: 注册面显示 n=0 "
@@ -2007,7 +2073,15 @@ REGISTRY: list[ShadowItem] = [
               "(json_key 点号嵌套), 同期改同函数必冲突; ③现设计 (eval 现算 + notes 记真读数) "
               "已能让读数可见。⇒ 处置 = 留痕真读数, 不动计数器/不加轴/不改 status。"
               "2026-11-07 周六周检复查复算: **191 行 / 56 个日期 (≥30)** 仍达标, 上述裁定不变 "
-              "(本项仍不迁 READY)。",
+              "(本项仍不迁 READY)。"
+              "〔2026-11-29 重分类 (DEB-20261129 §27, 用户裁「批准 继续」=批准纠正后 B7 逐项第①项): "
+              "→ PERMANENT_MEASURE。本项是 B7 七项中唯一「无独立毕业门」的真测量基建 "
+              "(其余 5/7 带预注册毕业门=活实验, blanket PERM 已 HALTED); 2026-09-26「达标≠转正/接线」"
+              "裁定由本次重分类正式固化: 不造永不结案的假待裁项, refresh_counts 不再机械迁 READY。"
+              "采集不停: cron 25 6 * * 2-6 维持 (PERM≠停采), eval 写库纪律不变 (不整跑, 真 n 走只读 SQL)。"
+              "status 维持 OBSERVING (PERM 不占 KR4 实验名额); 腾 1 非核心名额 (activePERM 20→21, "
+              "OBSERVING 67 不变, core_open 5 不变); 总体 KR4 ≤5 合规仍未成立, 最终判属用户官方结算。"
+              "回滚: git revert 本 commit。〕",
     ),
 
     # ── DEB-20260903 议题二后续 (2026-09-03 用户裁"A") — 三登记之①注册表本体;
@@ -3119,7 +3193,7 @@ REGISTRY: list[ShadowItem] = [
     ShadowItem(
         id="fee_gate_shadow",
         name="T3 费用 C 影子门槛",
-        status=ShadowStatus.OBSERVING,
+        status=ShadowStatus.KILLED,
         description="费用路径 C 的前向反事实影子: 对 2026-09-20 起入场且已平仓的 "
                     "PLAYBOOK 交易 (trade_date=入场日, 入场门反事实按入场日选样), "
                     "逐笔记录 entry_price/quantity/notional/fees_est/fee_bps/"
@@ -3134,10 +3208,29 @@ REGISTRY: list[ShadowItem] = [
                             "双窗口回放终裁真门槛。样本不足或读数反向时禁止提议转正。",
         eval_script="scripts/fee_gate_shadow.py",
         created="2026-09-20",
+        last_evaluated="2026-11-29",
         current_n=0,
-        notes="cron `45 6 * * 2-6`; 前向汇总落 data/fee_gate_shadow_latest.json。"
-              "$9,950 已被 §十六证伪, 不作为候选; 本影子只并记价格<$1、名义<$4k、"
-              "<$5k 与价格≥$1+名义≥$4k 组合。回滚=删 cron 行+注册条目+两个数据产物。",
+        verdict_history=[{"date": "2026-11-29", "verdict": "KILLED",
+                          "evidence": "§17 只读重分析现有 405 行 (n405/47 日, 双桶日 24): "
+                                      "fee_floor_cost_guard 费用因果机制结构性证伪 — notional<4000 门 "
+                                      "blocked(n108) vs kept(n297) 净期望差 −$11.56/笔, gross 选择贡献 "
+                                      "105.9% (blocked gross −$13.02 vs kept −$0.77), 费用分量反而抵消 "
+                                      "(blocked 绝对费 $4.19 < kept $4.87); 高 fee_bps (12.10 vs 8.87) "
+                                      "纯小名义额分母效应。§269 恢复条件未达: 日聚类 gap t=−1.285 / "
+                                      "95%CI[−49.11,+10.22] 含 0 / MDE80=$42.38 欠功效 / 双窗口不稳 "
+                                      "(W1 n9 gap−2.99, W2 n99 gap−6.54) / 误杀 74.1% (80/108 blocked "
+                                      "是净赢家)。定性: 负结果治理结案 (机制错+高误杀+欠功效 ⇒ 继续攒样"
+                                      "边际信息价值低), 非统计证明零效应 (observational 不能定因果, "
+                                      "blocked 桶 gross 差可能含价格/选样混杂)。复活血路: notional 当"
+                                      "选择规则 (非费用) 另立假设须另预注册+攒到 MDE80 内+双窗口稳+"
+                                      "误杀可控, 与本费用假设无关。见 DEB-20261129 §17/§18/§22.3。"}],
+        notes="cron `45 6 * * 2-6` record-only 续采 (层 1 治理结案≠停采, eod_depth_gate "
+              "§42.4-1 先例; collection_retired=False); 前向汇总落 data/fee_gate_shadow_latest.json。"
+              "2026-11-29 用户裁「按建议执行」= ask9 层 1 治理结案 KILLED (费用因果机制证伪+"
+              "欠功效+高误杀, 负结果留档 405 行不删, 腾 1 KR4 名额)。fee_gate_enforce=false 维持 "
+              "(unified_config.yaml:1894, 零变更); 生产 admission fee_gate/fee_floor 独立不受影响。"
+              "层 2 staged 工程退役另裁 (周检路由→gate_ledger→audit 硬 import→停 cron→观察 12-05 "
+              "周检→退役代码, DEB-20261114 §110)。$9,950 已被证伪不作候选。回滚=git revert 本 commit。",
         eval_on_demand=False,
         intent="fee_floor_cost_guard",
         cross_ref=(),
@@ -4142,7 +4235,7 @@ REGISTRY: list[ShadowItem] = [
     ShadowItem(
         id="ticket_size_breakeven",
         name="票档盈亏平衡分析 (费用地板/可达名义带)",
-        status=ShadowStatus.OBSERVING,
+        status=ShadowStatus.KILLED,
         description="只读机制推导 (非攒样影子): fee_bps ≈ max(39800/N, 262/P) + 0.21 双地板; "
                     "股价 <$20 在任何名义额下压不到 13.3bps 以下; min_entry_price=$5 恰落渐近线 "
                     "52.6bps=全表最贵档; escape_hatches 三选一 (净值缺口 15.6% / 单名帽 6.0→6.94% / "
@@ -4160,8 +4253,26 @@ REGISTRY: list[ShadowItem] = [
         eval_on_demand=True,
         stale_expected=True,
         created="2026-07-11",
+        last_evaluated="2026-11-29",
+        verdict_history=[{"date": "2026-11-29", "verdict": "KILLED",
+                          "evidence": "DEB-20261129 §26 (用户裁「批准 Tier1」干净子集): 机制推导已结案 "
+                                      "(mechanical_certain), 无攒样判据、config_key=None、无 cron、"
+                                      "eval_on_demand 按需重算器、stale 57 天 ⇒ 治理结案 KILLED, 移出 "
+                                      "OBSERVING 实验桶。非停采 (无采集可停)、非盈利结论。消费方 "
+                                      "rfc192_verification/session_attribution/trivial_rule_control_arm "
+                                      "引用脚本常量与 SSOT 费用公式 max(39800/N,262/P)+0.21, 不读注册表 "
+                                      "status ⇒ 零生产副作用。产物 latest.json + 脚本保留备查。同批 B7 "
+                                      "blanket PERM 已 halted (前提证伪: 5/7 为带预注册毕业门的活实验, 见 §26)。"
+                                      "回滚: revert status=OBSERVING (改判据=重裁, 须另立 DEB)。"}],
         notes="补登 (2026-09-28): 产物 since 2026-07-11、read_only。DEB-20260928② (供给价格分层) "
-              "因 P0.5 普查未见本项而重复立案, §15.2/§17.3 双重确认后撤回并入本项。",
+              "因 P0.5 普查未见本项而重复立案, §15.2/§17.3 双重确认后撤回并入本项。"
+              "〔2026-11-29 KILLED (DEB-20261129 §26, 用户裁「批准 Tier1」干净子集): 机制推导已结案 "
+              "(mechanical_certain), 无攒样判据、config_key=None、无 cron、eval_on_demand 按需重算器、"
+              "stale 57 天 ⇒ 治理结案移出 OBSERVING 实验桶。非停采 (无采集可停)、非盈利结论。"
+              "消费方 rfc192_verification/session_attribution/trivial_rule_control_arm 引用脚本常量与 "
+              "SSOT 费用公式 max(39800/N,262/P)+0.21, 不读注册表 status ⇒ 零生产副作用。"
+              "产物 ticket_size_breakeven_latest.json + scripts/ticket_size_breakeven.py 保留备查。"
+              "回滚: revert status=OBSERVING (改判据=重裁, 须另立 DEB)。〕",
     ),
 
     # ── 2026-10-03 清理批 (REVIEW-20261003): 补 SSOT 缺口 + 到期裁决落地 ──────────
@@ -5370,12 +5481,23 @@ def _count_samples(s: ShadowItem, base) -> int | None:
         try:
             if s.count_mode.startswith("distinct:"):
                 fld = s.count_mode.split(":", 1)[1]
+                # 2026-11-29 ask7: 复合键 "(a,b,c)" 解析为字段元组 (此前整串当单字段名 ⇒ 恒 0);
+                # 标量路径逐字保留; 复合行缺任一键字段 ⇒ 跳过不伪造样本。
+                _compound = fld.startswith("(") and fld.endswith(")")
+                _fields = [f.strip() for f in fld[1:-1].split(",")] if _compound else [fld]
                 seen = set()
                 for _line in open(p, encoding="utf-8"):
                     if not _line.strip():
                         continue
                     try:
-                        seen.add(_j.loads(_line).get(fld))
+                        _r = _j.loads(_line)
+                        if len(_fields) > 1:
+                            _key = tuple(_r.get(f) for f in _fields)
+                            if any(v is None for v in _key):
+                                continue
+                            seen.add(_key)
+                        else:
+                            seen.add(_r.get(_fields[0]))
                     except Exception:
                         _log.warning("jsonl parse failed", exc_info=True)
                         continue
@@ -5563,6 +5685,26 @@ _CONSUMER_ACK: dict[str, str] = {
         "断自家否决证据的复跑链。二者均为只读, 采集保留 ⇒ 显式认领, 不占周检噪音"
         "预算; 停采与否**另裁** (须先拆 W7/重放依赖), ADJUDICATED 同日条目挂 "
         "2026-11-26 闹钟。"),
+    # 2026-11-29 (B7② capital_flow 判据结案): 判据 KILLED ≠ 采集退役 (🔒9/21 用户裁不停采)。
+    "futu_channel_capital_flow": (
+        "2026-11-29 B7② 判据结案 KILLED 当日实测: 产物 data/capital_flow_daily.jsonl 的 cron "
+        "活跃引用 scripts/capital_flow_daily_aggregate.py (0 7 * * 2-6, crontab 第207行) 实为"
+        "该产物的**写方/日级聚合刷新** (FLOW_OUT 常量), 哨兵写者排除按同名 stem 匹配漏掉 "
+        "_aggregate 后缀 ⇒ 非下游读方; 真正的生产消费在**分钟级原料** data/futu_capital_flow.jsonl "
+        "(app/playbook/intraday_reentry.py 盘中资金背离门, 不读本日级产物)。collection_retired=False "
+        "维持 (🔒9/21 用户裁), 采集不停 ⇒ 显式认领, 不占周检噪音预算; 停采与否另裁 (须先拆 "
+        "intraday_reentry 依赖)。见 DEB-20261129 §28。"),
+    # 2026-11-29 (ask9层1 fee_gate 治理结案 KILLED): 判据 KILLED ≠ 采集退役 (collection_retired=False)。
+    "fee_gate_shadow": (
+        "2026-11-29 ask9层1 治理结案 KILLED 当日 grep 实测: 产物 data/fee_gate_shadow.jsonl 的 cron "
+        "活跃引用 scripts/fee_gate_shadow_report.py (47 6 * * 2-6 --push, crontab 第323行) 是**终点"
+        "诊断报表+PushHub 推送器** — 读 jsonl/latest 链接生产 admission fee_gate 做反事实诊断, 输出仅"
+        "飞书推送+push_state/lock, grep 全仓无生产脚本读其输出 ⇒ 停采只让诊断报表停增, 不断生产料 "
+        "(生产 admission fee_gate/fee_floor 独立, fee_gate_enforce=false 维持 unified_config:1894)。"
+        "写方 scripts/fee_gate_shadow.py (45 6 * * 2-6, crontab 第321行) 同名 stem 已被写者排除, "
+        "_report 后缀逃过排除＝§28 capital_flow _aggregate 同型。collection_retired=False 采集不停 "
+        "⇒ 显式认领, 不占周检噪音预算; 层2 staged 工程退役 (周检路由→gate_ledger→audit 硬 import→"
+        "停 cron→观察 12-05 周检→退役代码) 另裁。见 DEB-20261129 §23/§31。"),
     # ── 2026-10-03 清理批新增认领 (终态但产物仍喂生产链, 逐条写理由) ──────────────
     "premarket_peer_shadow": (
         "2026-10-03 清理批判 KILLED 时实测确认: **采集必须保留** — "

@@ -461,10 +461,12 @@ def load_brief_latest(path: Path) -> Dict[str, Any]:
 def expected_injection_hash(ctx: Mapping[str, Any], brief_info: Mapping[str, Any]) -> str:
     """Re-derive the global injection identity from persisted fields.
 
-    Contract copied from ``EventContextLoad.identity``: the hash covers contract
-    version + enabled + injected + reason + brief_id + status + as_of +
-    valid_until.  The ``enabled`` flag is not persisted in ``result_fields`` but
-    is necessarily true whenever a context metadata record exists.
+    Mirrors ``EventContextLoad.identity``: the hash covers contract version +
+    enabled + injected + reason + brief_id + as_of + valid_until.  ``status`` is
+    deliberately EXCLUDED: writer status flips OK↔ALREADY_CURRENT do not change
+    content identity (see da_prompt_injection module docstring).  ``enabled`` is
+    not persisted in ``result_fields`` but is necessarily true whenever a
+    context metadata record exists.
     """
     latest = bool(brief_info.get("available"))
     latest_as_of = _parse_utc(brief_info.get("as_of")) if latest else None
@@ -474,11 +476,6 @@ def expected_injection_hash(ctx: Mapping[str, Any], brief_info: Mapping[str, Any
         "injected": bool(ctx.get("injected")),
         "reason": ctx.get("reason"),
         "brief_id": (brief_info.get("brief_id") if latest else None) or ctx.get("brief_id"),
-        "status": (
-            brief_info.get("status")
-            if latest and brief_info.get("status") is not None
-            else ctx.get("status")
-        ),
         "as_of": (latest_as_of.isoformat() if latest_as_of is not None else None)
         or ctx.get("as_of"),
         "valid_until": ctx.get("valid_until"),
