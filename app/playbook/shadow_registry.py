@@ -168,10 +168,14 @@ ADJUDICATED: dict[str, dict] = {
                 "定性: 6 个宏观事前特征无仓位排序力; 复活须换特征 (OBI/微价, 11/02 起) 重跑同判据。",
     },
     "execution_tca_spread_shadow": {
-        "read_at": "2026-10-31", "recheck_after": "2027-01-31", "needs_user": False,
-        "note": "10/31 实跑 execution_tca_report: 成交 37 笔但**仅 8 个 ET 交易日** ⇒ 预注册样本门 "
-                "(>=10 ET 日 AND >=30 笔) **未过** (gate_passed=false), 注册表 progress 37/30 只数笔数 "
-                "不数交易日 = 印像达标。点差 p50 13.79/p90 29.46 bps; 报价年龄 p50 1.89s/p90 14.3s; "
+        "read_at": "2026-11-29", "recheck_after": "", "needs_user": False,
+        "note": "✅ PERMANENT_MEASURE (2026-11-29 用户裁「批准 execution_tca」, DEB-20261129 §22.4): "
+                "Phase 0 重分类为只读 TCA 测量基建, 无毕业门/无自动转生产 ⇒ 摘 2027-01-31 重看闹钟 "
+                "(PERM 由 no_adjudication_reason 永久屏蔽裁决通道, 不周期性推回; 本条 read_at 记重分类治理决定日, "
+                "非新统计读数)。Phase 1 点差门仍占未来 C1, 须另立 RFC + 预注册 + 用户批准, 不自动消失。"
+                "历史 10/31 读数留档: 成交 37 笔但仅 8 个 ET 交易日 ⇒ 预注册样本门 (>=10 ET 日 AND >=30 笔) 未过 "
+                "(gate_passed=false), 注册表 progress 37/30 只数笔数不数交易日 = 印像达标。"
+                "点差 p50 13.79/p90 29.46 bps; 报价年龄 p50 1.89s/p90 14.3s; "
                 "计划→成交 均 +111.4/中位 +126.8 bps (方向语义未定谳, 只作上界, 不得当成本)。"
                 "复跑: scripts/execution_tca_report.py。注: 均值/中位为正不代表成本 (方向感知未定义)。",
     },
@@ -1416,13 +1420,30 @@ REGISTRY: list[ShadowItem] = [
         config_key="playbook.execution_parameters.execution_tca_shadow_enabled",
         min_n=30,
         count_mode="where:success=True",
-        graduation_criteria="预注册见 RFC-152 §5: 样本门 ≥10 个 ET 交易日且 ≥30 笔成功成交; "
+        graduation_criteria="PERMANENT_MEASURE: Phase 0 只读 TCA 测量基建 (implementation shortfall/点差/报价年龄量化), "
+                            "无毕业门、无自动转生产路径; 样本门 (≥10 ET 日 ∧ ≥30 笔成功成交) 仅用于复核而非自动裁决。"
+                            "Phase 1 点差门是另一未来 C1 假设, 须另立 RFC + 预注册 + 用户批准并占未来 C1 名额 (不自动消失)。"
+                            "原 RFC-152 §5 预注册判据留档: 样本门 ≥10 个 ET 交易日且 ≥30 笔成功成交; "
                             "必报点差/报价年龄分桶的扣费净 bps + 按日聚类 t + MDE80 + 误杀计数; "
-                            "Phase 1 提案门 = 宽点差组净 bps 显著为负(日聚类 t≤-2.0)+宽点差组 "
-                            "n≥30 且跨≥10 日+阈值前半窗定/后半窗验; **本 Phase 0 不设自动转生产**, "
-                            "任何点差门生效须另立 RFC + 用户批准并占用 OKR-2026-10 C1 名额。",
+                            "Phase 1 提案门 = 宽点差组净 bps 显著为负(日聚类 t≤-2.0)+宽点差组 n≥30 且跨≥10 日"
+                            "+阈值前半窗定/后半窗验; 本 Phase 0 不设自动转生产, 任何点差门生效须另立 RFC "
+                            "+ 用户批准并占用 OKR-2026-10 C1 名额。",
         eval_script="scripts/execution_tca_report.py",
         eval_on_demand=True,
+        last_evaluated="2026-11-29",
+        verdict_history=[{"date": "2026-11-29", "verdict": "PERMANENT_MEASURE",
+                          "evidence": "DEB-20261129 §22.4 (用户裁「批准 execution_tca」): Phase 0 重分类为只读 TCA "
+                                      "测量基建。依据: Phase 0 本是只读测量 (不拦截/不改路由/仓位/SL/TP/退出), "
+                                      "gate 相关 filled_n=9/2 ET 日远未达 ≥10 日 ∧ ≥30 成交门, 暂缓 Phase 1 损失小。"
+                                      "定性反转披露: 本项原属 11-14 KEEP5 活实验 (点差/滑点 TCA 开放轴), 降级 PERM = "
+                                      "反转 11-14 KEEP5 实质取舍, 非免费腾位。Phase 1 点差门仍占未来 C1, 须另立 RFC "
+                                      "+ 预注册 + 用户批准, 不自动消失。采集不停 (execution_tca_shadow_enabled=true 维持, "
+                                      "两写方续采, eval_on_demand=True 按需复核); status 维持 OBSERVING, PERM 不占 KR4 "
+                                      "实验名额。KR4 核心开放轴 6→5 (KEEP3+entry_confirm+be_half); 总体合规仍未成立 "
+                                      "(§12.7/§15.4), 最终判属用户官方结算。原 RFC-152 §5 判据留档于 graduation_criteria。"}],
+        no_adjudication_reason="PERMANENT_MEASURE: Phase 0 只读 TCA 测量基建 (implementation shortfall/点差/报价年龄量化), "
+                               "无毕业转硬闸路径; Phase 1 点差门另立 RFC 占未来 C1, 不自动消失 "
+                               "(DEB-20261129 §22.4, 2026-11-29 用户裁「批准 execution_tca」)。",
         created="2026-10-20",
         notes="2026-10-20 用户裁「同意，按照建议执行」落地 Phase 0。"
               "阶梯: 一杆秤(本项) → 点差/报价年龄门 → RS → ORB/ATR 衰竭 → 事件避雷针; "
@@ -1439,7 +1460,15 @@ REGISTRY: list[ShadowItem] = [
               "且 bid/ask/spread/quote_age 一律 None (到达报价无从追溯, 禁止事后伪造) ⇒ "
               "点差/报价年龄分桶不受影响, 只补 planned_to_fill/exec_to_fill 两列。"
               "count_mode=where:success=True 从此含两个写方, 分来源读数须按 late_fill 切。"
-              "同一 config_key 关闸即同时停两个写方。",
+              "同一 config_key 关闸即同时停两个写方。"
+              "〔2026-11-29 重分类 (DEB-20261129 §22.4, 用户裁「批准 execution_tca」): Phase 0 → PERMANENT_MEASURE。"
+              "定性反转披露: 原属 11-14 KEEP5 活实验 (点差/滑点 TCA 开放轴), 本次降级只读测量基建 = 反转 11-14 "
+              "KEEP5 实质取舍, 非免费腾位。依据: Phase 0 本只读 TCA 基建, gate 相关 filled_n=9/2 ET 日远未达门, "
+              "暂缓 Phase 1 损失小。Phase 1 点差门仍占未来 C1 名额、不自动消失, 须另立 RFC + 预注册 + 用户批准。"
+              "采集不停: config_key execution_tca_shadow_enabled=true 维持, 两写方续采, eval_on_demand=True 按需复核; "
+              "status 维持 OBSERVING (PERM 不占 KR4 实验名额, refresh_counts 不再机械迁 READY)。KR4 核心开放轴 6→5 "
+              "(KEEP3 da_frequency_cap/risk_size_tier/budget_p3 + entry_confirm + be_half); 总体合规仍未成立 "
+              "(§12.7/§15.4), 最终判属用户官方结算。回滚: git revert 本 commit。〕",
     ),
     # ── 既有影子 (Phase 0 / 7月) — 代表性事项, 非穷举 ──
     ShadowItem(

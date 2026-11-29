@@ -1285,3 +1285,34 @@ e. **单独再确认后**才刷生产 latest.json（当前仍 11-13 陈旧）；
 - **验证**：py_compile rc0；探针逐字；39 passed；stash 隔离复跑；DEB git diff --numstat 删除=0、grep -c '^-[^-]'=0；handoff prepend。
 - **未验证/未做**：execution_tca/ask7/Tier1/s1+thesis/Tier4/ask9 层 2 **未执行**（逐项待裁）；层 2 staged 工程退役未启动（12-05 周检观察锚点）；budget_p3_sizing 悬空告警＝既有另项未修；仓外周检 skill 本体未直读；KR4 最终合规判属用户官方结算（明天 11-30 KR1）。无重启（live 路径不消费 fee_gate status）；他人 WIP（38 项）未触碰未提交。
 - **回滚**：git revert 本 commit（2 .py＋DEB＋handoff）；cron 未停故无调度回滚；config 未动；数据产物未删。
+
+## §24 execution_tca Phase0→PERM 执行记录（2026-11-29 17:17 CST，用户「批准 execution_tca」＝批准推荐顺序第二项）——三处同批已执行＋验证门通过；KR4 核心开放轴 6→5（§15.3 核心收敛达成；总体合规仍未成立）
+
+> 承接用户「批准 execution_tca」。按 §22.6 推荐顺序与「一次一变量、每项独立批准」，本轮执行**第二项 execution_tca Phase0→PERM**（§22.4）；ask7/Tier1/s1+thesis/Tier4/ask9 层 2 仍逐项待裁。批准触发与 §22.4 原文「批准 execution_tca Phase0→PERM」匹配（用户简写「批准 execution_tca」＝本项）。证据基＝§15.3（Phase0 本只读 TCA 基建，gate 相关 filled_n=9/2 ET 日远未达门，Phase1 点差门是另一未来 C1 假设）＋§12.7/§15.4 诚实底线。
+
+### 24.1 精确变异（三处同批＝一个治理变量，2 文件 40 insertions/11 deletions）
+
+- **① ShadowItem execution_tca_spread_shadow**（app/playbook/shadow_registry.py:1407-）：graduation_criteria→**PERMANENT_MEASURE**（无毕业门/无自动转生产；样本门 ≥10 ET 日 ∧ ≥30 笔仅用于复核而非自动裁决；**原 RFC-152 §5 预注册判据逐字留档**于新文本内）；＋no_adjudication_reason="PERMANENT_MEASURE:…"（refresh_counts :5299 提升条件 `not s.no_adjudication_reason` ⇒ 永久屏蔽机械迁 READY，ext_entry_risk_shadow :4543 先例同型）；＋last_evaluated=2026-11-29；＋verdict_history[1]（verdict=PERMANENT_MEASURE，evidence＝重分类依据＋定性反转披露＋Phase1 未来 C1＋采集不停）；notes 追加 reclassification 记录（原 late_fill 第二写方历史逐字留档）。**status 维持 OBSERVING**（PERM 不占 KR4 实验名额，非 KILLED/非停采）；eval_on_demand=True/config_key/min_n=30/count_mode=where:success=True/created=2026-10-20 **逐字不动**。
+- **② ADJUDICATED["execution_tca_spread_shadow"]**（同文件 :170-）：read_at 2026-10-31→2026-11-29（记重分类治理决定日，非新统计读数）；**recheck_after 2027-01-31→""（摘重看闹钟**，PERM 由 no_adjudication_reason 永久屏蔽裁决通道不周期性推回）；needs_user=False 维持；note 改 ✅PERMANENT_MEASURE＋Phase1 未来 C1＋**历史 10/31 读数留档**（37 笔/8 ET 日未过门/点差 p50 13.79 p90 29.46/报价年龄 p50 1.89s p90 14.3s/计划→成交 均+111.4 中位+126.8 方向语义未定谳）。
+- **③ 词典 SHADOW_LEXICON["execution_tca_spread_shadow"]**（app/review/shadow_lexicon.py:215-）：conclusion 改「已重分类为永久测量（PERMANENT_MEASURE）」＋Phase1 未来 C1＋历史读数留档＋KR4 核心 6→5（总体未成立）；**删「下次重看 2027-01-31」活跃措辞**；**cls WINDOW→AUTO_WATCH**（WINDOW=「等预注册窗到期自动结算」对无结算窗的 PERM 已不成立；AUTO_WATCH=「自动续观无需用户动作」合 PERM 语义；fee_gate/meta_label/top_movers 无动作先例同型。消费方核实：pending_adjudication_report cls 仅用于 ready 面路由＋sig 变化检测，本项 PERM 后离 ready 面 ⇒ cls 不影响路由，只关语义正确＋一次性 ④ 状态变化面推送；一致性哨兵 :296-318 只查 KILLED/SUPERSEDED/GRADUATED，本项 OBSERVING ⇒ 不触发）。
+- **零其他改动**：config/unified_config.yaml execution_tca_shadow_enabled=true（:1429）逐字不动 ⇒ 两写方（pipeline＋late_fill_evidence.py）续采；crontab 不动；data/shadow/execution_tca.jsonl 不删；其他注册表项/词典条目逐字不动。
+
+### 24.2 验证门（全过）
+
+- py_compile 2 文件 OK。
+- 注册表探针：execution_tca status=OBSERVING ∧ no_adjudication_reason.startswith('PERMANENT_MEASURE')=True ∧ graduation_criteria.startswith('PERMANENT_MEASURE')=True ∧ eval_on_demand=True ∧ config_key 不变 ∧ min_n=30/count_mode/created 不变 ∧ last_evaluated=2026-11-29 ∧ verdict_history[0]=(2026-11-29, PERMANENT_MEASURE)。
+- ADJUDICATED：read_at=2026-11-29 ∧ recheck_after='' ∧ needs_user=False。
+- **词典一致性哨兵** check_lexicon_registry_consistency()＝**0 矛盾**；cls=AUTO_WATCH ∧ conclusion 无「重看」。
+- **check_mounting** execution_tca 命中=**0**（eval_on_demand=True 免①挂载核对；数据文件存在续采 ⇒ ②不超龄）；总 6 条属其他项不变（budget_p3_sizing/confidence_tier_gate/instruction_conflict/backfill_fidelity_probe/us_overnight/da_event_preexecute）。
+- **pending_adjudication 自动路由**：execution_tca 离 READY 面（refresh_counts 不再提升 ⇒ status=OBSERVING/ready=False/needs_adjudication=False/recheck_after=''）；一次性 ④ 状态变化面推送（sig 变化：READY→OBSERVING＋recheck 摘＋cls 变），随后静默。
+- **KR4 核心开放轴 6→5**：探针 core open（OBSERVING ∧ 非 PERM）=[da_frequency_cap_pivot_shadow/risk_size_tier_shadow/budget_p3_sizing/entry_confirm_forward/be_half_at_arm_d]＝**5**（§15.3 核心收敛达成＝KEEP3＋entry_confirm＋be_half）。**口径注**：risk_size_tier_shadow 带 IN_SAMPLE_COUNTERFACTUAL 挂账（非 PERM）仍计核心开放实验轴（与 ask9 记录 6 同口径）；若按「空 reason」计会误排除它。机械分桶：OBSERVING 68（不变）/ PERM 19→**20** / 空 reason（EXPERIMENT＋3 DORMANT）39→38。
+- **诚实底线（总体合规仍未成立）**：§12.7/§15.4 — 核心 6→5 只是 §15.3 窄口径收敛；总体 OBSERVING 68 仍远超 ≤5（EXPERIMENT ~35＋A 类 ~24 闭轴 staged 未路由＋超编候选 s1/thesis/exit_session_window 仍开放），**KR4 ≤5 合规截至 11-29 未成立**，本项不改变该结论；最终合规判属用户官方结算（明天 11-30 KR1）。
+- **测试**：registry 结构＋lexicon＋pending＋criteria 8 文件共 **48 passed/0 failed**；test_shadow_mounting_batch_a::test_batch_a_items_no_longer_dangle **1 失败＝既有**（budget_p3_sizing 产出超龄 22 天悬空；本轮 pathspec 限定 git stash 隔离 2 文件后 pristine HEAD 复跑**同失败**实证，stash 期间 WIP=38 未触碰 ⇒ 与本项无关属另项累积本轮不修＝一次一变量）。
+- **零生产副作用**：execution_tca_shadow_enabled=true 维持（采集不停）；live 路径读 config_key 非注册表 status ⇒ **无重启 needed**（治理消费方 Hermes 周检/脚本每次 fresh read；refresh_counts :5299 `not no_adjudication_reason` 屏蔽提升不回改 OBSERVING）；DB 未触/无订单/LLM/OpenD/拉数据。
+
+### 24.3 凭据 / 验证 / 未验证
+
+- **凭据**：git diff（shadow_registry.py 38+/9− ＋ shadow_lexicon.py 2+/2− ＝ 40 insertions/11 deletions）；注册表/词典/check_mounting/ADJUDICATED/pending 探针实跑；pathspec 限定 stash 隔离 pristine HEAD 复跑 mounting 测试证既有失败（WIP=38 未触碰）；config:1429/crontab 实读。本节纯追加（§0–§23.3 逐字不动）＋handoff prepend。执行前 HEAD 90eb3ec02。
+- **验证**：py_compile rc0；探针逐字（OBSERVING/PERM/eval_on_demand=True/recheck_after=''/一致性 0/check_mounting execution_tca=0/KR4 core=5/PERM 20）；48 passed；stash 隔离复跑；DEB git diff --numstat 删除=0、grep -c '^-[^-]'=0；handoff prepend。
+- **未验证/未做**：ask7/Tier1/s1+thesis/Tier4/ask9 层 2 **未执行**（逐项待裁）；Phase1 点差门**未提案**（仍占未来 C1，须另立 RFC＋预注册＋用户批准）；层 2 staged 工程退役未启动（12-05 周检锚点）；budget_p3_sizing 悬空＝既有另项未修；仓外周检 skill 本体未直读；KR4 最终合规判属用户官方结算。无重启（live 路径不消费 execution_tca status）；他人 WIP（38 项）未触碰未提交。
+- **回滚**：git revert 本 commit（2 .py＋DEB＋handoff）；采集未停故无采集回滚；config 未动；数据产物未删。**定性反转披露**：本项反转 11-14 KEEP5 实质取舍（放弃 Phase0 作为毕业门实验的定性），非免费腾位；Phase1 仍占未来 C1、不自动消失。

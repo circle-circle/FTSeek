@@ -214,8 +214,8 @@ SHADOW_LEXICON: dict[str, dict[str, str]] = {
     #    (推送原印「（未收录白话名）— 以注册表 description 为准」= 让用户自己翻译)
     "execution_tca_spread_shadow": {
         "plain": "我们的成交到底付了多少点差和滑点（按点差/报价年龄分桶看扣费后的净 bps）",
-        "conclusion": "10/31 实跑 `execution_tca_report.py`: 成交 37 笔但**只有 8 个 ET 交易日** ⇒ 预注册样本门（≥10 日 ∧ ≥30 笔）**未过**, 注册表 37/30 只数笔数不数交易日。读数（未过门, 只作参考）: 点差 p50 13.79 / p90 29.46 bps; 报价年龄 p50 1.89s / p90 14.3s; 计划→成交 均 +111.4 / 中位 +126.8 bps（**方向语义未定谳, 不得当成本**）。下次重看 2027-01-31",
-        "cls": "WINDOW",
+        "conclusion": "**已重分类为永久测量（PERMANENT_MEASURE, 2026-11-29 用户裁「批准 execution_tca」, DEB-20261129 §22.4）** —— Phase 0 只读 TCA 基建（implementation shortfall/点差/报价年龄量化），无毕业门、无自动转生产；采集不停（execution_tca_shadow_enabled=true 维持），按需复核。Phase 1 点差门是另一未来 C1 假设，须另立 RFC＋预注册＋用户批准并占未来 C1 名额，不自动消失。历史 10/31 读数留档（未过门, 只作参考）: 成交 37 笔但只有 8 个 ET 交易日 ⇒ 预注册样本门（≥10 日 ∧ ≥30 笔）未过; 点差 p50 13.79 / p90 29.46 bps; 报价年龄 p50 1.89s / p90 14.3s; 计划→成交 均 +111.4 / 中位 +126.8 bps（方向语义未定谳, 不得当成本）。KR4 核心开放轴 6→5（总体合规仍未成立, 最终判属用户官方结算）",
+        "cls": "AUTO_WATCH",
     },
     "entry_confirm_forward": {
         "plain": "触发后等 2 分钟再进场（价格还站在触发方向才进）, 到底救不救得回『一进场就反向』那族亏损",
