@@ -459,8 +459,11 @@ ADJUDICATED: dict[str, dict] = {
         # 补登欠账: 9/21 用户裁「不停采」已写在本条 notes (🔒 段), 但从未入 ADJUDICATED
         # ⇒ 周检每周把这条已裁项重复通知为「待裁」(skill 明载病灶: 已出读数不改状态
         # ⇒ 通知面 ≠ 真实待裁面)。本行只把既有裁决登记进 SSOT, 判据与采集均零改动。
-        "read_at": "2026-10-31", "recheck_after": "2027-01-31", "needs_user": False,
-        "note_latest": "2026-10-31 10/31 复算 IC +0.0071 (t=0.079, n_pairs=127), 增量 vs OFI -0.0248, OOS 异号 ⇒ FAIL 不变; 旧数值 (IC -0.1447) 作废 — 见 docs/decisions/DEB-20261031-shadow-clear.md §二",
+        # 〔2026-11-29 判据结案 (B7②, 用户裁「批准执行」): 10/31 FAIL 满足 8/29 预设升级条件
+        #   ⇒ KILLED 负结果留档, 摘 2027-01-31 重看闹钟; 采集不停 (🔒9/21, collection_retired=False,
+        #   原料喂 intraday_reentry 生产门)。见 DEB-20261129 §28。〕
+        "read_at": "2026-11-29", "recheck_after": "", "needs_user": False,
+        "note_latest": "2026-11-29 B7② 判据结案 KILLED (用户裁「批准执行」): 10/31 复算 FAIL 不变 (IC +0.0071, t=0.079, n_pairs=127; 增量 vs OFI −0.0248; OOS 异号 −0.0708/+0.0547; 9/26 旧值作废) 满足 8/29 FAIL_INTERIM 预设升级条件 ⇒ 提前裁 KILLED 保留负结果; 采集不停 (🔒9/21, collection_retired=False, 原料喂 intraday_reentry); 摘 2027-01-31 重看闹钟 — 见 DEB-20261129 §28 / DEB-20261031-shadow-clear §二",
 
         "note": "9/26 重跑 futu_channel_shadow_eval: rank_ic_marginal=-0.1447 (t=-1.52, "
                 "n_pairs=110) 不显著; 增量 vs OFI=-0.1326; OOS 双窗同号 (-0.1953/-0.0971) "
@@ -1138,7 +1141,7 @@ REGISTRY: list[ShadowItem] = [
     ShadowItem(
         id="futu_channel_capital_flow",
         name="富途真资金流 (增量IC)",
-        status=ShadowStatus.OBSERVING,
+        status=ShadowStatus.KILLED,
         description="通道 B: get_capital_flow 分钟级大小单净流入 (真主力资金, 非量价合成代理)。"
                     "8/12 已上线采集, 8/29 复核发现未登记补录。8/24 初评: "
                     "rank_ic_marginal=0.1188, t=1.49, n_pairs=157 → WEAK_EVIDENCE (未显著)。",
@@ -1149,7 +1152,7 @@ REGISTRY: list[ShadowItem] = [
                             "或 ρ≥0.15 + 非空率 ≥95% + n≥30 交易日。评估: scripts/futu_channel_shadow_eval.py",
         eval_script="scripts/futu_channel_shadow_eval.py",
         created="2026-08-12",
-        last_evaluated="2026-08-29",
+        last_evaluated="2026-11-29",
         # eval=裁点手动触发 (runner ops/hermes/futu_channel_adjudication_run.py 自身无
         # cron, 8/24 与 8/29 两轮均为手动) — 2026-09-01 复查收口显式定性, 不再靠
         # 源码文本碰巧豁免挂载核对; 样本到量由周检 READY 通知触发裁决。
@@ -1159,7 +1162,10 @@ REGISTRY: list[ShadowItem] = [
              "evidence": "ic=0.1188 t=1.49 n_pairs=157 oos同号(0.194/0.086) 未显著"},
             {"date": "2026-08-29", "verdict": "FAIL_INTERIM",
              "evidence": "ic=0.0511 t=0.595 n_pairs=137 较8/24衰减; OOS双窗异号(+0.134/-0.051) "
-                         "→ 毕业判据FAIL; 未达min_n=540继续攒样, 但若下次IC继续衰减/OOS仍异号 → 建议提前裁KILLED"}],
+                         "→ 毕业判据FAIL; 未达min_n=540继续攒样, 但若下次IC继续衰减/OOS仍异号 → 建议提前裁KILLED"},
+            {"date": "2026-11-29", "verdict": "KILLED",
+             "evidence": "10/31 复算 FAIL (IC +0.0071, t=0.079, n_pairs=127; 增量 vs OFI −0.0248; OOS 异号 −0.0708/+0.0547; 9/26 旧值作废) 满足 8/29 FAIL_INTERIM 预设升级条件 (IC 0.0511→0.0071 继续衰减且 OOS 仍异号) ⇒ 提前裁 KILLED, 保留负结果非洗白; 采集不停 (🔒9/21 用户裁 collection_retired=False, 分钟级原料喂生产盘中资金背离门 intraday_reentry)"},
+        ],
         collection_retired=False,
         notes="行数口径: ~18标的×30交易日≈540行 (2026-09-20 活体核查实测 capital_flow_daily.jsonl=483行, "
               "原记(当前258)已过期); 分钟级原料 data/futu_capital_flow.jsonl; "
@@ -1177,7 +1183,12 @@ REGISTRY: list[ShadowItem] = [
               "理由: (a) 原料有生产消费者 (上条); (b) 判 FAIL 的是日级聚合增量**研究判据**, "
               "判据退役≠采集退役, 二者禁互相反推 (本字段与 status 刻意分开, 见 dataclass 注释); "
               "(c) 39MB 是累计体积而非单日成本 (实测 1.15–1.88MB/交易日, 消费侧已做尾部 4MB 增量读)。"
-              "要动的是**这条判据** (8/29 FAIL_INTERIM 后未再裁决) 与**盘中门自身**的方向问题, 不是采集。",
+              "要动的是**这条判据** (8/29 FAIL_INTERIM 后未再裁决) 与**盘中门自身**的方向问题, 不是采集。"
+              "〔2026-11-29 判据结案 (B7②, 用户裁「批准执行」): 日级聚合增量 IC 研究判据 KILLED — "
+              "10/31 复算 FAIL (IC +0.0071/t=0.079/n_pairs=127, 增量 vs OFI −0.0248, OOS 异号) "
+              "满足 8/29 FAIL_INTERIM 预设升级条件 (IC 继续衰减+OOS 仍异号) ⇒ 提前裁 KILLED 保留负结果。 "
+              "判据退役≠采集退役: collection_retired=False 维持 (🔒9/21 用户裁不停采), 分钟级原料继续喂 "
+              "intraday_reentry 生产门; 复活=新 RFC+预注册+用户批准。见 DEB-20261129 §28。〕",
     ),
     ShadowItem(
         id="futu_channel_deriv_unusual",
@@ -5663,6 +5674,15 @@ _CONSUMER_ACK: dict[str, str] = {
         "断自家否决证据的复跑链。二者均为只读, 采集保留 ⇒ 显式认领, 不占周检噪音"
         "预算; 停采与否**另裁** (须先拆 W7/重放依赖), ADJUDICATED 同日条目挂 "
         "2026-11-26 闹钟。"),
+    # 2026-11-29 (B7② capital_flow 判据结案): 判据 KILLED ≠ 采集退役 (🔒9/21 用户裁不停采)。
+    "futu_channel_capital_flow": (
+        "2026-11-29 B7② 判据结案 KILLED 当日实测: 产物 data/capital_flow_daily.jsonl 的 cron "
+        "活跃引用 scripts/capital_flow_daily_aggregate.py (0 7 * * 2-6, crontab 第207行) 实为"
+        "该产物的**写方/日级聚合刷新** (FLOW_OUT 常量), 哨兵写者排除按同名 stem 匹配漏掉 "
+        "_aggregate 后缀 ⇒ 非下游读方; 真正的生产消费在**分钟级原料** data/futu_capital_flow.jsonl "
+        "(app/playbook/intraday_reentry.py 盘中资金背离门, 不读本日级产物)。collection_retired=False "
+        "维持 (🔒9/21 用户裁), 采集不停 ⇒ 显式认领, 不占周检噪音预算; 停采与否另裁 (须先拆 "
+        "intraday_reentry 依赖)。见 DEB-20261129 §28。"),
     # ── 2026-10-03 清理批新增认领 (终态但产物仍喂生产链, 逐条写理由) ──────────────
     "premarket_peer_shadow": (
         "2026-10-03 清理批判 KILLED 时实测确认: **采集必须保留** — "

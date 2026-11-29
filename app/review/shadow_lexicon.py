@@ -241,7 +241,7 @@ SHADOW_LEXICON: dict[str, dict[str, str]] = {
     #    我已做过的事) — conclusion 逐条摘自 ADJUDICATED note (实测值, 非转述) ──
     "futu_channel_capital_flow": {
         "plain": "盘中大单资金流方向（分钟级采集）对次日收益有没有额外预测力（相对已有的 OFI 基线）",
-        "conclusion": "10/31 复算 `futu_channel_shadow_eval.py`（新样本 n_pairs=127, OFI 基线现有 51911 行）: 边际 rank IC **+0.0071**（t=0.079）不显著, 相对 OFI 增量 **−0.0248**, OOS 双窗 **异号**（−0.0708/+0.0547）⇒ 毕业判据（双窗 OOS≥40% 或 ρ≥0.15）**不过**, verdict=FAIL。⚠️ 9/26 那组数值（IC −0.1447 / 增量 −0.1326 / OOS 双负）**已作废**, 结论方向不变（无预测力）。**采集维持不停**（9/21 你已裁 + 分钟级原料在喂生产盘中资金背离门 `intraday_reentry`）⇒ 要动的是判据/门的方向, 不是采集; 下次重看 2027-01-31",
+        "conclusion": "**已结案（KILLED, 2026-11-29 终裁, B7②）** —— 10/31 复算 `futu_channel_shadow_eval.py`（n_pairs=127, OFI 基线 51911 行）: 边际 rank IC **+0.0071**（t=0.079）不显著, 相对 OFI 增量 **−0.0248**, OOS 双窗 **异号**（−0.0708/+0.0547）⇒ 毕业判据（双窗 OOS≥40% 或 ρ≥0.15）**不过**, verdict=FAIL。⚠️ 9/26 那组数值（IC −0.1447 / 增量 −0.1326 / OOS 双负）**已作废**, 结论方向不变（无预测力）。10/31 FAIL 满足 8/29 FAIL_INTERIM 预设升级条件（IC 0.0511→0.0071 继续衰减 + OOS 仍异号）⇒ 提前裁 KILLED, **保留负结果非洗白**。**采集维持不停**（🔒9/21 你已裁 + 分钟级原料在喂生产盘中资金背离门 `intraday_reentry`; collection_retired=False）⇒ 判据退役≠采集退役。复活=新 RFC+预注册+用户批准。见 DEB-20261129 §28",
         "cls": "AUTO_WATCH",
     },
     "eth_earnings_direction_path": {

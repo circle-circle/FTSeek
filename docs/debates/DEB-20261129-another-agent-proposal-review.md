@@ -1495,3 +1495,70 @@ app/playbook/shadow_registry.py ssr_shadow_daily（:2000-）：
 - **未验证/未做**：B7 ②–⑤ 未执行（逐项待裁）；eval 未整跑（写库纪律）；真 n 沿用 2026-11-07 只读复算未本轮重算；仓外周检 skill 未直读；budget_p3_sizing/confidence_tier_gate 悬空＝既有另项未修。无重启（live 路径不消费 ssr status）；DB 未触/无订单/LLM/OpenD/拉数据；他人 WIP 38 未触碰未提交。
 - **回滚**：git revert 本 commit（1 .py＋DEB＋handoff）；ssr 数据/cron 未删/config 未动/采集未停。
 - **凭据**：/tmp/ssr_probe_1129.py＋/tmp/ssr_buckets_1129.py（pristine 67/20/5→patched 67/21/5 ALL_BUCKET_GATES_PASS）；git diff shadow_registry.py 28/4；8 文件 48 passed；stash 隔离复跑；crontab 461 实读。本节纯追加（§0–§26.5 逐字不动）＋handoff prepend。执行前 HEAD cd04919ab。
+
+## §28 B7 逐项第②项 futu_channel_capital_flow 判据结案 KILLED 已执行（2026-11-29 18:10 CST，用户裁「批准执行」）——判据退役≠采集退役（🔒9/21 不停采维持），FAIL 负结果留档非洗白
+
+### 28.1 批准范围与语义边界
+
+- 承接用户「批准执行」＝批准 §27.5 呈裁的 B7 逐项第②项唯一候选：capital_flow 日级聚合增量 IC **研究判据** KILLED；**collection_retired=False 维持 MAINTAINED**（🔒9/21 用户「不停采」锁）。
+- **判据退役≠采集退役**：被杀的是 DEB-20260812 预注册的日级聚合增量 IC 毕业门（双窗 OOS≥40% 或 ρ≥0.15＋非空率≥95%＋n≥30），不是采集、也不是盘中门本身。分钟级原料 `data/futu_capital_flow.jsonl` 继续喂生产盘中资金背离门 `intraday_reentry`。二者禁互相反推（dataclass 注释明载，本轮 collect_gate 契约测试钉死）。
+- **KILL 保留 FAIL 负结果**，非 PERM、非洗白——符合用户「失败保留失败结果／不靠增加功能维持快要盈利叙事」。复活＝新 RFC＋预注册＋用户批准。
+- **一次一变量**：本轮只执行 capital_flow；B7③（instruction_conflict/ofi_baseline/da_blocked_cf KEEP no-op）→④（blocked_exit_opportunity KEEP/PERM 边界）→⑤（penetration_shadow 另案复核）仍逐项待裁。MAT-ETF-SIM-V1 替代方案＋三处生命周期缺口（确认门竞态/LLM 独立性合同/BE 触发≠成交）＝**另一轨道未启动**，本轮未动。
+
+### 28.2 证据校正（诚实披露：registry verdict_history 滞后于真实读数）
+
+- registry verdict_history 停在 8/29 FAIL_INTERIM；**最新负读数＝10/31 复算 FAIL**（IC +0.0071/t=0.079/n_pairs=127；增量 vs OFI −0.0248；OOS 双窗异号 −0.0708/+0.0547；9/26 旧值 IC −0.1447 作废），载于 lexicon conclusion 与 ADJUDICATED note_latest（DEB-20261031-shadow-clear §二），**未入 verdict_history**。
+- 10/31 读数满足 8/29 FAIL_INTERIM **预授权升级条件**（verdict_history 原文「若下次IC继续衰减/OOS仍异号 → 建议提前裁KILLED」）：IC 0.0511→0.0071 继续衰减 ∧ OOS 仍异号 ⇒ 提前裁 KILL 有预注册依据，**非事后改门**。
+- 本轮追加 {2026-11-29, KILLED} 条目引用 10/31 读数；**不伪造 10/31 日期的 verdict_history 条目**（11/29＝治理决定日非新读数；本轮未重跑 eval）。
+
+### 28.3 精确变异（5 文件；与原预案 4 文件的偏差披露）
+
+原预案 4 文件（registry＋lexicon＋DEB＋handoff）→ 实际 **5 文件**（＋tests/test_shadow_artifact_consumers.py）。**偏差原因**：审计发现 KILL 后 check_artifact_consumers 会新报 capital_flow——日级产物 `data/capital_flow_daily.jsonl` 的 cron 活跃引用 `scripts/capital_flow_daily_aggregate.py` 实为**写方/日级聚合刷新**（FLOW_OUT 常量），哨兵写者排除按同名 stem 匹配漏掉 `_aggregate` 后缀 ⇒ 被误计为下游消费者。处置＝`_CONSUMER_ACK` 显式认领＋测试 expected 集合同步（镜像 premarket_invalidation/entry_anchor_dual 先例：逐条实测的合法保留认领，非批量豁免；停采与否另裁，须先拆 intraday_reentry 依赖）。
+
+- **registry（26 insertions/6 deletions）**：
+  - REGISTRY(:1142)：status OBSERVING→**KILLED**；last_evaluated 2026-08-29→2026-11-29（治理决定日）；verdict_history **追加** {2026-11-29, KILLED}（WEAK_EVIDENCE 8/24＋FAIL_INTERIM 8/29 **逐字保留**）；notes 追加结案段（**原文逐字保留**，含 🔒9/21 段）。
+  - **逐字不动**：graduation_criteria/min_n=540/config_key/created=2026-08-12/data_path/eval_script/eval_on_demand=True/**collection_retired=False**。无 no_adjudication_reason（KILLED 不需要，refresh_counts 只提升 OBSERVING）。
+  - ADJUDICATED(:458)：read_at→2026-11-29；recheck_after 2027-01-31→""（**摘重看闹钟**）；needs_user=False；note_latest 记 KILL 终裁；9/26 历史 note 逐字保留；新增终态注释块。
+  - _CONSUMER_ACK(:5678) 新增 capital_flow 认领（写方误判说明＋分钟级原料生产消费＋采集不停另裁）。
+- **lexicon（1/1）**：conclusion→终态「已结案（KILLED, 2026-11-29 终裁, B7②）」，摘「下次重看 2027-01-31」；10/31 实测值与 9/26 作废声明逐字保留；cls AUTO_WATCH 维持。
+- **test（5/1）**：expected 集合＋futu_channel_capital_flow＋docstring 认领理由（禁批量豁免契约不放松）。
+
+### 28.4 六面零引用审计（目标＝判据 status，非采集/脚本；按 six-surface-zero-ref skill）
+
+| 面 | 实查命令/路径 | 命中 | 定性 |
+|---|---|---|---|
+| 1 仓内引用 | 全仓 grep `futu_channel_capital_flow`；live 模块（scheduler_core/mfff/trade_quality_gate/capital_flow/intraday_reentry/trigger_flow/intraday_indicators/pipeline/analytics）grep shadow_registry/REGISTRY | 治理消费：shadow_lexicon:242＋criteria_status:10＋_collector_gate（scripts/futu_channel_shadow_collect.py:492 **只读 collection_retired 不读 status**，:77-91）＋契约测试；live 模块 **0** | 全为治理面/定义/契约测试，无生产 status 消费者；docs/reviews/logs/archive 命中＝历史记录 |
+| 2 crontab | `crontab -l`（461 行）＋/etc/crontab＋/etc/cron.d/*（4 文件） | 字面 grep=0；第207行 `0 7 * * 2-6 capital_flow_daily_aggregate.py` 为采集 cron 不读 status | 采集维持（本轮不动），非判据 status 消费者 |
+| 3 systemd | `systemctl cat ftseek-us` | grep=0 | 可读，零命中 |
+| 4 Hermes | /root/.hermes/cron/jobs.json | grep=0 | 可读，零命中 |
+| 5 git hooks | .git/hooks 4 个非 sample 实读 | grep=0 | 无引用 |
+| 6 调度器/动态字符串 | _load_script_module/importlib/getattr 分派面＋字符串文件 | 无按路径/字符串消费本项 status 的活体 | 零生产消费者 |
+
+- **派生缓存披露**：data/shadow/pending_adjudication_state.json:11 仍为 "READY_TO_EVALUATE|False|2027-01-31|AUTO_WATCH"＝**派生缓存非 SSOT**，下次 pending_adjudication 报表自动刷新，**未手改**（避免手改派生物造第二真相源）。
+- 结论：判据 status 变异零生产消费者 ⇒ 零生产副作用，无需重启（MainPID 299974 不变）。
+
+### 28.5 验证门（全过，日志可复跑）
+
+- a py_compile rc0；commit-msg 高危模式扫 staged .py diff＝**NO_HIGH_RISK_PATTERN**。
+- b 探针 /tmp/cf_probe_1129.py（log /tmp/cf_probe_1129.log）：**ALL_CF_GATES_PASS**（KILLED∧collection_retired=False∧verdict[-1]=KILLED∧WEAK/FAIL_INTERIM 保留∧last_evaluated=2026-11-29∧ADJUDICATED 终态∧lexicon 终态∧ack）。
+- c KR4 分桶 /tmp/cf_buckets_1129.py（pristine＝4acfbcdb7 导出 /tmp/pristine_reg_1129.py）：**OBSERVING 67→66／activePERM 21→21／core_open 5→5** ALL_BUCKET_GATES_PASS（cf 非 core7 ⇒ 不腾核心名额，腾 1 非核心 OBSERVING 名额）。
+- d 一致性哨兵 **0 矛盾**（cf=0）。
+- e check_mounting cf=**0**（总 6 属其他项）。
+- f check_artifact_consumers cf=**0**（总 1＝既有 fee_gate_shadow，见 28.6）。
+- g 8 文件基线 **48 passed/0 failed**（/tmp/cf_baseline8_1129.log）。
+- h collect_gate **36 passed**（/tmp/cf_collect_gate_1129.log），含 `test_terminal_status_alone_must_not_stop_collection` ⇒ 契约测试钉死「KILL≠停采」。
+- i config/cron 实读未动：crontab **461**、第207行采集 cron 在挂；unified_config.yaml :3730 `shadow_collect_enabled: true`＋:3759 `capital_flow_collect_enabled: true` 未动（:3787 false＝macro_calendar **另一节**非本项）；MainPID **299974** 无重启。
+
+### 28.6 既有失败诚实披露（2 项，pristine 补丁前已失败，非本补丁引入）
+
+pristine 基线（**补丁前**跑，/tmp/cf_baseline_tests_1129.log，2 failed/52 passed）＝补丁后（/tmp/cf_known_fail_1129.log，同 2 failed/16 passed）⇒ 两项均与本补丁无关，无需 stash 隔离：
+
+1. `test_shadow_artifact_consumers::test_baseline_is_clean` — **fee_gate_shadow**（ask9 遗留 KILLED）产物消费者 fee_gate_shadow_report.py 未认领。**本轮不修**（一次一变量）；建议 ask9 层2（12-05 周检锚点）单独修。
+2. `test_shadow_mounting_batch_a::test_batch_a_items_no_longer_dangle` — budget_p3_sizing（＋confidence_tier_gate）超龄 22 天悬空（既有另项，§25–§27 已多次披露）。
+
+### 28.7 诚实底线 / 未验证 / 回滚
+
+- **诚实底线**：KILL＝治理结案保留负结果，**非盈利结论**；不腾核心名额（cf 非 core7）；总体 KR4 ≤5 合规**仍未成立**（OBSERVING 66 远超 5），最终判属用户官方结算。
+- **未验证/未做**：B7③–⑤ 未执行（逐项待裁）；eval 未整跑（裁点手动触发纪律，本轮未重跑未触 DB）；仓外周检 skill 未直读；派生缓存未手工刷新（待下次报表自动刷新）；fee_gate_shadow 认领缺口＋budget_p3_sizing 悬空＝既有另项未修；MAT-ETF-SIM-V1＋三处生命周期缺口＝另一轨道未启动。无重启/DB 未触/无订单/LLM/OpenD/拉数据；他人 WIP 38 项未触碰未提交。
+- **回滚**：git revert 本 commit（3 .py＋DEB＋handoff）；capital_flow 数据/cron 未删/config 未动/采集未停。
+- **凭据**：git diff --numstat registry 26/6＋lexicon 1/1＋test 5/1；探针/分桶/基线/collect_gate 日志如上；本节纯追加（§0–§27.5 逐字不动）＋handoff prepend 删除=0。执行前 HEAD 4acfbcdb7。
