@@ -1873,3 +1873,76 @@ PYTHONPATH=. ./venv/bin/python scripts/okr_2026_11_scoring.py \
 - **未验证**：周一实际成交/落库（未发生）；**官方结算未跑**；09:10–09:30 CST 窗口未经用户认可；ask10 首触发未观察；EXT 47 笔尾部结构未逐笔复核（只取判分器聚合）；DORMANT 覆盖层沿用 §12.7 判定，本轮未重新取证写方调用点。`data/reports/` 已实读存在（430 项）⇒ `--out` 写入属研究报告面非生产写，无需建目录。
 - **回滚**：`git revert` 本 commit（纯 DEB＋handoff），零代码变异无生产回滚面。
 - **下一步**：① 用户认可官方结算窗口（或指定执行人/时刻）；② 12-01 09:10–09:30 CST 跑冻结官方结算＋落档三件凭据；③ 11-30 22:30 后核 ask10 首触发（先看 11-30 目录）；④ 12-02 RFC-213 首切片＋thesis 复核；⑤ 12-05 周检（s1 产物刷新＋fee_gate 层2 观察）；⑥ 12-15 MOM 再平衡；⑦ **12-21 §6 三选一（MAT vs EXT）**先裁 C1/KR4 名额，EXT 证据须用 47 笔新读数。
+
+## §35 官方结算批准落档＋守卫式只读 runner（2026-11-29 19:15 CST，用户「同意，确认，继续」＝批准 §34.3 窗口＋继续）
+
+> 承接用户「同意，确认，继续」＝**批准 §34.3 官方结算运行窗 12-01 周二 09:10–09:30 CST**＋继续执行。
+> 本节做两件事：① 把批准钉成可核合同（窗口/执行人/冻结产物/三件凭据）；② 把 §34.4 runbook 从「散文命令」
+> 升级成**机器门守卫的只读 runner**（新增脚本＋契约测试，判分本体 `okr_2026_11_scoring.py` 零改动）。
+> **官方结算仍未跑**（周一数据未生）；今日生产 check-only 演示正确降级 PREVIEW。
+> 零生产副作用：无重启、DB 全程 mode=ro、无订单/LLM/OpenD/拉数据、registry/lexicon/config/crontab/hermes 未动、**不挂 cron**（挂 cron＝变异须另批，承 §34.8）。
+
+### 35.1 批准合同（落档，执行日据此核）
+
+- **运行窗**：12-01（周二）**09:10–09:30 CST** ＝ 11-30 20:10–20:30 ET（EST=UTC-5）。实质条件：周一 RTH 收盘（05:00 CST）＋EXT 出场闸结束（09:05 CST，crontab:315）之后、周二盘前入场（~21:40 CST）之前。
+- **执行人**：该窗口内值守的 agent（用户批准窗口＋机制，未另指名人）；无人执行则顺延须重新呈裁，**不得**静默改时。
+- **冻结产物**：`data/reports/okr_2026_11_settlement_1130_official.json`（今日实读该名不存在，槽位空）；重跑须 `--version N` ⇒ `…_official_vN.json`，**永不覆盖**。
+- **三件凭据**（§34.4）：运行时刻 CST/UTC ＋ KR1 DA n ＋ Σ净额（USD），产物 `credentials` 块自动落，执行人须再抄进 DEB/handoff。
+- **零变异**：本节只新增只读工具＋测试＋落档；不新增 cron、不改判分常量、不改 registry/config。
+
+### 35.2 runner 设计（`scripts/okr_2026_11_settlement_runner.py`，五门＋rc 语义）
+
+| 门 | 内容 | 硬/软 | 未过后果 |
+|---|---|---|---|
+| G1 时间硬底 | now_et ≥ 11-30 16:00 ET（周一 RTH 收盘） | **硬**（ack 不可绕） | PREVIEW（陷阱A：收盘前「官方」＝周一 0 笔冒充） |
+| G1b 安全带 | [11-30 20:05 ET, 12-01 08:00 ET) | 软（`--ack-window-caveat`） | 无 ack ⇒ PREVIEW；有 ack ⇒ OFFICIAL＋caveat 留痕 |
+| G2 周一证据 | 结算日已平>0 或 入场>0 或 `data/da_checkpoint/2026-11-30` 存在 | 软（`--ack-no-monday-activity`） | 同上（周一真可能零交易，ack＝执行人 attestation） |
+| G2b 次日污染 | trade_date=12-01 的 PLAYBOOK_SIM 行＝0 | **硬**（ack 不可绕） | 有 12-01 行 ⇒ 永远 PREVIEW（取数无上界会混入官方读数，客观可验） |
+| G3 冻结 | 目标产物不存在；PREVIEW 默认名带 preview＋时刻，**永不占 official 槽**；显式 --out 指 official 名而 label=PREVIEW ⇒ 拒绝 | 硬 | rc4 |
+| G4 漂移 | 判分前后主口径行集指纹 (n, Σ净额) 一致 | 硬 | rc5 不冻结 |
+
+- **rc**：0＝OFFICIAL 就绪/已冻结；2＝读库/判分/注册表失败 fail-close（绝不以 0 笔冒充）；3＝PREVIEW；4＝冻结拒绝；5＝漂移。
+- **默认 check-only 零写入**；`--write` 才冻结。标签二值：`OFFICIAL` / `PREVIEW_NOT_OFFICIAL`。
+- **批准槽 vs 安全带**：用户精确槽 09:10–09:30 CST 落带内；带内槽外只记 caveat 不降级（实质条件由 G2/G2b 客观核验）；带外须 ack。硬底/污染门任何 ack 都不可绕。
+- **指纹口径（比 DA 更严）**：覆盖整个主口径取数人群（DA＋EXT＋MOM 全部已平行），任一行的 n/净额变化都使冻结失效——官方产物附 by_source 披露，非 DA 行漂移同样污染报告。
+- **KR4 curated 块只报事实不定性**（承 §34.6）：TOTAL/status_counts/live 分桶（EXPERIMENT/PERM/DORMANT/OTHER_HOLD）＋KEEP5/超编5/core7 成员表＋`keep5_plus_over5_in_experiment_n`/`exceeds_parallel_5` 算术；DORMANT＝curated 覆盖层非注册表字段、core7≠KEEP5 不可混称，均写进 `caliber_note`；「超编算违规还是 staged 过渡态」留用户裁决。
+- **判分本体零改动**：importlib 复用 `resolve_era_where`/`fetch_rows`×3/`collect_and_score`/`render_lines`/`_row_net`，as_of 钉死 `2026-11-30`（不暴露 --as-of，防误用）；量纲承 scorer（USD/bps/百分数，fees_est 模型估计须标注）。
+- **回滚**：删脚本＋测试即可；不被服务 import（无需重启），唯一写面＝--write 显式研究报告。
+
+### 35.3 验证（可复跑）
+
+- **新契约** `tests/test_okr_2026_11_settlement_runner.py` **32 passed**：时间硬底/带边界/批准槽边界（20:10 含、20:30 不含）、标签判定 8 例（含硬门 ack 不可绕×2）、指纹相等/漂移/None fail-close、命名/版本/preview 不占槽×4、KR4 分桶算术（3+5=8>5）、tmp sqlite 集成 12 例（check-only 零写入、OFFICIAL 冻结＋凭据、rc4 拒覆盖＋v2、污染降级、零证据 ack 路径、带外 ack 路径、漂移 rc5 不写、**全连接 mode=ro 钉死**、--json）。隔离纪律：全部写入落 tmp_path（参数化 --db/--out＋monkeypatch REPORTS_DIR/CHECKPOINT_DIR），不登记新生产缝。
+- **scorer 契约复跑** `tests/test_okr_2026_11_scoring.py` **52 passed**（判分本体未动）。
+- **生产 check-only 演示**（log `/tmp/s35_runner_checkonly_1129.log`）：rc=**3** PREVIEW——周日 now_et=11-29 06:13 ET，G1 硬底/G1b 带/G2 证据三门皆未过、G2b 污染门通过；读数与 §34 预览**逐字一致**：KR1 DA n=**147** 净 **−30.6555bps**（毛 −20.9977/费 +9.6578）净$**−1970.87** t=−1.7751/17日 MDE80=85.0921 CI80[−92.8409,−14.9896] 含0=false **NOT_MET**；KR2 **21.7687% MET**；post n40<120 功效不足、planning **12-24**；KR4 live=**66**＝EXPERIMENT32/PERM21/DORMANT3/OTHER_HOLD10，KEEP5 在桶 **3**＋超编5 在桶 **5**＝**8>5**。指纹 fp=**(196, −2580.32)**（196＝DA147＋EXT47＋MOM2，全人群）。
+- **零写入实证**：`data/reports/` 运行前后均 **430** 项、settlement 产物 **0**；git status 40＝38 他人 WIP＋本轮 2 新文件。
+- **测试中发现并披露（非缺陷）**：WAL 库的只读连接会重建 `-wal/-shm` 基础设施文件（SQLite 读取器标准行为，非逻辑写入）；生产库已有活跃读者，shm 常驻。零写入断言据此排除 wal/shm、改钉产物目录为空＋全连接 ro。
+
+### 35.4 执行日 runbook（12-01 周二 09:10–09:30 CST，取代 §34.4 散文命令）
+
+```bash
+cd /opt/ftseek/FTSeek-US
+# ① check-only（零写入）：核 gates 全 true、label=OFFICIAL、读数合理
+PYTHONPATH=. ./venv/bin/python scripts/okr_2026_11_settlement_runner.py
+# ② 门全过 ⇒ 冻结官方产物（rc0）；三件凭据自动打印
+PYTHONPATH=. ./venv/bin/python scripts/okr_2026_11_settlement_runner.py --write
+# ③ 把 run_at_cst/utc＋n＋Σ净额＋产物路径抄进 DEB/handoff（§34.4 合同）
+```
+
+- rc4（产物已存在）⇒ 核既有产物是否当日官方；确需重出用 `--version 2`，**不删不覆盖**。
+- rc5（漂移）⇒ 判分期间有行落库/更新，直接重跑（冻结产物的意义即在此）。
+- rc3 且 G2 未过 ⇒ 先核周一是否真零活动（checkpoint 目录/逐日查询）；确认后才可 `--ack-no-monday-activity`，attestation 留痕。
+- 窗口错过（带外）⇒ `--ack-window-caveat` 并自核周一 EXT 已落库/周二未入场；**硬底（周一收盘前）与污染（12-01 行已入）任何 ack 都不可绕**，只能 PREVIEW。
+- 官方报告披露承 §34.5：三窗 8 统计量＋KR3 EXT 用 47 笔负读数＋KR4 curated 8>5 如实报＋fees_source='est' 标注＋post 功效不足标注。
+
+### 35.5 诚实底线
+
+- 今日全部读数＝**PREVIEW 非官方结算**；runner 是工具不是盈利结论。KR1 NOT_MET（预览）、KR4 超编未收敛须如实披露；不承诺收益。
+- 60 天 SIM/低换手等 MAT 轨事项维持 §33 裁决（parked，12-21 候选），本节不重启该轨。
+- 新增脚本无 cron、无服务接线 ⇒ 不存在「忘了重启」面；判分常量一字未动 ⇒ 不存在「改尺子」面。
+
+### 35.6 凭据 / 未验证 / 回滚 / 下一步
+
+- **凭据**：执行前 HEAD 80b78df53；本轮新增 2 文件（runner＋test）＋DEB 纯追加＋handoff prepend 删除=0；新契约 32 passed＋scorer 52 passed；生产 check-only log `/tmp/s35_runner_checkonly_1129.log`（rc3）；data/reports 430→430；MainPID 299974 无重启；DB 全程 mode=ro（测试钉死）；他人 WIP 38 项未触碰未提交。
+- **未验证**：周一实际成交/落库（未发生）；**官方结算未跑**；OFFICIAL 冻结路径仅在 tmp sqlite 集成验证，未在产库实跑（今日硬底未过得不到 OFFICIAL，属设计）；ask10 首触发未观察；EXT 47 笔尾部未逐笔复核（承 §34）。
+- **回滚**：`git revert` 本 commit（2 新文件＋DEB＋handoff）；新文件不被任何生产路径 import，删除即零残留，无生产回滚面。
+- **下一步**：① **11-30 周一 22:30 CST 后核 ask10 首触发**（先看 `data/da_checkpoint/2026-11-30/` 目录是否出现，不能只看 latest.json mtime，承 §34.7）；② **12-01 09:10–09:30 CST 按 §35.4 跑官方结算**＋落三件凭据；③ 12-02 RFC-213 首切片＋thesis 复核；④ 12-05 周检（s1 产物刷新＋fee_gate 层2）；⑤ 12-15 MOM 再平衡；⑥ **12-21 §6 三选一（MAT vs EXT）**先裁 C1/KR4 名额，EXT 用 47 笔新读数；⑦ 治理队列 Tier4 lexicon 随后。
