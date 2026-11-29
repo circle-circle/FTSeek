@@ -3,6 +3,14 @@
 > **写入约定（2026-11-11 起）**：每条交接必须带三件可核凭据 —— `**凭据**`（commit sha / 改动文件数，`git show --stat` 可核）、`**验证**`（可复跑命令 + 日志路径，不写“已通过”）、`**未验证**`（显式列出没验的部分，无则写“无”）。自述≠事实，这三行是给下一个人核的。
 
 
+## 2026-11-29 21:25 CST · 【DEB-20261129 §42补记】srcstatus 探针状态无关化修复＋激活后全量复跑 ALL PASS（隔离/OFF==bak/对称 67/67）；§42「可复跑」声明成立；仪器修复零生产影响、非新变量；Batch B 已推送 `1f98a2eae`
+
+- **结论**：提交后复核「可复跑」发现探针前置断言「激活前须 OFF」致激活后假失败 → 改 bool 校验＋打印生产态（render() 本就按臂钉死开关，对照语义逐字节不变）。激活后复跑 rc0 ALL PASS，stats 与激活前逐项一致（dict 2/67·RENDER_DROPPED 0·gained 0）。§42 激活结论不变；组合 324 绿复跑确认（23.10s）。
+- **凭据**：执行前 HEAD `1f98a2eae`（HEAD=main=origin/main 已核）；探针 `/tmp/srcstatus_full_probe_1129.py` 改后激活态复跑 rc0；324 passed；本补记 diff＝DEB 纯追加＋handoff prepend 删除 0；MainPID 383386 无重启；WIP 35 项未触碰。
+- **验证**：可复跑——`PYTHONPATH=. ./venv/bin/python /tmp/srcstatus_full_probe_1129.py`（激活前后均 rc0）；组合 324 命令同 §42。
+- **未验证/下一步**：同 §42——首自然 tick 11-30 22:30；12-01 结算注明四变量＋canary；机制层 LLM 预算另批；§26 财报/§24 短K 未授权不捆绑。日历不变：11-30 ask10→12-01 结算→12-02 RFC-213＋thesis→12-05 周检→12-15 MOM→12-21 §6 MAT vs EXT。**最后更新：2026-11-29。**
+
+
 ## 2026-11-29 22:30 CST · 【DEB-20261129-another-agent-proposal-review §42】来源状态全量激活 DA_SOURCE_STATUS_FULL（用户「全量激活」，RFC-218 §27 呈现层正确性单变量）＋两处测试隔离修复；67 份真实 checkpoint 隔离/OFF==备份/挑战者对称全 67/67；诚实边际增量小（capital 已 ON⇒RENDER_DROPPED=0，dict 披露 2/67）；组合 324 绿（全 ON）
 
 - **结论**：用户「全量激活」⇒ `.env.us` 266→272 追加 `DA_SOURCE_STATUS_FULL=1`（OFF 三处核验→激活→config True）。ON 扩面「## 数据源状态」至 dict 源 FAILED/EMPTY＋RENDER_DROPPED，资金丢弃复用 `_render_capital_section` 同源门，计算/采集/审计不动。取证（67 份真实 checkpoint）：隔离 67/67（ON 只增源状态段其余逐字节不动）＋OFF==改前备份 67/67＋挑战者对称 67/67。**诚实边际**：capital §38 已 ON⇒RENDER_DROPPED=0（资金丢弃病灶已解），dict 披露仅 2/67（BRZD/BRZL 分析师评级/行业对比 FAILED×4），无新增段/无 EMPTY⇒当前 cohort 边际输入增量小，完整价值在稀疏/失败源场景。**两处测试隔离修复（必要非掩盖）**：①srcstatus fresh-import 改空 env 副本（§39 模式）；②shortk/earnings 正交污染 47 假失败（bak 零 srcstatus 代码，live ON 增 dict 行）→两模块 autouse 夹具钉死 srcstatus OFF（标准正交隔离，srcstatus 增量由探针专验）。组合 324 绿（全 ON：capital＋challenger＋herd＋srcstatus）。
