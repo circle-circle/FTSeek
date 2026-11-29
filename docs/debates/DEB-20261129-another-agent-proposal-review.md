@@ -1091,3 +1091,47 @@ e. **单独再确认后**才刷生产 latest.json（当前仍 11-13 陈旧）；
 - **验证**：行号逐字（status 块 477-481/docstring 464-467）；探针 32/32；DEB git diff --numstat 删除=0、grep -c '^-[^-]'=0；handoff prepend。
 - **未验证/未做**：diff **未应用**；测试**未跑**（执行时跑）；验收器**未重跑**（执行时跑）；生产 latest.json **未刷**；flag/注册表/cron 零改动；无重启；DB 未触。他人 WIP（38 项）未触碰未提交。
 - **呈裁**：**ask8 就绪待批（最优先零生产风险）**；ask9/ask7/§13.4 五项/§15.3 仍独立待裁。
+
+## §20 ask8 执行记录（2026-11-29 16:40 CST）：a–d 完成且验证门通过；e（刷生产产物）待单独再确认未执行
+
+> 触发：用户「批准 ask8」。本节执行 §19.4 a–d；一次一变量＝验收器去 status 键。全程零生产副作用（只写 /tmp）。
+
+### 20.1 a/b — 最小 diff 与测试
+
+- a：`git diff`＝仅 scripts/da_event_inject_report.py **+6/−9**：删 expected_injection_hash 的 status 块（5 行）＋docstring 改「Mirrors…deliberately EXCLUDED」；独立 status_match 校验（1184-1193）与报表输出（1641）未动⇒安全覆盖零损失。py_compile OK。
+- b：`pytest tests/test_da_event_inject_report.py tests/test_da_prompt_injection.py tests/test_da_chain_contract_audit.py tests/test_da_event_preexecute_shadow.py -q`＝**108 passed**（/tmp/ask8_tests_1129.log，16:40 复跑存证）。
+
+### 20.2 c1 — 无 control 重跑（/tmp/canary_ask8_fix_1129/，rc=1 WARN 预期）
+
+- **canary_pass False→True，canary_issues 32→0**（32×injection_hash_mismatch 全消，non-hash=0）；唯一变量＝代码修复（同数据同命令，对照修前 /tmp/canary_rerun_1129/ False 基线）。
+- **安全覆盖 13 项 32/32=True**：status_match/grounding_ok/role_event_ids_consistent/prompt_hash_not_baseline/as_of_match/brief_id_match/injection_hash_match/metadata_ok/reason_is_injected/prompt_hash_present/grounding_checked/event_context_present/brief_latest_available；ungrounded_event_ids 合计=0，blocking=0。
+- 零副作用：production_write=False/paid_calls=0/db_writes=False/economic_value_claimed=False；injected_count=32。
+- metrics：valid_card=1.0/price_geometry=1.0/research_complete=0.96875；claim 质量 record-only（unsupported 34/valuation 31/evidence_quality_fail 32/direction_plan 0.40625）真实持续非 bug，只驱动 WARN。
+
+### 20.3 c2 — 带 control 重跑（/tmp/canary_ask8_fix_ctrl_1129/，rc=1 WARN）
+
+- control＝da_control_20261113_all32_v1.jsonl（jsonl+manifest，production_model=qwen3.7-max，32 条；记录未声明 input_mode，与 11-13 生产用法一致，无需 --control-input-mode）。
+- **control.enabled=True ∧ control.pass=True**：valid_card Δ0.0pp pass；research_complete Δ−3.125pp ≥ −5pp pass。canary_pass=True/issues=0；安全 32/32；零副作用同 c1。
+- **覆盖局限诚实披露（跨日期 control，不存在 11-27 control）**：
+  1. rate-drop kill 比较的是**不同日期的聚合率**（11-13 control vs 11-27 canary），非同日回归证明，覆盖受限；
+  2. 方向比对无 (2026-11-27, symbol) 键⇒全部回落 **symbol scope**；compared=**24/32**（8 票为 watchlist 漂移：BRZD/BRZL/CD/HON/NTES/SPCX/UNH/VRTX 不在 11-13 control），matched=11/rate 0.458——跨日期方向漂移，record-only 不入 control.pass 判定；
+  3. 不伪造同日 control 凑 pass；同日覆盖须待后续 control 积累（另裁）。
+
+### 20.4 d — 与 11-13 PASS 产物同构比对
+
+- schema＝da_event_prompt_canary_v1；顶层/symbol 行/checks 键集**逐项一致**；canary_pass True/True、status WARN/WARN、安全旗标全一致、control.pass True/True、claim_validation.record_only=True/affects_canary_pass=False 一致。
+- 差异均数据驱动（日期不同）：research_complete 1.0→0.96875、unsupported 10→34、valuation 25→31、direction_plan 0.625→0.40625、方向 scope day_symbol→symbol、compared 32→24。验收器行为同形。
+
+### 20.5 验证门判定 / e 未执行 / 边界
+
+- **§19.4 验证门：c1/c2 全部符合预期⇒通过**，无停止项。
+- **e 未执行**：生产 data/shadow/da_event_prompt_canary/latest.json **仍 11-13**（mt 11-13 22:23），刷新须用户单独再确认；cron 挂载另裁（不在本批准项）。
+- 边界不变：修仪表≠毕业≠盈利（单日 n32；毕业须≥30 对∧≥10 ET 日∧费后评估）；claim WARN 真实持续；16 天监控停摆待 cron 裁决。
+- 批准范围外零变异：不改 app/flag/config/注册表/cron、无重启（验收器 on-demand，生产注入未变）、DB 只读未触、无订单/LLM/OpenD/拉数据。他人 WIP（38 项）未触碰未提交。
+- 回滚＝git revert 本 commit（纯脚本＋.md，无服务/配置/数据迁移）。
+
+### 20.6 凭据 / 验证 / 未验证
+
+- **凭据**：git diff +6/−9 逐字；/tmp/ask8_tests_1129.log（108 passed）；/tmp/canary_ask8_fix_1129/latest.json＋/tmp/canary_ask8_fix_ctrl_1129/latest.json（＋各自 _stdout.log）；/tmp/canary_rerun_1129/（修前 False 基线）；生产 11-13 产物 data/shadow/da_event_prompt_canary/latest.json。本节纯追加（§0–§19.6 逐字不动）＋handoff prepend。执行前 HEAD 5d5e9aead。
+- **验证**：c1 canary_pass=True∧issues=0∧安全 13 项 32/32；c2 control.pass=True∧率 Δ 逐字（0.0/−3.125pp）；d 键集一致=True；DEB git diff --numstat 删除=0、grep -c '^-[^-]'=0；handoff prepend。
+- **未验证/未做**：生产 latest.json **未刷**（e 待单独再确认）；cron **未挂**；同日 control **不存在**（跨日期覆盖受限）；多日 day 轴**未攒**；post-fee 经济**未评**。呈裁：e（刷产物）＋cron 挂载＋ask9/ask7/§13.4 五项/§15.3 仍独立待裁。
