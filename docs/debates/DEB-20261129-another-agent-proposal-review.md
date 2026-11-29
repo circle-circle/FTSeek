@@ -1135,3 +1135,16 @@ e. **单独再确认后**才刷生产 latest.json（当前仍 11-13 陈旧）；
 - **凭据**：git diff +6/−9 逐字；/tmp/ask8_tests_1129.log（108 passed）；/tmp/canary_ask8_fix_1129/latest.json＋/tmp/canary_ask8_fix_ctrl_1129/latest.json（＋各自 _stdout.log）；/tmp/canary_rerun_1129/（修前 False 基线）；生产 11-13 产物 data/shadow/da_event_prompt_canary/latest.json。本节纯追加（§0–§19.6 逐字不动）＋handoff prepend。执行前 HEAD 5d5e9aead。
 - **验证**：c1 canary_pass=True∧issues=0∧安全 13 项 32/32；c2 control.pass=True∧率 Δ 逐字（0.0/−3.125pp）；d 键集一致=True；DEB git diff --numstat 删除=0、grep -c '^-[^-]'=0；handoff prepend。
 - **未验证/未做**：生产 latest.json **未刷**（e 待单独再确认）；cron **未挂**；同日 control **不存在**（跨日期覆盖受限）；多日 day 轴**未攒**；post-fee 经济**未评**。呈裁：e（刷产物）＋cron 挂载＋ask9/ask7/§13.4 五项/§15.3 仍独立待裁。
+
+### 20.7 e 执行记录（2026-11-29 16:46 CST，用户「执行」＝e 单独再确认）——生产产物已刷至 11-27，覆盖 §20.6「e 未执行」状态
+
+- **前置备份**：/tmp/canary_prod_backup_1129/latest_1113.json（md5 `1b741efa4e5256a875ed291f18b545c2` 与刷前生产 latest.json 一致；产物未入 git，备份即回滚凭据）。
+- **命令**：`./venv/bin/python scripts/da_event_inject_report.py --date 2026-11-27 --control data/shadow/da_control_20261113_all32_v1.jsonl`（默认 out-root/latest-path＝生产 shadow 目录；复现 c2 已验证配置）；rc=1 WARN 预期；日志 /tmp/canary_ask8_e_prod_1129_stdout.log。
+- **结果**：生产 data/shadow/da_event_prompt_canary/latest.json 刷至 **date=2026-11-27**（generated_at 2026-11-29T08:46:45Z）；**canary_pass=True/status=WARN/issues=0/control.pass=True**（valid_card Δ0.0pp、research_complete Δ−3.125pp）；安全 13 项 32/32；production_write=False/paid_calls=0/db_writes=False/economic_value_claimed=False；**与 c2 产物除时间/路径字段外逐字一致（diffs=[]）**；content-addressed 产物 2026-11-27/640c3bdf8430….json；**11-13 子目录与备份未动**（mt 11-13 22:23 不变）。
+- **不变量**：production_write=False 是验收器硬编码不变量（1667/1747/1762-1763 自校验）＝从不写生产交易系统；本次仅刷 shadow 产物。消费方核：da_event_preexecute_shadow.py 只读 brief_id/injection_hash 比对且 on-demand（开关缺省 false）⇒无自动动作，treatment 参考反而更新。
+- **cron 仍未挂（另裁）**：产物将随时间再陈旧，16 天停摆的根治待 cron 挂载裁决；跨日期 control 覆盖局限不变（§20.3）。
+- **边界不变**：修仪表≠毕业≠盈利（单日 n32；毕业须≥30 对∧≥10 ET 日∧费后）；claim WARN 真实持续。
+- **回滚**：产物层＝cp 备份恢复（未入 git）；代码层＝git revert e43a97857。
+- **凭据**：/tmp/canary_prod_backup_1129/latest_1113.json（md5）；/tmp/canary_ask8_e_prod_1129_stdout.log；生产 latest.json 实读（date/canary_pass/control/safety 逐字）；c2 比对 diffs=[]。本节纯追加＋handoff prepend。执行前 HEAD e43a97857。
+- **验证**：生产产物 date=2026-11-27∧canary_pass=True∧issues=0∧control.pass=True∧安全 32/32 实读；与 c2 字段比对 diffs=[]；11-13 子目录 mt 不变；备份 md5 一致。
+- **未验证/未做**：cron **未挂**（另裁）；同日 control 不存在；多日 day 轴未攒；post-fee 经济未评。呈裁：cron 挂载＋ask9/ask7/§13.4 五项/§15.3 仍独立待裁。
