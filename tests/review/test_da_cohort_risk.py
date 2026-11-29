@@ -62,3 +62,30 @@ def test_da_cohort_risk_keeps_total_unknown_when_exact_close_is_missing(tmp_path
     assert out["open_gross_mtm"].value is None
     assert out["open_mtm_complete"].value is False
     assert out["open_mtm_missing_symbols"].value == ["US.MISSING"]
+
+
+def test_da_cohort_risk_uses_early_close_and_timestamped_daily_bars(tmp_path, monkeypatch):
+    connection = _create_db()
+    _insert(connection, "US.CLOSED", "LONG", "DA-CLOSED-EARLY",
+            "2026-11-27T13:00:00-05:00", 5.0, {})
+    _insert(connection, "US.OPEN", "LONG", "DA-OPEN-EARLY",
+            "2026-11-27T13:00:01-05:00", None, {})
+    connection.execute("update trade_records set trade_date='2026-11-27'")
+    cache = tmp_path / "early_close.json"
+    cache.write_text(json.dumps({"symbols": {
+        "US.OPEN": {"bars": [{"time": "2026-11-27 00:00:00", "close": 110.0}]},
+    }}), encoding="utf-8")
+
+    out = build_da_cohort_risk(connection, "2026-11-27", cache)
+
+    assert out["realized_trade_count"].value == 1
+    assert out["open_trade_count"].value == 1
+    assert out["open_mtm_complete"].value is True
+    assert out["open_gross_mtm"].value == 100.0
+    assert out["positions"][0]["close_price"] == 110.0
+    assert out["mtm_as_of"].value.startswith("2026-11-27T13:00:00")
+
+    monkeypatch.setattr(bundle_builder, "_DAILY_KLINE_CACHE", cache)
+    full_md, _ = render_md(build(connection, "2026-11-27"))
+    assert "13:00 ET 前已平仓" in full_md
+    assert "16:00 ET 前已平仓" not in full_md

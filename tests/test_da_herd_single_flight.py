@@ -69,7 +69,7 @@ def _fresh_config(tmp_path, monkeypatch, name, env=None):
 # ── 1. 开关形态 ─────────────────────────────────────────────────────
 
 def test_flags_are_bool():
-    import config as C
+    C = dc.config  # 不依赖可能被其他测试替换的顶层 config 名称。
     assert isinstance(getattr(C, "DA_MC_SINGLE_FLIGHT", None), bool)
     assert isinstance(getattr(C, "DA_IP_SINGLE_FLIGHT", None), bool)
 
@@ -131,8 +131,12 @@ class _MCStub:
 @pytest.fixture
 def mc(monkeypatch):
     dc._MC_CACHE.update(ts=0.0, val=None)
+    if hasattr(dc, "_MC_IN_FLIGHT"):
+        dc._MC_IN_FLIGHT = None
     yield monkeypatch
     dc._MC_CACHE.update(ts=0.0, val=None)
+    if hasattr(dc, "_MC_IN_FLIGHT"):
+        dc._MC_IN_FLIGHT = None
 
 
 def _run_mc(n=8):
@@ -181,6 +185,19 @@ def test_mc_on_total_failure_not_cached_retry(mc):
     mc.setattr(dc, "_market_context_fetch", stub)
     r1 = dc.collect_market_context()
     assert "_error" in r1["spy"] and "_error" in r1["qqq"]
+    assert dc._MC_CACHE["val"] is None
+    dc.collect_market_context()
+    assert stub.n == 2
+
+
+def test_mc_on_concurrent_failure_shared_then_later_call_retries(mc):
+    """同一批等待者共享失败；失败不入缓存，稍后的独立调用仍重试."""
+    mc.setattr(dc.config, "DA_MC_SINGLE_FLIGHT", True)
+    stub = _MCStub(mode="fail", delay=0.05)
+    mc.setattr(dc, "_market_context_fetch", stub)
+    out = _run_mc(8)
+    assert stub.n == 1
+    assert all("_error" in r["spy"] and "_error" in r["qqq"] for r in out)
     assert dc._MC_CACHE["val"] is None
     dc.collect_market_context()
     assert stub.n == 2
@@ -274,6 +291,8 @@ def ip(monkeypatch):
     dc._IP_CACHE.clear()
     if hasattr(dc, "_IP_KEY_LOCKS"):
         dc._IP_KEY_LOCKS.clear()
+    if hasattr(dc, "_IP_IN_FLIGHT"):
+        dc._IP_IN_FLIGHT.clear()
     monkeypatch.setattr(dc, "collect_company_profile",
                         lambda sym: {"industry": _IND[sym.split(".")[-1]],
                                      "_source": "finnhub/profile2"})
@@ -281,6 +300,8 @@ def ip(monkeypatch):
     dc._IP_CACHE.clear()
     if hasattr(dc, "_IP_KEY_LOCKS"):
         dc._IP_KEY_LOCKS.clear()
+    if hasattr(dc, "_IP_IN_FLIGHT"):
+        dc._IP_IN_FLIGHT.clear()
 
 
 def _run_ip(syms):
@@ -331,6 +352,19 @@ def test_ip_on_failure_not_cached_retry(ip):
     assert "_error" in r1
     assert "semiconductors" not in dc._IP_CACHE
     dc.collect_industry_peers("US.A2")
+    assert stub.n == 2
+
+
+def test_ip_on_concurrent_failure_shared_then_later_call_retries(ip):
+    """同行业同批等待者共享失败；独立后续调用仍重试，不缓存故障."""
+    ip.setattr(dc.config, "DA_IP_SINGLE_FLIGHT", True)
+    stub = _IPStub(mode="fail", delay=0.05)
+    ip.setattr(dc, "_industry_peers_fetch", stub)
+    out = _run_ip(["A1", "A2", "A3", "A4", "A5", "A6"])
+    assert stub.n == 1
+    assert all("_error" in r for r in out)
+    assert "semiconductors" not in dc._IP_CACHE
+    dc.collect_industry_peers("US.A1")
     assert stub.n == 2
 
 

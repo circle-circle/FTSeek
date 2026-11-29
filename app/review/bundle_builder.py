@@ -24,6 +24,7 @@ from app.playbook.instruction_attribution import (
     count_sources,
     resolve_trade_instruction_ids,
 )
+from app.utils.holiday_calendar import get_us_close_minutes_et
 from app.utils.timezone import to_et
 
 logger = logging.getLogger(__name__)
@@ -340,9 +341,11 @@ def _parse_metadata(raw: Any) -> Dict[str, Any]:
 
 
 def _regular_close_et(report_date: str) -> datetime:
-    return datetime.fromisoformat(f"{report_date}T16:00:00").replace(
-        tzinfo=ZoneInfo("America/New_York")
-    )
+    """实际常规收盘：复用半日市日历，不能把 13:00–16:00 出场错算为收盘前。"""
+    day = datetime.fromisoformat(report_date).date()
+    hour, minute = divmod(get_us_close_minutes_et(day), 60)
+    return datetime(day.year, day.month, day.day, hour, minute,
+                    tzinfo=ZoneInfo("America/New_York"))
 
 
 def _exit_at_or_before_regular_close(raw_exit_time: Any, close_dt: datetime) -> bool:
@@ -366,7 +369,8 @@ def _exact_daily_closes(path: Path, report_date: str) -> Dict[str, float]:
     closes = {}
     for symbol, symbol_payload in (payload.get("symbols") or {}).items():
         bars = symbol_payload.get("bars") or []
-        exact = next((bar for bar in reversed(bars) if bar.get("time") == report_date), None)
+        exact = next((bar for bar in reversed(bars)
+                      if str(bar.get("time") or "")[:10] == report_date), None)
         try:
             close = float(exact.get("close")) if exact else 0.0
         except (TypeError, ValueError):

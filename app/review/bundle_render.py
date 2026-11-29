@@ -1,9 +1,11 @@
 """Human-readable rendering for the evidence-bearing review bundle."""
 from __future__ import annotations
 
+from datetime import date
 from typing import Any, Dict, Mapping, Optional, Tuple
 
 from app.review.bundle_schema import Bundle
+from app.utils.holiday_calendar import get_us_close_minutes_et
 
 
 _STAGE_LABEL = {
@@ -395,10 +397,13 @@ def render_md(bundle: Bundle, escalated: Optional[Dict[str, Any]] = None) -> Tup
         realized_text = _money(realized_value) if realized_value is not None else "N/A"
         open_text = _money(open_value) if open_value is not None else "N/A"
         fees_text = f"${fees_value:.2f}" if fees_value is not None else "N/A"
+        close_hour, close_minute = divmod(
+            get_us_close_minutes_et(date.fromisoformat(report_date)), 60
+        )
         lines.extend([
             "## 新 DA cohort 常规收盘风险（非 A9）",
             "",
-            f"- 16:00 ET 前已平仓：{da_cohort_risk['realized_trade_count']['value']} 笔 / "
+            f"- {close_hour:02d}:{close_minute:02d} ET 前已平仓：{da_cohort_risk['realized_trade_count']['value']} 笔 / "
             f"费后净 {realized_text}",
             f"- 已平仓毛额 / 费用 / 费毛比："
             f"{_money(da_cohort_risk['realized_gross_pnl']['value']) if da_cohort_risk['realized_gross_pnl']['value'] is not None else 'N/A'} / "

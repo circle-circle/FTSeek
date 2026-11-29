@@ -22,6 +22,8 @@ from typing import Dict, List, Optional
 
 logger = logging.getLogger("ftseek.obsidian_writer")
 
+_PLACEHOLDER_INDUSTRIES = {"", "-", "N/A", "NA", "NONE", "NULL", "UNKNOWN"}
+
 
 class ObsidianWriter:
     """Obsidian 知识库写入器 — 双写模式，与现有 DB/JSON 共存"""
@@ -562,15 +564,30 @@ class ObsidianWriter:
             plates = analysis.get("plates", [])
             industry = ""
             if plates:
-                industry = plates[0].get("name", "") if plates else ""
+                industry = str(plates[0].get("name", "") if plates else "").strip()
+            if industry.upper() in _PLACEHOLDER_INDUSTRIES:
+                industry = ""
             if industry:
                 peers = self._find_industry_peers(industry, safe_name)
                 if peers:
                     peer_links = f"\n## 同行业 ({industry})\n" + "\n".join(f"- [[{p}]]" for p in peers)
 
-            # 数据质量
+            # 数据质量：原始“接口有返回”会把失败源计入 ok；优先展示 DA 已算好的有效覆盖。
             dq = analysis.get("data_quality", {})
-            dq_str = f"数据源 {dq.get('ok',0)}/{dq.get('total',0)} ({dq.get('coverage_pct',0):.0f}%)"
+            total = dq.get("total", 0)
+            raw_ok = dq.get("ok", 0)
+            effective_ok = dq.get("effective_ok")
+            if effective_ok is not None:
+                effective_pct = dq.get("effective_coverage_pct")
+                if effective_pct is None:
+                    effective_pct = effective_ok / max(total, 1) * 100
+                dq_str = (f"数据源 有效 {effective_ok}/{total} ({effective_pct:.0f}%)"
+                          f" | 原始返回 {raw_ok}/{total}")
+            else:
+                dq_str = f"数据源 {raw_ok}/{total} ({dq.get('coverage_pct',0):.0f}%)"
+            failed_sources = dq.get("source_failed") or []
+            if failed_sources:
+                dq_str += f" | 失败源: {', '.join(str(s) for s in failed_sources)}"
 
             section = f"""
 ## {date_str} | {rating} | 信心{confidence} | {action}
@@ -729,6 +746,9 @@ class ObsidianWriter:
 
     def _find_industry_peers(self, industry: str, exclude_symbol: str) -> list:
         """扫描 symbols/ 目录, 找同行业的其他symbol page (返回wikilink名列表)"""
+        industry = str(industry or "").strip()
+        if industry.upper() in _PLACEHOLDER_INDUSTRIES:
+            return []
         try:
             symbols_dir = os.path.join(self.vault, "symbols")
             if not os.path.isdir(symbols_dir):
@@ -752,27 +772,28 @@ class ObsidianWriter:
         except Exception:
             return []
 
-    def _read_symbol_stats(self, symbol: str) -> Dict:
-        """从 strategy_memory.db 读取 per-symbol 战绩 (best-effort)"""
+    def _read_symbol_stats(self, symbol: str, db_path: Optional[str] = None) -> Dict:
+        """读取标的全部方向战绩；胜率按 wins/total 加权，不能任取一个方向行。"""
         try:
             import sqlite3
-            db_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "data", "strategy_memory.db")
+            db_path = db_path or os.path.join(
+                os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                "data", "strategy_memory.db"
+            )
             if not os.path.exists(db_path):
                 return {}
             conn = sqlite3.connect(db_path, timeout=3)
             conn.row_factory = sqlite3.Row
-            rows = conn.execute(
-                "SELECT total_trades, win_rate, avg_pnl FROM symbol_memory WHERE symbol = ?",
+            row = conn.execute(
+                "SELECT COALESCE(SUM(total_trades), 0) AS total_trades, "
+                "COALESCE(SUM(wins), 0) AS wins "
+                "FROM symbol_memory WHERE symbol = ?",
                 (symbol,)
-            ).fetchall()
+            ).fetchone()
             conn.close()
-            if rows:
-                r = rows[0]
-                return {
-                    "total_trades": r["total_trades"],
-                    "win_rate": round(r["win_rate"], 2) if r["win_rate"] else 0,
-                }
-            return {}
+            total = int(row["total_trades"] or 0) if row else 0
+            wins = int(row["wins"] or 0) if row else 0
+            return {"total_trades": total, "win_rate": round(wins / total, 2) if total else 0}
         except Exception:
             return {}
 
@@ -827,7 +848,7 @@ class ObsidianWriter:
         filename = f"{date_str}_{market.lower()}_premarket.md"
 
         targets = data.get('targets', [])
-        target_list = "\n".join(f"- [[{t}]]" for t in targets) if targets else "- 无"
+        target_list = "\n".join(f"- [[{str(t).replace('.', '_')}]]" for t in targets) if targets else "- 无"
 
         fm = self._fm(
             type="daily",
@@ -850,7 +871,7 @@ class ObsidianWriter:
 {target_list}
 
 ## 限制标的
-{chr(10).join(f"- [[{r}]]" for r in data.get('restricted', [])) if data.get('restricted') else '- 无'}
+{chr(10).join(f"- [[{str(r).replace('.', '_')}]]" for r in data.get('restricted', [])) if data.get('restricted') else '- 无'}
 
 ## 整体倾向
 {data.get('overall_bias', '中性')}
@@ -867,14 +888,19 @@ class ObsidianWriter:
         filename = f"{date_str}_{market.lower()}_postmarket.md"
 
         trades = data.get('trades', [])
-        trade_list = "\n".join(f"- [[{date_str}_{t['code'].replace('.', '_')}_{t.get('id', '')}]] | {t.get('pnl', 0):+.2f}" for t in trades) if trades else "- 无交易"
+        # 日报持有的是 trade_records 数字主键；交易页文件名使用 entry_date + US-...-epoch。
+        # 两套 ID/日期不可互推，禁止制造必然不可解析的 wikilink，改为明确展示台账 ID。
+        trade_list = "\n".join(
+            f"- {t['code']} | 台账 #{t.get('id', '')} | {t.get('pnl', 0):+.2f}"
+            for t in trades
+        ) if trades else "- 无交易"
 
         # 2026-08-27 收盘审计④: total_trades 历史上按"当日进场笔数"计, 明细却只列已平仓 —
         #   13 进场/10 已平时 3 笔水下过夜仓对复盘者隐形, "胜率 100%" 成幸存者口径。
         #   补过夜持仓段 + 概览三数口径标注。open_trades 缺省空 → 行为向后兼容。
         opens = data.get('open_trades') or []
         open_list = "\n".join(
-            f"- [[{date_str}_{o['code'].replace('.', '_')}_{o.get('id', '')}]] | 未平 "
+            f"- {o['code']} | 台账 #{o.get('id', '')} | 未平 "
             f"进场 {str(o.get('entry', ''))[:19]} ET"
             + (f" | 台账水深 {float(o['underwater']):+.2f}%" if o.get('underwater') is not None else "")
             for o in opens
@@ -893,7 +919,8 @@ class ObsidianWriter:
             total_pnl=round(data.get('total_pnl', 0), 2),
         )
 
-        _ov_line = f"- **总交易**: {data.get('total_trades', 0)} (已平 {len(trades)} | 过夜 {len(opens)})"
+        _ov_line = (f"- **总交易**: {data.get('total_trades', 0)}（今日触达；"
+                    f"已平 {len(trades)} | 当前过夜持仓 {len(opens)}）")
         # py3.11: f-string 表达式部分不许反斜杠, 过夜段先拼好再插值
         _overnight_block = (
             "\n\n## 过夜持仓 (未平, 盈亏未落袋)\n" + open_list if open_list else ""

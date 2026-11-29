@@ -12,6 +12,8 @@ collect_industry_peers 内部第一步又调 collect_company_profile(同标的) 
 (DA_PROFILE_CACHE_TTL, <=0 旁路回退旧双取). 本测试只验「去重 + 输入字节不变 + 失败重试
 保留 + 回滚旁路」, 不证收益. 全部 transport 被打桩, 零网络/零 DB/零 LLM/零 OpenD.
 """
+import importlib.machinery
+import importlib.util
 import json
 import sys
 import threading
@@ -19,6 +21,7 @@ import time
 import types
 import zlib
 from collections import Counter
+from pathlib import Path
 
 import pytest
 
@@ -52,6 +55,23 @@ class _Recorder:
     def profile2(self):
         return sum(v for (k, e, s), v in self.calls.items()
                    if k == "finnhub" and e == "stock/profile2")
+
+
+def test_profile_ttl_zero_in_env_file_is_loaded(tmp_path, monkeypatch):
+    """文件-only 回滚必须生效: config 的进程环境 > .env.us 语义不能漏掉新 TTL."""
+    monkeypatch.delenv("DA_PROFILE_CACHE_TTL", raising=False)
+    env_file = tmp_path / "profile.env"
+    env_file.write_text("DA_PROFILE_CACHE_TTL=0\n")
+    src = (Path(_SKILL) / "config.py").read_text()
+    old = 'FTSEEK_ENV = "/opt/ftseek/FTSeek-US/.env.us"'
+    assert old in src
+    cfg = tmp_path / "config_profile_ttl.py"
+    cfg.write_text(src.replace(old, f"FTSEEK_ENV = {str(env_file)!r}", 1))
+    loader = importlib.machinery.SourceFileLoader("config_profile_ttl_fresh", str(cfg))
+    spec = importlib.util.spec_from_loader("config_profile_ttl_fresh", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    assert mod.DA_PROFILE_CACHE_TTL == 0.0
 
 
 @pytest.fixture
@@ -120,11 +140,26 @@ def rec(monkeypatch):
     # 清缓存, 防跨用例污染
     dc._MC_CACHE.update(ts=0.0, val=None)
     dc._IP_CACHE.clear()
+    if hasattr(dc, "_MC_IN_FLIGHT"):
+        dc._MC_IN_FLIGHT = None
+    if hasattr(dc, "_IP_IN_FLIGHT"):
+        dc._IP_IN_FLIGHT.clear()
     if hasattr(dc, "_PROFILE_CACHE"):
         dc._PROFILE_CACHE.clear()
     if hasattr(dc, "_PROFILE_KEY_LOCKS"):
         dc._PROFILE_KEY_LOCKS.clear()
     yield r
+    # transport monkeypatch 拆除前同步清掉打桩数据，避免缓存跨测试文件泄漏。
+    dc._MC_CACHE.update(ts=0.0, val=None)
+    dc._IP_CACHE.clear()
+    if hasattr(dc, "_MC_IN_FLIGHT"):
+        dc._MC_IN_FLIGHT = None
+    if hasattr(dc, "_IP_IN_FLIGHT"):
+        dc._IP_IN_FLIGHT.clear()
+    if hasattr(dc, "_PROFILE_CACHE"):
+        dc._PROFILE_CACHE.clear()
+    if hasattr(dc, "_PROFILE_KEY_LOCKS"):
+        dc._PROFILE_KEY_LOCKS.clear()
 
 
 def test_collect_all_fetches_profile_once(rec):

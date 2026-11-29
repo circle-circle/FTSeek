@@ -24,6 +24,12 @@ def _import_llm_synth():
     """
     if not SKILL_SCRIPTS.exists():
         raise ImportError("skill scripts missing: %s" % SKILL_SCRIPTS)
+    # 已加载的技能模块必须原样复用。重复导入会创建新的 L.config，而 finally 又恢复
+    # 旧顶层 config ⇒ 后续用例钉 C 时实际渲染读另一只 config（115 例顺序依赖红灯）。
+    existing = sys.modules.get("llm_synth")
+    existing_file = getattr(existing, "__file__", None)
+    if existing_file and Path(existing_file).resolve().parent == SKILL_SCRIPTS.resolve():
+        return existing
     names = ("config", "data_collector", "llm_synth")
     saved_modules = {name: sys.modules.pop(name) for name in names if name in sys.modules}
     saved_path = list(sys.path)
@@ -52,6 +58,17 @@ try:
 except Exception as _llm_synth_err:  # 环境缺技能脚本/凭据 → 只跳这两条用例, 不中断收集
     llm_synth = None
     _LLM_SYNTH_SKIP = "llm_synth 不可用: %s" % _llm_synth_err
+
+
+def test_import_llm_synth_preserves_existing_module_identity():
+    """重复调用不得换 L 而恢复旧 config：后续用例必须钉到渲染实际使用的开关对象."""
+    if llm_synth is None:
+        pytest.skip(_LLM_SYNTH_SKIP)
+    existing = llm_synth
+    existing_config = existing.config
+    loaded = _import_llm_synth()
+    assert loaded is existing
+    assert loaded.config is existing_config
 
 
 def _report(tmp_path):

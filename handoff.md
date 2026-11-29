@@ -2,6 +2,13 @@
 
 > **写入约定（2026-11-11 起）**：每条交接必须带三件可核凭据 —— `**凭据**`（commit sha / 改动文件数，`git show --stat` 可核）、`**验证**`（可复跑命令 + 日志路径，不写“已通过”）、`**未验证**`（显式列出没验的部分，无则写“无”）。自述≠事实，这三行是给下一个人核的。
 
+## 2026-11-29 23:30 CST · 【DEB-20261129 独立复查修复批】DA 回滚/故障 single-flight＋测试顺序依赖＋Obsidian/复盘正确性修复；972 绿＋重启冒烟 7/7；既有 2 棘轮红灯 pristine 复现不掩盖；已 commit，未 push
+
+- **结论**：修复仓外 skill `DA_PROFILE_CACHE_TTL` 不读 `.env.us`（文件-only 回滚现可达）＋MC/IP 同批失败串行重取（Future 共享当前在飞结果，失败不缓存、后续独立调用重试）；根治 citation replay 换 `llm_synth` 却恢复旧 config 的跨测试身份污染（完整 DA 从 774 绿/115 红→**890 绿**）。另修 Obsidian 方向战绩任取一行、半日市 16:00 硬编码、19 字符日 K 不匹配、点号/数字 ID 死链、N/A 行业误配、有效覆盖率被原始 100% 掩盖；全部只动呈现/复盘，不动交易闸。真实探针 CAT19/0.74、MU28/0.61、TSM27/0.63；11-27=13:00 ET、SPY728.32。既有 Obsidian WIP/付费 pilot 未触碰。
+- **凭据**：执行起点 HEAD `eeefff198`；仓内 3 app＋10 测试文件＋本 DEB/handoff（详见 DEB「独立复查修复批」）；仓外备份 `config.py.bak-20261129-independent-review`（sha256 29828df5…）＋`data_collector.py.bak-20261129-independent-review`（7e8bd559…）；提交以 `git show --stat HEAD` 核验（本条目随该提交入库）。重启后 MainPID 423257，4 仓 BA/BABA/GS/META 不变；无订单/无付费 LLM。
+- **验证**：`PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 ./venv/bin/python -m pytest tests/test_da_*.py tests/playbook/test_da_candidate_selection.py tests/review/test_da_cohort_risk.py tests/test_obsidian_writer_integrity.py tests/test_postmarket_drawdown_caliber.py tests/test_direction_provenance_review.py tests/test_daily_review.py tests/review/test_bundle_builder.py tests/review/test_bundle_render.py tests/test_r8_timezone_contracts.py -q` ⇒ **972 passed**（`/tmp/final_review_regressions_1129.log`）；反向顺序 79＋199 绿；`systemctl restart ftseek-us && PYTHONPATH=. ./venv/bin/python scripts/startup_smoke_check.py --wait 90` ⇒ **7/7**。棘轮 39 绿/2 红（except 897→901、pipeline 3700→3793），pristine HEAD 同数复现 `/tmp/pristine_ratchet_1129.log`，未抬基线。
+- **未验证/下一步**：未跑全仓全量 pytest；11-30 自然 DA tick 与真实 outage 未观察；已生成 artifact 未回写，历史纠正须另批 regeneration。测试框架报告 5 次已登记存量生产库写入（capital_state/history/sqlite_master），非本批新增。剩余 playbook_signal_context 停写、symbol ET 日期、截断/None 文案等列 DEB 遗留，不仓促改。下一步：①11-30 核四输入变量＋去重自然窗；②paid pilot 沿原 runner 分析，不重建不重复付费；③既有两棘轮/剩余展示项另批；④原日历 12-01 结算→12-02 RFC-213→12-05 周检不变。回滚见 DEB（仓外备份＋仓内文件清单；app 回滚须重启＋冒烟）。**最后更新：2026-11-29。**
+
 
 ## 2026-11-29 22:26 CST · 【DEB-20261129 §43补记】capital 机制回放 pilot 已启动（用户「确认预算」≤$10）＋代表单元抽查全过——7/60 单元字节级忠实＋差异封闭＋身份＋臂一致；temp0 输出非确定性实证（同输入 pt 一致而 GS/MU 方向异于录制）⇒k3 基线必要；**勿重建 runner（不可续跑，重跑=重复付费）**；全量分析明日
 

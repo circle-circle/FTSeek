@@ -29,6 +29,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -37,7 +38,7 @@ if _SKILL not in sys.path:
     sys.path.insert(0, _SKILL)
 try:
     import llm_synth as L
-    import config as C
+    C = L.config  # 与渲染实际持有的配置对象同源，避免跨文件模块身份串扰。
 except Exception as _e:  # pragma: no cover - 环境无 skill 时整体跳过
     L = None
     _IMPORT_ERR = str(_e)
@@ -56,7 +57,9 @@ def _load_bak():
     loader = importlib.machinery.SourceFileLoader("llm_synth_s28_bak", str(_BAK_PATH))
     spec = importlib.util.spec_from_loader("llm_synth_s28_bak", loader)
     mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
+    with patch.dict(sys.modules, {"config": C}):
+        loader.exec_module(mod)
+    mod.config = C  # 备份臂与 live 臂共用同一开关对象，OFF/ON 对照才可重复。
     return mod
 
 

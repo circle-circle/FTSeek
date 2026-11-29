@@ -22,6 +22,7 @@
 import json
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -30,7 +31,7 @@ if _SKILL not in sys.path:
     sys.path.insert(0, _SKILL)
 try:
     import llm_synth as L
-    import config as C
+    C = L.config  # 必须钉实际渲染持有的配置对象，不能依赖可被套件换名的顶层 config。
     import deep_analyzer as D
 except Exception as _e:  # pragma: no cover - 环境无 skill 时整体跳过
     L = None
@@ -198,8 +199,9 @@ def _da_capital(dist, flow, fix):
     old = getattr(C, "DA_CAPITAL_CODE_FIX", None)
     C.DA_CAPITAL_CODE_FIX = fix
     try:
-        an = D.DeepAnalyzer({"capital_distribution": dist, "capital_flow": flow})
-        an._analyze_capital()
+        with patch.dict(sys.modules, {"config": C}):
+            an = D.DeepAnalyzer({"capital_distribution": dist, "capital_flow": flow})
+            an._analyze_capital()
         return an.result.capital
     finally:
         if old is None:
