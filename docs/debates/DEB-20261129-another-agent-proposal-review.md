@@ -1,0 +1,422 @@
+---
+title: 另一 Agent「保留 DA + 修三合同缺口 + MAT-ETF-SIM-V1」方案复查裁决与只读测量
+status: 已落地（record-only；用户「认可」复查结论；合并 main 与 MAT 立项均未批）
+module: playbook / da-chain / shadow-audit / research-proposition
+related_deb: DEB-20261128-da-chain-fact-boundary-audit, DEB-20261128-livermore-firstprinciples-strategy-review, DEB-20261128-ext-premarket-revival-application
+related_rfc: RFC-199, RFC-213, RFC-167
+updated: 2026-11-29
+---
+
+# DEB-20261129 · 另一 Agent 方案复查：裁决记录 + 三项只读测量
+
+## 0. 用户裁决与本批范围
+
+- 用户呈入另一 agent 的完整方案（保留 DA、修三处合同缺口、新增 MAT-ETF-SIM-V1 四 ETF
+  跨资产趋势+现金系统作为「首选替代」），要求复查并给出判断与取舍。
+- 复查结论呈报后用户裁「**认可**」。本批兑现认可范围：
+  ① 落档复查裁决（本 DEB）；② 三项只读测量（A3 历史 join / penetration 最新重读 /
+  MAT 数据覆盖审计）；③ MAT 命题包落档为 **12-21 候选**（`docs/proposals/PROPOSAL-20261129-mat-etf-sim-v1.md`，
+  draft/待裁，**非 RFC、未注册、不占 KR4 名额**）。
+- **不在本批范围**：合并 fix 分支进 main（涉他人未跟踪 ADR 文件，须单独裁决）；
+  实现 MAT；统一 A3 判据；改任何 BE/trailing 参数；注册影子；重启服务。
+- 零行为变更：方向/阈值/仓位/live 权限/四锁/scan_loop/注册表/crontab 全未动；
+  三脚本均 mode=ro、不 import app.*、只打印；无订单、无付费 LLM、无 OpenD、无拉数据。
+
+## 1. 复查取舍（用户已认可）
+
+**保留**：
+- DA 保留；盈利希望不再押在「加门/改分数/增加思考量」（与 livermore DEB §18 毛≈0 结论一致）。
+- 先修真实生命周期与判定合同问题（缺口一/二/三），不调阈值掩盖。
+- 白盒、低换手、跨资产、允许现金的研究方向；数据合同、双对照（四 ETF 等权 + SPY）、
+  冻结参数按时间分割、不扫描窗口选最优、保留失败记录。
+- 「触发锁盈≠成交锁盈」的问题意识；用已有报价与退出账本对齐
+  armed→triggered→submitted→filled→booked，先测再动。
+
+**修改**：
+- MAT 从「首选替代」降为 **12-21 §6 三选一的候选命题**（MOM 后继变体），不立即实施。
+  理由：a) 用户 11-28 已裁路径② EXT 复活为当前方向，C1 至多一个新入场假设，MAT 排队；
+  b) 数据 BLOCKED（§5）；c) 预算包络现实 ≈$1,668（§5）撑不起 $10,000 名义；
+  d) 评估单元与现行 KR4/RFC-167 逐笔门错配（命题包 §4）。
+- 「60 交易日 SIM 前向」改为 **信号-only 记录影子先行**：当前 regime 下权益槽大概率现金
+  （SPY/QQQ 均不合格，§5），60 天≈0 成交，SIM 窗只会量到 plumbing 不是收益。
+- 补 KR4 四要素（预期效应量/所需 n/MDE/决策日期）与 P0.5 撞车普查（含 vs MOM），
+  见命题包 §4/§5；原方案缺这两件。
+- 缺口一「补测试再合并」修正为「**独立审查 + 合并裁决**」：测试已存在且已跑
+  （§2），剩余工作是审查与合并治理，不是重造测试。
+- 预算条款引用全局包络现实；$1,000/10% 停止线是学习预算不是统计证伪门，且不放宽全局限制。
+
+**拒绝**：
+- 立即实现 MAT / 并行第二套 MOM / 原地改 MOM-ETF-V1 冻结参数。
+- 未经影子量化 + 用户裁就统一 A3 判据（原 DEB 处置不变）。
+- 以「独立策略」静默豁免 NO_TRADE/VIX 执行许可。
+- 重置峰值继续试；把 5% 初始保护线当最大损失保证；把 bid/ask 分类直接当增利方案。
+
+## 2. 缺口一：入场确认生命周期竞态 —— 现状核实（未合并 ≠ 未部署）
+
+- 主线 `origin/main=9dac65aee` 已含 assignment 重复计量修复（`5b68635c1`）。
+- `d10df98d`（终态 tombstone + 重建前 fresh read）与 `6b920835`（成交存在性查询 + 严格
+  bool 校验）**不在 main**（本批 `git merge-base --is-ancestor` 双 NOT_IN_MAIN 复核），
+  在 `fix/20261128-entry-confirm-integrity-race`（HEAD `6f1d6b510`，已推 origin 同名分支）。
+- **但已部署**：服务 WorkingDirectory 即本 checkout，11-28 02:57 重启 + 冒烟 7/7；
+  gate 84 绿/真 DB 17 绿/合跑 131 绿、settler 28 绿、4 组变异红→还原（handoff 11-28 条目）。
+  工作树 `app/playbook/entry_confirm_gate.py` 含 tombstone/`_fresh_terminal_action`（本批 grep 7 处）。
+- 另一 agent「尚未进入远程 main」表述**字面正确但易误读为未生效**；其「补交错线程/
+  真实重启孤儿/未平成交/非法终态测试」建议中，测试大部分已存在（上述绿账）。
+- **剩余工作**：独立审查两补丁 + 合并进 main 的治理裁决。合并涉他人未跟踪 ADR 文件
+  （`docs/debates/DEB-20261128-us-adr-leg.md` 等）与双向分叉（main 有 ADR C 批、fix 分支
+  缺），**须用户单独裁合并顺序**，本批不动。修的是重复生命周期与实验分母，不是赚钱证明。
+
+## 3. 缺口二：A3 独立性分歧 —— 历史台账 join 已执行（新测量）
+
+脚本：`scripts/deb20261129_a3_independence_history_join.py`（只读）；
+日志 `/tmp/a3_independence_history_join.log`。兑现 DEB-20261128-da-chain-fact-boundary-audit
+§2.1「历史发生数需台账 join，列后续」。
+
+**读数（窗 2026-10-28 → 11-27，22 天，742 个含 `_debate` 的 checkpoint）**：
+- challenger_tier 分布：primary 737 / fallback_independent 5 / self_debate 0 / nonthinking 0。
+- **分歧人群（fb=T ∧ sd=F ∧ 同向 AGREE）：n=0**。5 笔 fallback 全部是挑战者 SKIP
+  （弃权/明确反对未给反方向），无一构成同向 AGREE ⇒ 22 天窗内独立性判据分歧
+  **历史发生数为 0**，合成 18/567 是枚举可能性不是历史频率。
+- 反向人群（sd=T ∧ fb=F）：n=0（self_debate 蕴含 fallback=True，构造上不存在）。
+- **第二分歧轴（本批新发现）**：merge 谓词 `(agreed ∨ verdict==AGREE)` 与 gate 谓词
+  `(agreed ∨ "AGREE" in outcome)` 在 **184 行**上不一致，形态全部是
+  `(verdict=AGREE, 最终方向=SKIP)` 的双 SKIP 一致行（outcome 文案「✅ 2模型一致(SKIP)」
+  不含 AGREE 子串、agreed 归一化为 False）。**可执行方向（BUY/SELL_SHORT）上 n=0**
+  ⇒ 对执行路径零影响，但合同文本不一致属实，归一化时应一并钉死。
+- 复算 sanity：join 425 行，decision_conf 一致 379（89.2%）；46 行不一致全部集中在
+  11-05/06/09 三天（17/17/12），与 checkpoint 当日末次覆盖写、多运行日指令来自早轮
+  的解释一致（披露为 join 近似，非复算逻辑错误证据）。
+
+**判断**：A3 是**合同正确性问题，不是已量到的盈利杠杆**。22 天历史发生 0 ⇒ 修复的
+预期拦截分布≈0，影子量化大概率量到「无分歧可拦」。处置不变：归一化（含第二谓词轴）
+属行为变更，须先影子量化 + 用户单独裁；四类真值表（正常/备用/自辩/缺字段）先行。
+正式 skill 本体在仓外（`/root/.hermes/skills/deep-stock-analysis/scripts/`），本批只读引用未改。
+
+## 4. 缺口三：BE「触发≠成交」—— penetration_shadow 确定性重读（新测量）
+
+脚本：`scripts/deb20261129_penetration_readout.py`（只读，**不调 LLM 出题**，只对已有
+假设重判卷）；日志 `/tmp/penetration_readout_1129.log`。注册表项 `penetration_shadow`
+（OBSERVING，判据 B17），上次正式结算 10-24。
+
+**读数**：
+- B17 cohort n=329（9/3→11/25；active 305 / passive 24），全部已回填 labeled；
+  early_tight 独立 cohort n=9 分切不判（n<30 不得提 SIM A/B）。
+- 总体 v_rate_5m=0.9514，未 V 回=16。
+- 已有最佳假设 passive∧SL_BREAKEVEN 重判卷：**matched=21（10-24: 18）/ v_rate=0.7143 /
+  nonv=6（10-24: 5）< GRAD_MINORITY=8 ⇒ 唯一未达项仍是少数类臂，数学上仍不可裁**。
+  10-24 后增量 121 事件（active 117 / passive 4）只贡献 +1 少数类 ⇒ 按近期速率攒到
+  nonv≥8 仍需数月，维持攒样是正确状态，不是「数据够了没裁」。
+- 描述性（非收益证据）：active 侧触发瞬间 depth_bps **305/305 全 <0**（中位 −19.0bps，
+  即 last 触发时 bid 已穿保护线）；passive 侧 24/24 depth≥0（中位 +20.4bps）。
+  这与「last 分类的 active 触发≠能按保护价成交」的机制担忧**方向一致**，但 95% V 回
+  基率意味着穿透多数被市场修复；是否值得改执行动作仍须 B17 少数类臂达标 + 用户裁。
+- passive pad_bps 全 15.0（议题二 marketable 生效后 post-fix cohort）；修复前 passive
+  重建（13 事件）属注册表 notes 另案（reconstructed=true 分段判分），本批未做。
+
+**判断**：另一 agent「先测再动、不改 BE/trailing 参数」的建议**正确且已被现有仪器覆盖**；
+本批重读确认仪器活着、样本在涨、判据未达。不新增影子、不注册、不写 verdict；
+正式结算仍走 `scripts/penetration_llm_analysis.py` 管线（含 LLM 环，本批避碰）。
+
+## 5. MAT-ETF-SIM-V1：数据覆盖审计 + 预算现实（新测量）→ 候选命题落档
+
+脚本：`scripts/deb20261129_mat_etf_data_coverage.py`（只读）；日志 `/tmp/mat_etf_data_coverage.log`。
+
+**数据裁决：BLOCKED**：
+- EFA/TLT/GLD 本地日线**全缺**（replay_bars_daily 及其他本地源零命中）；
+- SPY n=228（2026-01-02→11-27），MA200 热身后仅 29 个可评估日（首日 10-19）；
+  QQQ（参照）n=1359；
+- 当前 regime：SPY 收 728.32 < MA200 732.32 ∧ 126 日收益 −3.47% ⇒ 不合格；
+  QQQ 650.99 < 682.74 ∧ −11.64% ⇒ 不合格 ⇒ **权益槽当前应现金**，非权益槽无数据不可判。
+- 复权状态未验证（raw 缓存）；09:50 执行匹配未做（SPY 盘中源仅 39 个非连续日文件）。
+- 按命题包数据合同：缺关键数据该次选择暂缓，**不得降格成剩余票池跑另一套策略**；
+  补齐须另批数据回补（日 K 配额墙见复活 DEB §10），本批不拉数据。
+
+**预算现实**：capital_state（trade_env=1，11-28 18:01）equity 96,667.80 / peak 99,999.50 /
+dd −3.33%；SIM 包络 remaining = equity − 0.95×peak = **$1,668.28**
+（threshold=0.05，config:2212 / sim_entry_budget.py:368）。$10,000 独立本金诉求与包络
+差一个数量级；DA 在仓风险先占；独立账本≠新增现金≠账户隔离。
+
+**核心冲突（预注册问题，不是静默豁免）**：`auto_execute_flow.py:628-639` round-level
+NO_TRADE preflight 拦全部 LONG（含 TLT/GLD），sizing 非 SHORT 乘数 0.0；MOM 生产推迟
+先例 DEB-20261125 §11.4。跨资产 risk-off 轮动恰在 NO_TRADE 高发窗最需要建仓 ⇒
+「许可替换」必须作为单独变量预注册 + 用户裁，首轮保留限制并记录被挡机会。
+
+**落档**：命题包 `docs/proposals/PROPOSAL-20261129-mat-etf-sim-v1.md`（draft/待裁）：
+冻结初版规则、退出合同、KR4 四要素（含评估单元错配的诚实披露）、P0.5 撞车普查
+（C8–C18 逐轴 + MOM + RFC-213 + EXT）、双对照、停止条件、接线清单、验证路径
+（信号-only 影子先行 → 数据补齐后历史研究 → 获批后有限 SIM）。**12-21 §6 三选一
+（或 12 月开跑会取先到者）呈裁**；与 EXT 复活竞争 C1/KR4 名额，不并行抢资源。
+
+## 6. 治理对账
+
+- OKR-2026-11 §6：停止加新门已生效（11-28 触发）；本批零新门、零新影子注册、零调参。
+- C1：MAT 未立项，不占「至多一个新入场假设」；EXT 复活为用户已选方向，MAT 排队。
+- KR4：命题包未注册不占名额；注册须 ≤5 腾位/豁免 + 四要素 + 独立 RFC + 用户批。
+- P0.5：撞车普查已做（命题包 §5），含 vs MOM-ETF-V1（RFC-199 只判 plumbing，
+  不可继承其批准）与 vs C8–C18 逐轴。
+- 军规：无重启（无 app/ 改动）；三脚本只读、stdlib-only、不 import app.*；
+  他人 WIP（obsidian_vault 38 项 + us_adr_context_collector + DEB-20261128-us-adr-leg）
+  未触碰未提交。
+
+## 7. 未验证 / 下一步
+
+- **未验证**：MAT 无任何历史收益/夏普/胜率可报（数据 BLOCKED）；A3 join 为末次覆盖写
+  近似（89.2% 一致率已披露）；penetration 重读非正式结算；5% 保护线/126d/200MA 参数
+  均未回测；$1,668 包络为 11-28 快照，周一开盘后须重读。
+- **下一步**：① 用户裁 fix 分支合并 main 的顺序（涉他人 ADR 文件）；② A3 归一化
+  （含第二谓词轴）是否立影子量化，须用户裁；③ penetration 维持攒样，nonv≥8 再正式结算；
+  ④ 12-21 §6 三选一：MAT 命题包与 EXT 复活申请同场呈裁，先裁 C1/KR4 名额归属；
+  ⑤ 若 MAT 获准进入候选队列：先批数据回补（EFA/TLT/GLD 日线 + SPY 延长 + 复权合同），
+  再谈信号-only 影子注册；⑥ 11-30 KR1 结算按原日期；12-02 RFC-213 首切片复核；
+  12-15 MOM 再平衡（本批未动其冻结参数）。
+
+## 8. 回滚
+
+本批纯 .md + 三只只读脚本，`git revert` 对应 commit 即回滚；无服务回滚、无配置项、
+无数据迁移、无注册表变更。
+
+## 9. 缺口一补丁独立审查 + 合并就绪审计（2026-11-29 续批，只读，未合并）
+
+> 用户「继续」→ 兑现 §2/§7 留下的「独立审查已有补丁，再决定合并」。本节是**审查裁决**，
+> 不是合并动作：`d10df98da`/`6b9208355` 仍 NOT_IN_MAIN，合并须用户裁（§9.6）。
+> 方法：逐行读两笔 diff + 当前本体生命周期 + 测试增量；今日重跑测试；只读 A/B 重算
+> （新脚本 `scripts/deb20261129_entry_confirm_patch_review.py`，importlib 加载 settler
+> 模块——纯 stdlib、`__main__` 守卫、import 无副作用；OUT 重定向 /tmp，生产产物不动；
+> 模块内全部 sqlite `mode=ro`）。**未改 app/、未重做变异测试、未重启、未合并。**
+
+### 9.1 `d10df98da`（gate tombstone + fresh read）——机制核实 PASS
+
+- **顺序正确**：`_judge_one` 终态路径 = `_remember_terminal` → `_PENDING.pop` →
+  `_write_state`（EXPIRED 行 942–944；CONFIRMED/ABANDONED 行 1030→1048/1095）。
+  tombstone 先于 pop ⇒ 覆盖 pop→DB write 窄窗；fresh DB read 覆盖重启/TTL/驱逐。
+- **行为等价**：正常 `ST_CONFIRMED` 分支（行 512）= 裸 `return "execute"`，无副作用
+  ⇒ tombstone 早退 execute 不跳过任何副作用；ABANDONED/EXPIRED defer 与
+  `defer_pending`（行 776）语义一致；HOLDOUT/HEALED → execute 正确（无确认窗）。
+- **fail-open 保留**：fresh read 失败/无记录/PENDING/未知态 → None → 既有真孤儿恢复；
+  `gate_at_execute` 外层异常 fail-open 双层防御未动。
+- **拓扑匹配**：sweep 挂 scheduler 10s 快循环（`scheduler_core.py:3108`，单线程），
+  auto_execute 在主线程（RFC-204 注释明示单宿主语义）⇒ 竞态面恰为 sweep×auto_execute
+  两线程，与补丁目标一致；fresh read 后 `if inst_id in _PENDING: return "defer"` 复检
+  是纵深防御。sweep 判定异常 pop（无 tombstone 无终态写）是**有意 fail-open**，
+  非重复终态源。
+- **HEALED 写库无 tombstone**（行 576）：不构成缺口——HEALED 经 fresh read → execute，
+  方向是放行，不产生第二确认窗。
+
+### 9.2 `6b9208355`（settler open-trade/非法终态）——机制核实 + A/B PASS
+
+- **分工核实**：closed loader 过滤 `COALESCE(exit_price,0)>0 ∧ net IS NOT NULL`；
+  existence 查询无此过滤 ⇒ 含 open 行。优先级 closed > open > invalid >
+  all-ABANDONED 净 0 > unresolved；`type(...) is bool` 严格校验；invalid 旗标即使
+  closed-trade 已解析仍披露；`actual_trade_ids=None` 回退 `set(joined)` 保旧调用语义。
+- **A/B 重算（今日，只读）**：部署语义 vs 旧 open-trade 轴语义（existence 回退 closed
+  键集）各跑一次 `main()`（OUT→/tmp）：
+  - 经济块**逐臂逐字不变**：treatment assigned 147/resolved 127/unresolved 20/
+    abandoned 52/closed 75/net −1646.17；holdout 46/41/5/0/41/−435.74。
+  - verdict 双方 INSUFFICIENT，无翻转；顶层 diff 仅 `criteria` 内
+    `assignment_integrity.{treatment,total}.open_trade_unresolved_n` 0→4（纯哨兵）。
+  - 4 笔 open-only assignment（BA 11-23/GS 11-25/META 11-27/BABA 11-27）**全部
+    CONFIRMED+open** ⇒ 旧语义本就 unresolved，守卫今日=纯保险；行为改变人群
+    （全 ABANDONED+open）n=0。
+  - FWD 全文件 entry_confirm n=200，非 bool still_triggers n=0 ⇒ 非法终态轴今日零影响。
+  - 本次 new 与生产 OUT（11-28 06:37 部署版产物）除时间戳外**逐字一致**（可复现）。
+- **边界披露**：settler 只修计量，**不平掉「弃单但有未平成交」的实际敞口**——敞口处置
+  属退出账本/position monitor 职责，不在本两笔补丁范围（正确分工，非缺口）。
+
+### 9.3 另一 agent 要求的四类边界 → 既有测试映射（无需补造）
+
+| 要求 | 既有覆盖 | 今日状态 |
+|---|---|---|
+| 交错线程 | `test_stale_pending_snapshot_never_rebuilds_after_sweep_terminal`（确定性 pop→write 窄窗，fresh 刻意仍 PENDING，断言 tombstone 先于 fresh read 阻断 + forward 无第二终态行）+ `test_stale_pending_after_terminal_does_not_rebuild_with_real_db`（真 DB，清 tombstone 强制 fresh-read 防线） | 绿 |
+| 真实重启孤儿 | `test_true_orphan_with_fresh_pending_still_restores_window` + `test_orphan_self_heals_after_restart_with_trace`（清 _TERMINAL）+ `test_orphan_heal_survives_db_failure`（DB 挂 fail-open） | 绿 |
+| 未平成交 | settler ⑰⑱⑲⑳㉒（全弃单+open/冲突+open/holdout+open/closed 优先/main 接线） | 绿 |
+| 非法终态值 | settler ㉑（None/"false"/"true"/0/1/[]）+ 缺键；gate fresh-read 未知态走 PENDING 同路径 | 绿 |
+
+今日重跑：3 文件 129 绿；entry_confirm 全家族 7 文件 **148 绿**（gate/live_wiring/
+direction_persistence/settler_integrity/chase_cap_evidence/fast_dispatch/observability）。
+交错测试是**确定性顺序模拟**而非真多线程压测——单宿主拓扑下代表性充分（§9.1）。
+
+### 9.4 残留边（披露，非合并阻断）
+
+- **R1** tombstone→pop→DB write 顺序下，pop 与写库之间**进程崩溃**、或写库永久失败
+  + TTL 1h 过期 ⇒ DB 仍 PENDING → 孤儿重建 → 第二生命周期。概率低（毫秒窗/本地
+  sqlite）；settler dedup + closed ground truth 对由此产生的重复行计量鲁棒（纵深防御）。
+  完全事务化修复非合并前置。
+- **R2** tombstone TTL 过期/`_TERMINAL_MAX` 驱逐路径无显式测试（回落到已测的 fresh read）。
+- **R3** `_evict_expired` 只 pop 不写终态 ⇒ 内存压力下 fail-open 重建，属既有设计，
+  非重复终态源（被驱逐 arm 尚未判定）。
+- **R4** `_PENDING`/`_TERMINAL` 无锁——GIL 原子 dict 操作 + 单宿主拓扑 + 复检行收窄
+  TOCTOU；可接受。
+- **R5** gate fresh-read 未知态未单独参数化测试（与 PENDING 共享 `not in tuple` 路径）。
+
+### 9.5 前瞻效力读数（只读）
+
+FWD 重复 assignment 组 n=7，**全部** 11-10/11-16/11-17 开盘窗（09:40–09:50 ET，
+修复前）；其中 inst 5638 True→False 冲突组恰对应 integrity `terminal_conflict_n=1/
+resolved_by_trade=1`。**部署重启（11-27 13:56 ET = 11-28 02:56 CST）后新写入重复行
+n=0**（含 11-27 下午盘）⇒ 与补丁效力一致。样本仅 ~1.5 个交易日，是支持性证据非证明；
+周一 11-30 起继续观察 `duplicate_assignment_n` 是否零增长。
+
+### 9.6 合并就绪审计（技术可合并；动作须用户裁）
+
+- ** ancestry**：两笔均在 `origin/main..HEAD`，NOT_IN_MAIN 复核不变。
+- **文件重叠**：merge-base `244705657`；本支 35 文件 vs main-only（`9dac65aee`）4 文件
+  （ADR DEB/collector script/test/handoff），**唯一重叠 = handoff.md**。
+- **树级预演**：`git merge-tree --write-tree origin/main HEAD`（git 2.43.7，不动工作树）
+  ⇒ **唯一冲突 = handoff.md 内容**（双方 prepend）；其余全部自动合并干净。
+- **已验证的 checkout 阻断**：3 个「本支未跟踪、main 已提交」文件
+  （`scripts/us_adr_context_collector.py`/`tests/test_us_adr_context_collector.py`/
+  `docs/debates/DEB-20261128-us-adr-leg.md`）工作树 blob 与 main **逐字节相同**
+  （hash-object 对比 YES×3）。隔离沙箱实测：git 2.43.7 对「未跟踪但内容相同」文件
+  **同样拒绝 merge checkout**（case1 rc=1，"untracked working tree files would be
+  overwritten"）⇒ 合并前须由**所有者/用户**处置这 3 个文件（内容与 main 相同，移除
+  无信息损失，但属他人 WIP，本 agent 不动不提交）。
+- **非阻断**：29 M + 6 ?? obsidian WIP 不在 main 改动路径上，合并不触碰；cron +2 行
+  是活 crontab 非跟踪文件，无冲突。
+- **建议顺序（供裁，未执行）**：① 所有者处置 3 个未跟踪 ADR 文件 → ② 合并（方向由
+  用户裁；fix→main 使 main 反映已部署修复）→ ③ handoff 冲突保留双方条目按时间倒序。
+  两方向均零 app/ 行为变更（main 批 record-only），**合并本身不需重启**。
+
+### 9.7 裁决
+
+**两笔补丁独立审查 PASS，技术可合并；无需改代码、无需补测试。** 合并是治理动作，
+待用户裁 ①（含他人未跟踪 ADR 文件处置）。残留边 R1–R5 披露在案，非阻断。
+本节不改变 §1–§8 任何裁决；A3/penetration/MAT 处置不变。
+
+### 9.8 凭据与复跑
+
+- 新脚本 `scripts/deb20261129_entry_confirm_patch_review.py`（只读；importlib 加载
+  settler 模块非 app.*；OUT→/tmp；print-only）。
+- 复跑：`PYTHONDONTWRITEBYTECODE=1 ./venv/bin/python scripts/deb20261129_entry_confirm_patch_review.py`
+  → `/tmp/entry_confirm_patch_review.log`（提交前复跑 `_precommit.log` diff identical）。
+- 测试：`./venv/bin/python -m pytest tests/test_entry_confirm_*.py tests/test_settle_entry_confirm_assignment_integrity.py -q` ⇒ 148 passed。
+- 合并审计：`git merge-tree --write-tree origin/main HEAD`（rc=1，仅 handoff 冲突）；
+  blob 对比 `git hash-object <file>` vs `git rev-parse origin/main:<file>`；沙箱
+  /tmp/merge_probe1.*（identical 未跟踪仍拒）/merge_probe2.*（different 拒）。
+- 未做：真多线程压测、新变异测试（引原批 4 变异红→还原凭据 + 今日 148 绿）、合并动作。
+
+## 10. 缺口二 A3 独立性合同：四类真值表已固定（2026-11-29 续批，只读，归一化待裁②）
+
+### 10.1 范围与方法
+
+兑现另一 agent 方案缺口二「**先固定**正常挑战/备用挑战/同模型自辩/缺字段四类真值表，
+**再**归一独立性合同」的**前半**（真值表）。归一化属行为变更，须影子先行 + 用户裁②，
+本轮**零行为变更、不注册影子、不合并、不改阈值/补分**。
+
+- 三层按真实管线顺序 **merge → gate/adapter** 镜像（gate/adapter 消费 merge 输出，
+  含 merge 改判后的 direction/score 与 debate_outcome 文案）。
+- 镜像逐字对照行号（2026-11-29 读自仓外 skill 本体 `/root/.hermes/skills/deep-stock-analysis/scripts/`，
+  **只读未改**）：`debate_state.py:31-58`（classify 优先级 1-8，ABSTAIN 先于 AGREE）；
+  `llm_synth.py:3210-3217`（agreed 归一，DA_DEBATE_STATE_FIX 默认 1）、`3224`（sd）、
+  `3293-3305`（升级谓词）、`3306-3330`（SKIP 文案）、`3331-3347`（真反向）；
+  `signal_gate.py:386-435`（live conf/tier）、`414-422`（B2 抑制）；`adapter.py:191-254`。
+- 新脚本 `scripts/deb20261129_a3_truth_table.py`（stdlib、print-only、glob+json 只读、
+  不 import app.*、不连 OpenD/LLM/订单/拉数据）。Part A 合成枚举（score=7/conf0=中/state_fix=1）；
+  Part B 历史发生数与 §3 同窗（10-28→11-27，22 天，742 checkpoint）。
+- **镜像保真已对真实行抽验**：R8 US.CAT 10-28（confidence=中高、outcome="✅ 2模型一致(SKIP)"、
+  agreed=False/state=ANALYST_SKIP）、R7 US.BA 10-29（明确反对文案/state=ABSTAIN）、
+  R6 US.BABA 10-28（合法弃权文案/score=8）字段逐字吻合。
+
+### 10.2 四类定义（+ 两个边界态）
+
+| 类 | tier | fb | sd | 说明 |
+|---|---|---|---|---|
+| C1 正常挑战 | primary | F | F | T1 deepseek-v4.1-flash |
+| C2 备用挑战 | fallback_independent* | T | F | T2 kimi-k2.6 / T3 glm-5.2（换家族） |
+| C3 同模型自辩 | self_debate | T | T | T4 主模型 qwen（末位兜底） |
+| C4 缺字段 | None/缺 | 缺→F | 缺→F | 历史行/非标准写入侧；三层 .get 默认 False |
+| C0 无_debate | — | — | — | 挑战者全失败 `llm_synth:2671` 不 merge / `_fallback_synthesize:3619`→SKIP |
+
+- 打标来源：`llm_synth:3073` sd **无条件写**、`3076` fb **仅非 primary 写**（故 T1 正常缺
+  fb 键，非异常）；tier 自 v0.83/09-23 无条件写。C4 当前活代码成功路径**不产生**（sd 恒写）；
+  窗内 tier=None n=0、sd 键缺 n=0、fb 键缺 n=0。
+
+### 10.3 三层合同现状（独立性轴 / agreed 谓词 / 效应）
+
+| 层 | 独立性轴 | 同向升级谓词 | 效应 |
+|---|---|---|---|
+| merge `llm_synth:3293` | **¬sd** | `(agreed ∨ verdict=="AGREE")` | conf_map 升 1 档 + outcome"✅2模型一致" |
+| gate `signal_gate:395` | **¬fb** | `(agreed ∨ "AGREE"∈outcome.upper())` | 数值 +0.20 → tier |
+| adapter `adapter:218` | **¬fb** | `(agreed ∨ "AGREE"∈outcome.upper())` | 数值 +0.20；score 差衰减 adapter-only(242-243) |
+
+- **gate 内部轴不一致**：同向用 ¬fb(393)，SKIP-DISAGREE 抑制用 **¬sd**(414-422)。
+- **子串死代码**：gate/adapter 的 `"AGREE"∈outcome` 当前恒不命中（outcome 文案全中文无
+  ASCII AGREE；`llm_synth:3316-3321` 注释明示并**禁止写 DISAGREE 入文案**以免子串误命中）。
+  故有效谓词实际只剩 `agreed`。
+- **两套独立输出**：gate decision_conf/tier(386-435) 与 adapter voting_result confidence
+  均从 0.50 起算（gate 386 / adapter 207），**不读 merge 中文 confidence 档**；后者另落
+  raw_instruction/llm_self_conf 记录。**D1 分歧即 merge 中文档升而 gate/adapter 数值 conf 平。**
+- gate v2 P0 影子(505-535，record-only 非 live) 同向 PARTIAL_AGREE +0.10 亦用 **¬fb** 轴；
+  若将来转正，其独立性轴选择须与归一化合同一致（属另一待裁项，本轮不动）。
+
+### 10.4 真值表（4 类 × 8 关系，合成枚举；格式 M升/G conf·tier/A conf）
+
+| 关系 | C1 正常 | C2 备用 | C3 自辩 | C4 缺字段 | 分歧 |
+|---|---|---|---|---|---|
+| R1 同向 AGREE | Y/0.70优/0.70 | **Y/0.50中/0.50** | N/0.50中/0.50 | Y/0.70优/0.70 | **D1**(C2) |
+| R2 同向 PARTIAL(raw=T) | N/0.50中/0.50 | N/0.50中/0.50 | N/0.50中/0.50 | N/0.50中/0.50 | — |
+| R3 同向 DISAGREE | N/0.50中/0.50 | N/0.50中/0.50 | N/0.50中/0.50 | N/0.50中/0.50 | — |
+| R4 真反向小分差 | N/0.35差/0.35 | N/0.35差/0.35 | N/0.35差/0.35 | N/0.35差/0.35 | — |
+| R5 真反向大分差→SKIP | N/0.50SKIP/0.50 | N/0.50SKIP/0.50 | N/0.60SKIP/0.50 | N/0.50SKIP/0.50 | D2 余波(C3,不可执行) |
+| R6 合法弃权 | N/0.70优/0.50 | N/0.70优/0.50 | N/0.70优/0.50 | N/0.70优/0.50 | **①**gate-only 抬升 |
+| R7 DISAGREE+SKIP | N/0.50中/0.50 | N/0.50中/0.50 | **N/0.70优/0.50** | N/0.50中/0.50 | **D2**(C3) |
+| R8 双 SKIP+verdict=AGREE | **Y**/0.50SKIP/0.50 | **Y**/0.50SKIP/0.50 | N/0.50SKIP/0.50 | **Y**/0.50SKIP/0.50 | **D3**(C1/C2/C4,不可执行) |
+
+探针（固定 score=7/conf0=中，另注除外）：
+- **②score 差衰减**（C1/R1，7 vs 3）：G=0.70优 / A=**0.685**（adapter −(4−3)×0.015，gate 无）。
+- **legacy 回滚**（state_fix=0，R2 PARTIAL raw=T）：C1 Y/0.70优/0.70、C2 **Y/0.50中/0.50（D1 再现）**、C3 N/0.50中/0.50。
+- **C0 无_debate**：三层一致 0.50/SKIP，无独立性问题。
+
+### 10.5 三个分歧 cell + 两个已知非独立性差异
+
+- **D1 同向 AGREE × C2**：merge 升（¬sd，T2/T3 换家族视为独立，09-18 设计意图）/
+  gate+adapter 不升（¬fb，P1 07-10 旧轴）。同一指令中文档升而数值 conf 平。**历史 n=0。**
+- **D2 DISAGREE+SKIP × C3**：gate B2 抑制用 ¬sd ⇒ T4 自辩**反而被 score/10 抬升**（0.70/优），
+  T1/T2/T3 被抑制（0.50/中）；adapter 全 0.50。gate 同向轴(¬fb)与 B2 轴(¬sd)内部不一致。
+  **历史 T4 臂 n=0**（窗内 self_debate tier=0）；D2 总人群 23=T1 21+T2/T3 2，均被抑制（无分歧物化）。
+- **D3 双 SKIP+verdict=AGREE（第二谓词轴）**：merge 谓词含 `verdict=="AGREE"` 析取 ⇒
+  agreed=False(ANALYST_SKIP) 仍升中文档（实例 US.CAT 10-28 confidence=中高）；gate/adapter
+  子串死代码 ⇒ 不升。方向 SKIP 不可执行。**历史 n=184，可执行 0。**
+- **① 合法弃权 gate 抬升 vs adapter 中性**（已知，gate 注释 381-385 自认）：全类，score≥6
+  时实际改 conf/tier，窗内 **n=108**。非独立性轴问题，是 gate↔adapter 弃权分支差异。
+- **② score 差衰减 adapter-only**（已知）：同向全类，diff>3 时 A 比 G 低 (diff−3)×0.015。
+- **子串死代码隐患**：若未来 outcome 文案含 DISAGREE/PARTIAL_AGREE，`"AGREE"∈outcome` 变 True
+  ⇒ 同向 ¬fb 类白捡 +0.20。merge 3316-3321 已设防，但合同本身脆弱。
+- **legacy 回滚轴**：DA_DEBATE_STATE_FIX=0 ⇒ agreed=bool(raw∨verdict==AGREE)，PARTIAL raw=T
+  升级；窗内敏感行 **n=221**（10-23 修复的保护人群）。回滚会重新引入 D1(C2) 并放大升级面。
+
+### 10.6 历史发生数（与 §3 同窗，复核 + 新增）
+
+- 742 checkpoint：tier primary 737 / fallback_independent 5 / self_debate 0 / tier=None 0；C0 n=0。
+- 5 笔 fallback **全挑战者 SKIP**（R6 合法弃权 3 + R7 DISAGREE+SKIP 2）⇒ **D1 n=0**（复核 §3）。
+- **D2 人群 23**（T1 21 / T2/T3 2），**T4 臂 0**。
+- **D3 184** 全 (SKIP,SKIP,AGREE)，**可执行 0**（复核 §3）。
+- ① score≥6 合法弃权 **108**；legacy 敏感 **221**。
+- **结论：三个独立性分歧 cell 的历史物化数全为 0**（D1=0、D2-T4=0、D3 可执行=0）。
+  A3 是合同正确性/未来鲁棒性问题，**不是已量到的盈利杠杆或已发生的错误分级**。与 §3/§8 一致。
+
+### 10.7 归一化合同 DRAFT（待裁②，本轮零行为变更、不注册影子）
+
+- **单一独立性函数（建议）**：`independent = tier ∈ {primary, fallback_independent,
+  fallback_independent_nonthinking}`；tier 缺时回退 `¬fb`（保守处理 C4 历史行，避免
+  pre-09-18 伪独立被当独立）。sd 存在时等价 ¬sd，但对缺字段更稳健。
+- **单一 agreed 谓词**：`state == "AGREE"`（classify_debate 归一），删 merge 的
+  `verdict=="AGREE"` 析取与 gate/adapter 的 `"AGREE"∈outcome` 子串（消除 D3 与死代码隐患）。
+- **gate B2 抑制轴统一**到同一独立性函数（消除 D2 内部不一致）。
+- **方向选择须裁**：统一到 merge 语义（¬sd，T2/T3 独立）⇒ D1 cell gate/adapter 改为升级
+  （供给增加，但理由是合同正确**非供给目标**）；统一到 fb ⇒ B2 改为也抑制 T4（T4 行为变更）。
+  两方向都改行为，须影子量化分级分布 + 用户裁，**不以增加供给为目标**。
+- **若推进**：影子先行（record-only 对照现/归一 conf/tier），n≥30 ∧ ≥10 交易日，
+  判据=分级分布差异 + 供给 + edge，停止=不可解释账实异常；D1/D2-T4 发生数 0 ⇒ **优先级可降**，
+  不必为修而修。本轮不实施、不注册、不改阈值/补分。
+
+### 10.8 裁决与凭据
+
+- **真值表已固定**（四类 × 八关系 × 三层 + 两边界态 + 两已知差异 + legacy 回滚轴），
+  **历史发生数已量**（三 cell 物化 0）。归一化属行为变更，待用户裁②（含第二谓词轴与 B2 轴）；
+  优先级可降（发生数 0）。本节不改变 §1–§9 任何裁决；缺口一合并待裁①、MAT/EXT 12-21 §6
+  待裁③ 处置不变。
+- **凭据**：新脚本 `scripts/deb20261129_a3_truth_table.py`（stdlib/print-only/glob+json 只读/
+  不 import app.*/不连 OpenD/LLM/订单/拉数据）；复跑 → `/tmp/a3_truth_table.log`（提交前复跑
+  `_precommit.log` diff identical）；`py_compile`+`check_undefined_names`+`check_stale_index_guard` rc0；
+  镜像保真抽验 R8 US.CAT 10-28 / R7 US.BA 10-29 / R6 US.BABA 10-28 字段逐字吻合。
+- **未做**：归一化实施、影子注册、多线程/新变异、DB join 复算（§3 已做 sanity 89.2%）。
