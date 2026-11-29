@@ -1781,3 +1781,95 @@ pristine 基线（**补丁前**跑，/tmp/cf_baseline_tests_1129.log，2 failed/
 - **诚实底线**：维持候选＝治理裁决**非盈利结论**；MAT 数据 BLOCKED 无任何收益数字可报；KR4≤5 总体合规仍未成立（OBSERVING 66≫5）。
 - **回滚**：git revert 本 commit（纯 .md＋handoff），零代码变异无生产回滚面。
 - **凭据**：执行前 HEAD 84ac0f206；本节纯追加（§0–§32.6 逐字不动）＋handoff prepend 删除=0。
+
+## §34 KR1 11-30 官方结算「时点/落库/披露」就绪＋runbook（2026-11-29 19:05 CST，用户「继续」，只读，**未执行官方结算**）
+
+> 承接用户「继续」。MAT 轨已 §33 结案 parked（选项 A 维持 12-21 候选），队列最近硬节点＝**11-30 §5 官方结算**。
+> §12 已做装置就绪＋as-of 11-27 预览，本节**不重复调查**，只闭合 §12.4 遗留依赖「须确保周一交易结算入库后再跑结算」：
+> 把时点钉到墙钟、把官方读数钉成冻结产物、把今日治理变异后的披露输入更新。
+> 全程只读：零注册表/lexicon/config/crontab/app 变异，DB 全程 `mode=ro`，无重启，无订单/LLM/OpenD/拉数据。
+
+### 34.1 装置复跑（PASS，与 §12.1 一致）
+
+- 契约 `tests/test_okr_2026_11_scoring.py` **52 passed**；`warnings=[]`；`a9_excluded_n=0`／`a10_excluded_n=0`；gross/fee/net `missing_n=0`；KR2 `mfe_missing=0`。
+- **as-of 11-27 与 as-of 11-30 跑在同一份数据上**（当前库最新已平 `trade_date=11-25`）⇒ KR1/KR2 逐字相同：n=**147**／毛 **−20.9977**／费 **+9.6578**／净 **−30.6555 bps**；日聚类 mean −53.9153、t −1.7751、MDE80 **85.0921**、CI80 **[−92.8409, −14.9896]** 含0=**false** ⇒ **NOT_MET**；KR2 死单率 **21.7687% ≤23.0% MET**。
+- 三行并列：pre n107 净 −27.0715 CI[−46.3358,−15.1131] 含0=false；post **n40<120** 净 −42.1766 CI **[−205.6403, +12.7768] 含0=true**（功效不足须如实标）。
+- **这不是官方结算**：周一数据尚未产生，本节全部读数为结算前预览。
+
+### 34.2 落库时点实证（闭合 §12.4 依赖）——三个必须知道的事实
+
+1. **`trade_records` 行在入场时创建、平仓时更新**，不存在「夜间 settler 批量入库当日成交」这一环。实证：`trade_date=11-23` 行 `created_at=2026-11-23T22:54:33`（CST）≈09:54 ET 入场、`exit_time=10:00:45-05:00`；`trade_date=11-25` BABA 行 `created_at=2026-11-26T00:17:44`、`exit_time=2026-11-27T09:30:43-05:00`。⇒ `live_ledger_sync`（crontab:292/293，17:10 CST 工作日）写的是 **live 库** `live_deal_records`/`live_position_snapshots`，**不是** `trade_records`，与 KR1 取数无关；§12.4 括号里的「settler cron」对 KR1 不成立，予以纠正。
+2. **当前库最新已平 `trade_date=11-25`**：11-27 半日市 2 笔入场（BABA/META）`exit_price=NULL` **尚未平**，GS（11-25 SHORT）亦未平；11-26 感恩节休市、11-28/29 周末无行。`open_positions` 4 行＝3 笔 DA（GS/BABA/META，`owner_strategy=playbook_sim`）＋1 笔 BA `auto_main` SHORT（**不属 PLAYBOOK_SIM ⇒ 不入 KR1**）。
+3. **`trade_date`＝入场日，不是平仓日**（GS/BABA 11-25 入场、11-27 平仓仍记 11-25）；且 `BASE_SELECT` **只有下界没有上界**（scorer:598-606，caliber 原文「as_of 仅供评估/外推，不设 trade_date 上界，新已平行进入重跑」）。
+
+**由此得到两个陷阱（写进 runbook）**：
+
+- **陷阱A（时点）**：11-30 **22:30 CST ＝ 09:30 ET 周一开盘那一刻**。若把官方结算与 ask10 cron 同时刻跑，**周一 0 笔已平**入库，读数与今天预览逐字相同（n=147），却会被当成「官方 11-30 结算」⇒ 形式上按日结算、实质上漏掉结算日自身交易。
+- **陷阱B（漂移）**：周一入场的仓若周二/周三才平，其 `trade_date=11-30` 行会在**日后**进入同一查询 ⇒ 官方读数**重跑即变**。§5 官方结算必须是**带运行时刻的冻结产物**，不是可重跑查询。
+
+### 34.3 官方结算窗口（建议，时点须用户认可）
+
+- 周一 RTH 收盘 16:00 ET ＝ **12-01 周二 05:00 CST**；EXT 延长时段出场闸运行至 20:05 ET ＝ **12-01 09:05 CST**（crontab:315）。
+- **建议官方运行窗＝12-01（周二）09:10–09:30 CST**：① 周一 RTH＋延长时段出场全部落库之后；② 周二 DA 盘前入场（~21:40 CST 起）之前 ⇒ 不混入 `trade_date=12-01` 行。
+- 若用户要求「11-30 当天出读数」：只能出**盘中预览**并显式标注「周一未收盘、n 不含结算日自身交易」，**不得**称官方结算。
+- 存量 3 笔未平 DA 仓周一若平 ⇒ 计入各自 `trade_date`（11-25/11-27），**不是** 11-30；周一新入场当日平仓才记 11-30。
+
+### 34.4 冻结产物＋命令（runbook，**未执行**）
+
+```bash
+cd /opt/ftseek/FTSeek-US
+# 运行前核（只读）: 最新已平 trade_date + 未平仓数
+PYTHONPATH=. ./venv/bin/python - <<'PY'
+import sqlite3
+c = sqlite3.connect('file:data/ftseek_us.db?mode=ro', uri=True)
+print(c.execute("SELECT MAX(trade_date) FROM trade_records WHERE source_type='PLAYBOOK_SIM' AND exit_price>0").fetchone())
+print(c.execute("SELECT COUNT(*) FROM open_positions").fetchone())
+PY
+# 官方判分（只读判分 + 显式写研究报告，零生产写）
+PYTHONPATH=. ./venv/bin/python scripts/okr_2026_11_scoring.py \
+  --as-of 2026-11-30 --json \
+  --out data/reports/okr_2026_11_settlement_1130_official.json
+```
+
+- 运行后必须记录**三件凭据**：运行时刻（CST/UTC）＋ n ＋ Σ净额，落 DEB/handoff；产物路径固定带 `1130_official` 以免与预览混淆。
+- **fail-close**：取数失败 rc2、空分母 `NOT_MEASURABLE`，**不得**以 0 笔冒充（scorer 契约，52 测试钉死）。
+- **无 cron 自动出官方结算**（crontab 461 行 grep `okr|scoring` ＝ 0 命中）⇒ 官方结算是一次**人工/agent 显式动作**，须有人在该窗口执行。这是就绪缺口①（本节只 flag；挂 cron＝变异须另批，不擅自做）。
+
+### 34.5 官方报告必须并列的披露（§12.3 三行＋KR3/KR4/KR5）
+
+- **三行（whole/pre/post）各 8 统计量**：`section12.disclosure.windows` 直出，缺一即 KR5 WARNING。
+- **§6 外推会随 as-of 移动（新发现，影响 12-21 计划日）**：同一份数据下 as-of 11-27 → post 速率 **5.0/日**、`gate_date_range` **[12-14, 12-21]**、planning **12-21**；as-of 11-30 → 速率 **4.4444/日**、range **[12-15, 12-24]**、planning **12-24**（分母交易日 +1、分子 n 不变）。⇒ 若周一新增已平很少，**外推 planning 日会越过 12-21**。但 §12.4 裁决 `defer_to = post_n_ge_120_or_dec_kickoff_whichever_first` ⇒ **12 月开跑会先到即触发**，12-21 §6 三选一**不必**等 n≥120；届时须如实标 post 功效不足，**不得把外推日当成顺延裁决**（§5 不顺延同理）。
+- **KR3 EXT 读数已变（纠正 OKR 原文陈旧证据）**：OKR §4 KR3/§9 写「EXT 16 笔 +53.19bps」；**当前 11 月 cohort 实测 EXT n=47／净 −604.31／−29.9502bps／CI80 [−98.0239, +8.2640] 含0=true**（`decision_id` 前缀分源，scorer:108-120）。⇒ 官方结算 KR3 须报**当前 47 笔负读数**，不得引 16 笔 +53bps；**12-21「EXT 复活」路径②的证据基线也须以此重核**（本节只 flag，不重裁 EXT）。
+- **KR4**：判分器无 KR4 块（§12.5），须附 curated 盘点（34.6）；`okr_status.py` 的 KR4 是旧 OKR-2026-09 四锁/IC，**不同源不可用**。
+- **KR5**：`warnings=[]`、a9/a10 `excluded_n=0/0`、字段覆盖 100%、`fees_source='est'` 须标注（模型估计非逐笔对账；借券/资金/数据/模型运营成本未统一计入）。
+
+### 34.6 KR4 curated 盘点复跑（§12.7 同口径，今日变异后更新）
+
+- TOTAL **123** ＝ OBSERVING **66**／KILLED **51**／GRADUATED 2／SUPERSEDED 4（§12.7 时 69/48 ⇒ 今日 −3 OBSERVING／+3 KILLED：fee_gate_shadow、futu_channel_capital_flow、ticket_size_breakeven）。
+- 66 分桶：**EXPERIMENT 32／PERM 21／DORMANT 3／OTHER_HOLD 10**（§12.7：37/19/3/10 ⇒ EXPERIMENT −5 ＝ 3 KILLED ＋ 2 转 PERM；PERM +2 ＝ execution_tca_spread_shadow、ssr_shadow_daily）。
+- **KEEP5 组成已变**：fee_gate_shadow=KILLED、execution_tca_spread_shadow=PERM ⇒ KEEP5 中**仅 3 项仍在 EXPERIMENT 桶**（da_frequency_cap_pivot_shadow／risk_size_tier_forward／budget_p3_sizing）。
+- **超编候选 5 全部仍在桶**（entry_confirm_forward／be_half_at_arm_d／s1_short_after_open／thesis_management_shadow／exit_session_window）⇒ **3 + 5 = 8 > 5**，即便不计 A 类闭轴与 B 类测量，**KR4 ≤5 合规仍未成立**（与 §12.7 同结论，数字更新）。
+- **口径披露**：DORMANT 3 项是 **curated 覆盖层**（写方调用点条件门 ⇒ sim 永不写），**不是注册表字段**（三项 `no_adjudication_reason` 为空，本轮实读确认）；core7（§24 口径）与 KEEP5（F5 口径）**成员不同**，今日两者都=5 但**不可混称**。
+- 「超编待路由」算 §5「违规」还是用户已批 staged 过渡态＝**用户裁决**，agent 不替定性（承 §12.7）。KR1 已 NOT_MET ⇒ **总结论未达标与 KR4 无关地成立**。
+
+### 34.7 ask10 首触发就绪（11-30 22:30 CST）
+
+- `crond` active（MainPID 984，since 2026-09-02）；crontab 第 **461** 行 `30 22 * * 1-5` 在位（周一=1 命中）；`/tmp/da_event_inject_report.lock` 0 字节无持有者；`flock -n` + `timeout 600`。
+- checkpoint root `data/da_checkpoint/`，最新日期目录 **2026-11-27**（11-28/29 周末无目录，符合预期）；产物 root `data/shadow/da_event_prompt_canary/`，现有 `2026-11-13/`、`2026-11-27/`（含带 control 的 `640c3bdf….json` 与 §20.7 刷的 `c4e0d523….json`）＋`latest.json`。
+- **fallback 风险（披露）**：脚本无 `--date` 时取 `latest_checkpoint_date()`；若周一 DA checkpoint 未落盘，cron 会**重跑 11-27**并把 `latest.json` 覆盖为 `control.enabled=False`；带 control 的内容寻址文件**不丢**。⇒ 明天核验须先看**是否出现 `2026-11-30/` 目录**，不能只看 `latest.json` mtime。
+- 明天核验（只读）：`ls data/da_checkpoint/ | tail -3`；`ls data/shadow/da_event_prompt_canary/`；`tail -c 2000 logs/da_event_inject_report.log`；不变量 `production_write=false`／`economic_value_claimed=false`。
+
+### 34.8 就绪缺口汇总（flag，本轮未执行任何变异）
+
+1. 官方结算**无 cron／无指定执行人**＋**运行窗须用户认可**（34.3/34.4）——最近硬节点的唯一真缺口。
+2. 官方产物**冻结口径**未落档（本节给出建议路径＋三件凭据，执行时落）。
+3. **KR4 超编未收敛**（EXPERIMENT 32；KEEP5 在桶 3＋超编候选 5＝8>5）——结算须诚实披露，收敛路由仍待用户裁（承 §13–§31 队列）。
+4. **KR3 EXT 证据陈旧**（16→47 笔、+53.19→−29.95bps）——官方报告与 12-21 EXT 复活须用新读数。
+5. **§6 外推 planning 日可能移到 12-24**——12-21 会议按「whichever first」照常，须标功效不足。
+
+### 34.9 凭据 / 未验证 / 回滚 / 下一步
+
+- **凭据**：执行前 HEAD 066e9a1a5；探针 `/tmp/s34_kr1_settle_readiness_1129.py`（log `/tmp/s34_readiness_1129.log`）、`/tmp/s34_kr4_curated_1129.py`（log `/tmp/s34_kr4_curated_1129.log`）、section12 双 as-of 对比 `/tmp/s34_section12_1129.log`；契约 52 passed；DB 全程 `mode=ro`；crontab 461 行未动；MainPID 299974 无重启；他人 WIP 38 项未触碰未提交。本节纯追加（§0–§33.4 逐字不动）＋handoff prepend 删除=0。
+- **未验证**：周一实际成交/落库（未发生）；**官方结算未跑**；09:10–09:30 CST 窗口未经用户认可；ask10 首触发未观察；EXT 47 笔尾部结构未逐笔复核（只取判分器聚合）；DORMANT 覆盖层沿用 §12.7 判定，本轮未重新取证写方调用点。`data/reports/` 已实读存在（430 项）⇒ `--out` 写入属研究报告面非生产写，无需建目录。
+- **回滚**：`git revert` 本 commit（纯 DEB＋handoff），零代码变异无生产回滚面。
+- **下一步**：① 用户认可官方结算窗口（或指定执行人/时刻）；② 12-01 09:10–09:30 CST 跑冻结官方结算＋落档三件凭据；③ 11-30 22:30 后核 ask10 首触发（先看 11-30 目录）；④ 12-02 RFC-213 首切片＋thesis 复核；⑤ 12-05 周检（s1 产物刷新＋fee_gate 层2 观察）；⑥ 12-15 MOM 再平衡；⑦ **12-21 §6 三选一（MAT vs EXT）**先裁 C1/KR4 名额，EXT 证据须用 47 笔新读数。
