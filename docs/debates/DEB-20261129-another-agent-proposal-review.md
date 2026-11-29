@@ -707,3 +707,115 @@ KEEP5 + 活跃前瞻 entry_confirm_forward + be_half_at_arm_d = **7 > 5**。三�
   canary 注入开/记录停未查；A 类逐项六面本批未重跑（引 11-14 定论）；路径甲重分类是否成立
   须用户裁（fee_gate/execution_tca 实验 vs 测量定性非 agent 可独断）。
 - **回滚**：`git revert` 本 commit（纯 .md，无服务回滚）。
+
+## 14. 三处「须先查根因」核查闭合（2026-11-29 续批，只读取证，纠正 §13 推断）
+
+承接用户「继续」。§13.5 把 budget_p3 / exit_session_window / canary 三件标为「断采 vs 设计休眠未定根因／
+注入开记录停未查」。本轮逐件磁盘取证 + 注册表纯读探针，**三件根因全部定论**，其中两件纠正 §13 的
+「疑似断采」推断，canary 是真正的测量缺口（且比 §13 设想更紧迫）。**零行为变更、无重启、无注册表写入、
+无 flag 翻转、无评估器重跑（重跑会写影子产物）、无代码修复、DB 未触（注册表为 .py）。**
+
+### 14.1 exit_session_window：不是断采，是慢实验 ＋ 一个真实的计数显示 bug（纠正 §13「25 天零样本疑似休眠/断采」）
+
+- **采集活着**：config `playbook.exit_session_window_shadow_enabled: true`（unified_config.yaml:1137，
+  模块 `_enabled()` 真门控）；写方 `app/playbook/exit_session_window_shadow.py` 接线
+  `pipeline_parts/exit_monitor_flow.py:840`（exit_reason 判定后／真实平仓前，try/except 隔离，record-only，
+  记完照常平仓）。数据文件 `data/shadow/exit_session_window_shadow.jsonl` **4 条真实记录／4 个不同 ET 日**：
+  11-05 US.ALB SL_BREAKEVEN、11-11 US.NET SL_TRAIL_LOCK、11-16 US.PDD SL_TRAIL_LOCK、11-25 US.BABA
+  SL_TRAIL_LOCK，全 `rth_open`。事件本身窄（隔夜仓 ∧ BE/trail 退出 ∧ 开盘窗）⇒ 自然慢累积，
+  `stale_expected=True` 恰当。**不是断采、不是设计休眠。**
+- **n=0 是计数 bug，不是零样本**：`count_mode="distinct:(date_et,symbol,exit_reason)"` 是**复合键**，
+  但 `_count_samples`（shadow_registry.py:5310）的 `distinct:` 分支只做 `fld=count_mode.split(":",1)[1]`
+  再 `row.get(fld)`——把整串 `"(date_et,symbol,exit_reason)"` 当**单个字段名**查，每行 `.get` 返回 None，
+  `seen.discard(None)` 后 `len=0`。手工按三元组去重实测 **distinct=4**。全注册表**仅此一条**用复合
+  distinct 键（line 4442），故 bug 影响面=本条。`_count_samples` 纯读探针返回 0（`/tmp/kr4_rootcause_probe_1129.log`），
+  磁盘真值 4。**这是测量显示层缺陷（低报真实样本），不是采集断流。**
+- **处置建议（非裁决）**：合法慢实验，**不应以「断采/坏了」为由干净 KILL**。是否留是价值判断
+  （4 条/4 日 vs min_n=20 ＋ 毕业须≥10 交易日，远未达门、产出低），不是缺陷。计数 bug 的修复属
+  `shadow_registry.py` 代码变更（测量层行为变更）⇒ **须用户裁 ＋ 影子先行，本 agent 不独断改**。
+- **KR4 含义**：仍占一个实验名额、仍 OBSERVING；把显示从 0 纠正到 4 **不改变超编算术**（§13.3 仍成立）。
+  §13.1「n0/20 25 天零样本 stale」与 §13.2「先核 n0 根因再 KILL」据此修正：根因已明=慢实验＋计数 bug，
+  不是「零样本待查」。
+
+### 14.2 budget_p3_sizing：不是断采，是按需评估快照未重跑（纠正 §13「mt 停 22 天须核断采」）
+
+- **生产帽持续生效**：`config_key="playbook.admission.max_open_risk_pct"` 是**生产键**，
+  unified_config.yaml:1925 `max_open_risk_pct: 4.0`（2026-10-31 用户「笔数太少」知情裁，三道帽同时生效：
+  组合在险总帽／名义下限 $5,500／止损宽度上限 8%）。这是**已上线的生产行为变更**，不是待毕业实验。
+- **快照 stale ≠ 断采**：写方 `scripts/budget_p3_eval.py`，`eval_on_demand=True`、`last_evaluated=None`、
+  **无 cron**。产物 `data/shadow/budget_p3_latest.json` mt **11-07**T07:54，`count_mode="json_key:live.n"`
+  ⇒ n=50（探针实测）。mt 停 22 天 = **评估快照未重跑**，生产帽在此期间持续生效，**不是采集断流**。
+- **处置建议（非裁决）**：重跑评估（只读）即可刷新快照，非缺陷。它是生产仓位控制，倾向 KEEP／或按
+  「已上线生产行为」另类路由（非纯前瞻实验），定性属用户裁。§13.1「须 eval/refresh 核是否断采」据此
+  修正：根因已明=按需评估未重跑，生产帽活着。
+
+### 14.3 da_event_prompt_canary：真正的测量缺口——活跃已批生产 Prompt 注入的安全监控停摆 16 天（纠正 §13「UNKNOWN，非简单转 PERM」）
+
+**这是三件里唯一真正的风险项，且性质比 §13 设想更紧迫：不是「记录停的休眠影子」，而是「治疗在跑、
+安全仪表停摆」。**
+
+- **治疗是活跃、已用户批准的生产行为变更（非 record-only）**：RFC-208 文件头
+  `status: canary_quality_passed_pending_forward_economics`、`approved_by: 用户「请确认如何直接接入，今晚验证效果」`
+  （11-13）。`DA_EVENT_CONTEXT_INJECT=1`（.env.us:221）**且运行服务 env 同值**（MainPID 299974，
+  `/proc/.../environ` 三 flag 全 1：SHADOW=1/INJECT=1/PREEXECUTE=1）。注入模块
+  `app/event_stream/da_prompt_injection.py` 自述 `advisory_only=True / record_only=False`（直接改生产 DA Prompt）。
+- **注入确在每日生产批次生效**（只读 checkpoint `_event_context` 实测）：
+  - 11-27：32/32 卡 `injected=True`（brief_id `0ed9693974979b9a6dd0`、injection_hash `91dcbd0b103f`，与当日新鲜简报一致）；
+  - 11-24：36/36 `injected=True`；
+  - 11-25：35/35 `injected=False` reason=`brief_date_mismatch`（**结构 fail-close 正确行为**，简报非当日不注入）。
+  简报写方 cron `30 6 * * 1-5`（`da_event_context_shadow.py --execute`）活着，简报新鲜（mt 11-27T19:30，as_of 11-27T11:30 UTC，status OK）。
+  ⇒ **治疗端结构安全（过期/非当日/未校验简报不注入）持续生效且行为正确。**
+- **安全仪表停摆**：canary 验收器 `scripts/da_event_inject_report.py`（`eval_on_demand=True`、**无 cron**）
+  正是 RFC-208 / handoff 11-13 下一步定义的**kill-switch 监控器**（ungrounded ID／重复订单／绕门／
+  valid_card 或 research_complete 率较 control 跌 >5pp ⇒ 立即置 0）。它**最后一次运行 11-13**
+  （`--date 2026-11-13`，check_count=1，status=WARN/canary_pass=True，产物 mt 11-13T22:23）。
+  其姊妹新鲜度监控 `da_event_preexecute_shadow`（PERMANENT_MEASURE，亦 on-demand 无 cron）**同样停 11-13**
+  （mt 11-13T22:25，n=3）。crontab 有别的影子 eval bundle（ue_tier/gap_chase_gate/da_blocked_signal_cf），
+  **唯独没有这两个**；cron 注释甚至明写「eval_script 从未挂 cron」是已知模式。
+  ⇒ **11-13→11-29 共 16 天，注入每日改生产 Prompt，但 grounding／质量-vs-control 的 kill 条件无人复核。**
+- **n=32≥30 是误导**：`count_mode="json_key:metrics.injected_count"`=32 来自**单日 11-13**（check_count=1）。
+  毕业门须 **≥30 position-event pairs ∧ ≥10 ET 日 ∧ 费后经济评估**（registry graduation_criteria）。
+  日数轴只测了 1 天（远未 ≥10），且仪表停摆 ⇒ **canary 既不接近毕业，也不是「样本够只差经济评估」**。
+- **处置建议（非裁决，本 agent 不独断执行）**：
+  1. **不 unilateral 置 0**：治疗已用户批准、结构 fail-close 正确，翻 flag 是行为变更须用户裁。
+  2. **不转 PERM**：毕业门未达（日数轴＋经济评估），registry 明写「任何转常态生产须用户另裁，不自动晋级」。
+  3. **建议用户授权重跑 canary 验收器**（对 11-24/11-27 等近日批次，只读 re 生产、零付费调用、零生产写，
+     仅写 canary 影子产物）以刷新安全测量、复核 kill 条件；姊妹 preexecute 同步重跑。**重跑会写影子产物，
+     属测量层动作，本批未执行，呈用户授权。** 若重跑发现 ungrounded ID／率跌 >5pp ⇒ 按 RFC-208 立即置 0。
+  4. 中长期：这两个安全仪表是否挂 cron（避免再次停摆）属行为变更，须用户裁 ＋ 落档。
+- **KR4 含义（特殊名额）**：RFC-208 §1 明写「本项占用 11 月 **C1 唯一新入场假设**」——canary 占的是
+  C1 假设名额，**不是可因超编被 KILL 的普通实验**，其路由绑定 RFC-208 前瞻经济评估。§13.3 超编算术
+  应把 canary 当 C1 假设位单列，不与 KEEP5＋超编候选混算。§13.1「UNKNOWN…须先查非简单转 PERM」据此
+  修正：根因已明=活跃已批治疗＋安全仪表停摆，处置=授权重跑监控（非 KILL/非 PERM）。
+
+### 14.4 对 §13 的净修正与新增呈裁项
+
+- **§13.1/§13.2 修正**：exit_session_window 与 budget_p3 的「疑似断采/须核断采」均**证伪**——前者是慢实验
+  ＋复合 distinct 计数 bug（真实 4 条），后者是按需评估快照未重跑（生产帽活着）。两者都**不是干净 KILL
+  的「坏了」候选**。canary 从「UNKNOWN 待查」升级为「**活跃已批生产治疗的安全监控停摆 16 天**」，是
+  三件中唯一须优先用户关注项。
+- **§13.3 超编算术不变**：exit_session_window 纠正显示 0→4 不改其 OBSERVING/占名额事实；canary 单列 C1 位。
+  KEEP5＋entry_confirm＋be_half=7>5 的核心矛盾仍在，路径甲/乙/丙仍待用户裁。
+- **新增呈裁项（在 §13.4 五项之外）**：
+  6. **canary 安全仪表重跑授权**（对近日批次重跑 `da_event_inject_report.py` ＋ preexecute，只读 re 生产、
+     写影子产物）——**建议优先**，因这是活跃生产 Prompt 变更的 kill 监控缺口；是否随后挂 cron 另裁。
+  7. **`_count_samples` 复合 distinct 计数 bug 修复授权**（shadow_registry.py 测量层代码变更，影响
+     exit_session_window 显示 0→4；须影子先行＋用户裁，本 agent 不独断改）。
+- **诚实边界**：canary 治疗端结构 fail-close 活着且正确（11-25 mismatch 正确跳过），故风险**有界**——
+  停摆的是 grounding/质量-vs-control 这层 kill 监控，不是「注入失控」。不夸大为「生产事故」，也不淡化
+  为「无关休眠」。
+
+### 14.5 凭据与回滚
+
+- **凭据**：`/tmp/kr4_rootcause_probe_1129.py`＋`.log`（importlib 加载 shadow_registry.py，先注册
+  `sys.modules["shadow_registry_ro"]` 解 dataclass；`_count_samples` 纯读，未调 refresh_counts/未迁状态/未写盘）；
+  checkpoint 注入实测（11-27/11-24/11-25 `_event_context.injected`/reason/brief_id）；简报 mt＋as_of；
+  运行服务 `/proc/299974/environ`；crontab grep；RFC-208 文件头＋handoff 11-13 下一步（line 1483）；
+  config 1137/1925；数据文件 exit_session_window.jsonl（4 条）/budget_p3_latest.json（mt 11-07）/
+  canary latest.json（mt 11-13，metrics.injected_count=32）/preexecute latest.json（mt 11-13）。
+  本节纯追加（§0–§13.5 逐字不动）；handoff prepend 本条。
+- **未验证/未做**：canary 验收器**未重跑**（写影子产物，呈用户授权）；计数 bug **未修**（代码变更须裁）；
+  近日批次 grounding/质量 kill 条件**未复核**（待重跑）；A 类逐项六面本批未重跑（引 11-14 定论）；
+  路径甲 fee_gate/execution_tca 实验 vs 测量定性仍须用户裁。无 app/config/.env/注册表/crontab 改动、
+  无重启、无订单/LLM/OpenD/拉数据；DB 未触。他人 WIP（38 项）未触碰未提交。
+- **回滚**：`git revert` 本 commit（纯 .md，无服务回滚）。
