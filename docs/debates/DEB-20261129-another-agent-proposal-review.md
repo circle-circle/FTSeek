@@ -1712,3 +1712,47 @@ pristine 基线（**补丁前**跑，/tmp/cf_baseline_tests_1129.log，2 failed/
 - **零生产副作用**：MainPID 299974 无重启；DB 未触/无订单/LLM/OpenD/拉数据；config/crontab 461/hermes/latest.json 未动；他人 WIP 38 项未触碰未提交。
 - **回滚**：git revert 本 commit（2 .py＋DEB＋handoff）；revert 后哨兵误报恢复（2 基线失败回归），零生产回滚面（无交易行为变更）。
 - **凭据**：执行前 HEAD e65e5dde1；crontab 第321/323行实读；stale_expected 语义 :101-105 实读；分桶 66/21/5（nar 口径）；DEB 纯追加（§0–§30.5 逐字不动）＋handoff prepend 删除=0。
+
+## §32 MAT-ETF＋三处生命周期缺口 轨现状对账（2026-11-29 18:52 CST，用户「先回到 MAT-ETF-SIM-V1＋三处生命周期缺口」）——新鲜只读复核四项现状，纠正另一 Agent 过时前提，呈剩余裁决点（零行为变更）
+
+> 方法：本轨 §0–§17 已深度裁决，本轮不重复调查，只**新鲜复核可变事实**＋对账。全部只读：gap1 测试复跑、penetration 确定性重读（stdlib 不调 LLM）、MAT 覆盖审计复跑、git ancestry。未改 app/注册表/config/crontab，无重启，不拉数据不连 OpenD。
+
+### 32.1 缺口一（入场确认竞态）＝**已完成**（纠正另一 Agent「未合并」前提）
+
+- **git 实证**：`d10df98da`/`6b9208355` 均 `merge-base --is-ancestor` **origin/main=YES ∧ HEAD=YES**（§11 已执行 fix→main 合并 `cf08f1c7e`）。另一 Agent「两者尚未进入当前远程 main」**前提过时**（且 §2 早已澄清「未合并≠未部署」，服务即本 checkout）。
+- **审查结论**（§9）：两笔补丁独立审查 **PASS**；另一 Agent 要求的四类边界（交错线程／真实重启孤儿／未平成交／非法终态值）**既有测试全覆盖「无需补造」**；settler「弃单但有未平成交」的实际敞口处置属退出账本/position monitor 职责（正确分工非缺口）。
+- **今日复跑**：`test_entry_confirm_gate`＋`test_entry_confirm_live_wiring`＋`test_settle_entry_confirm_assignment_integrity`＝**129 passed**。
+- **残留**：§9.5 R1（pop→写库间进程崩溃＋TTL 过期，毫秒窗低概率）/R2（TTL 驱逐无显式测试，回落已测 fresh read）/R5（未知态共享 PENDING 路径）＝有意 fail-open 已披露，非缺口。**本项无剩余动作。**
+
+### 32.2 缺口二（A3 独立性合同）＝gated（合同正确性，非盈利杠杆）
+
+- §10 四类真值表（正常挑战／备用挑战／同模型自辩／缺字段）**已固定**；§3 历史 join 可执行方向分歧 **n=0**（合成 18/567 是枚举非历史频率；第二谓词轴 184 行不一致但全双 SKIP）。
+- 归一化 live 影子须改**仓外 skill 本体**（`/root/.hermes/...`）＝受阻，须所有者授权＋影子先行＋用户裁；§11.3 优先级可降（发生数 0）。**本轮无新动作。**
+
+### 32.3 缺口三（BE 触发≠成交）＝维持攒样（新鲜重读仍未达）
+
+- 新鲜重读（`deb20261129_penetration_readout.py`）：B17 cohort n=329/v_rate0.9514/未V回16；passive∧SL_BREAKEVEN **matched=21/nonv=6＜GRAD_MINORITY=8 仍未达**（n_labeled≥20✓/matched≥8✓/precision≥0.7✓/nonv≥8✗）。
+- 机制描述：active 触发瞬间 depth_bps **305/305 全<0**（med−19bps）vs passive **24/24≥0**——另一 Agent「触发≠成交」担忧方向一致，但 95%V 回；现有仪器已覆盖，**不改 BE/trailing 参数**（先测再动正确）。
+- 10-24 后 passive 仅+4（攒样慢）；**nonv≥8 再走注册表 eval 正式结算**。修复前 passive 重建（13 事件）属另案未做。**本项无即时动作。**
+
+### 32.4 MAT-ETF-SIM-V1＝12-21 候选，数据/预算/许可三重 gated（新鲜复跑仍 BLOCKED）
+
+- **数据复跑仍 BLOCKED**：EFA/TLT/GLD 本地日线**全缺**；SPY n=228 仅 **29 可评估日**（首日 10-19），当前收 728.32<MA200 732.32 ∧ 126日−3.47% ⇒ **不合格**；QQQ 参照亦不合格 ⇒ 权益槽当前应现金；复权未验证、09:50 匹配未做。
+- **预算包络**（11-28 快照，周日休市未变）：remaining=equity−0.95×peak=**$1,668.28**（equity96667.80/peak99999.50，config:2212/sim_entry_budget.py:368）vs $10,000 诉求**差一个数量级**；DA 在仓风险先占；独立账本≠新增现金。
+- **NO_TRADE 结构性冲突**：`auto_execute_flow.py:628-639` round-level preflight 拦全部 LONG（含 TLT/GLD），跨资产 risk-off 轮动恰在 NO_TRADE 高发窗最需建仓 ⇒ 许可替换须**另立变量预注册＋用户裁**，不静默豁免。
+- **治理地位**：命题包 `PROPOSAL-20261129-mat-etf-sim-v1.md` 完整 draft/待裁（冻结规则/退出合同/KR4 四要素含评估单元错配/P0.5 撞车/双对照/停止条件/接线/信号-only 先行）；已从「首选替代」降为 **12-21 §6 候选**，与 **EXT 复活（用户已选路径②）竞争 C1/KR4 名额，不并行**。**未实施/未回测/无年化夏普胜率可报。**
+
+### 32.5 剩余裁决点（须用户裁，agent 不自动实施）
+
+1. **MAT 队列优先级**：(A) 维持 12-21 候选（**推荐**，尊重 EXT 优先＋KR4 纪律＋数据 BLOCKED）；(B) 提前推进＝批数据回补＋信号-only 影子先行（**跳队**，须 KR4 腾位〔已 66≫5 超预算〕＋数据采购批准＋配额墙＋显式裁优先级）。
+2. **若推进 MAT 的四个预注册必答**：① 数据回补（EFA/TLT/GLD 日线＋SPY 延长＋复权合同，受富途日K 1000只/7天配额墙，见 EXT 复活 DEB §10）；② 评估单元（月度配对差 n≥24 月 vs 逐笔门 n≥30 不可达〔年 4–12 笔〕vs 仅研究件）＋顺势家族 0.30% 地板折算；③ 预算 a 信号-only〔零本金推荐〕/b 等包络恢复〔禁重置峰值〕/c 显式例外；④ NO_TRADE 许可替换是否另立变量。
+3. **缺口二 A3 归一化**：是否授权仓外 skill 本体修改＋影子先行（优先级低，发生数 0）。
+4. **缺口三**：维持攒样 nonv≥8（无即时动作）；缺口一已结案无动作。
+
+### 32.6 验证 / 诚实底线 / 回滚
+
+- **验证**（可复跑）：gap1 `pytest tests/test_entry_confirm_gate.py tests/test_entry_confirm_live_wiring.py tests/test_settle_entry_confirm_assignment_integrity.py -q`＝129 passed；`deb20261129_penetration_readout.py` nonv=6；`deb20261129_mat_etf_data_coverage.py` BLOCKED＋$1668.28；git ancestry 双 YES。
+- **诚实底线**：本轮＝现状对账＋纠正过时前提，**零行为变更/零注册表变异/非盈利结论**；MAT 数据 BLOCKED 无任何收益数字可报；KR4≤5 仍未成立。
+- **零生产副作用**：MainPID 299974 无重启；DB 只读/无订单/LLM/OpenD/拉数据；config/crontab/hermes 未动；他人 WIP 38 项未触碰未提交。
+- **回滚**：git revert 本 commit（纯 .md＋handoff），零代码变异无生产回滚面。
+- **凭据**：执行前 HEAD 970a8a0fa；本节纯追加（§0–§31.4 逐字不动）＋handoff prepend 删除=0。
