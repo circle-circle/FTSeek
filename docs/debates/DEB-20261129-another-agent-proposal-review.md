@@ -1405,3 +1405,50 @@ app/playbook/shadow_registry.py :5418-5430 替换为（净 ~+8 行，执行时�
 - **验证**：py_compile rc0；探针逐字；78 passed；stash 隔离；DEB git diff --numstat 删除＝0、grep -c '^-[^-]'＝0；handoff prepend。
 - **未验证/未做**：Tier1/s1+thesis/Tier4/ask9 层 2 **未执行**（逐项待裁）；esw 4/20 远未达门（**修计数≠毕业≠盈利**）；总体 KR4 合规未成立结论不变；仓外周检 skill 未直读；budget_p3_sizing 悬空＝既有另项未修。
 - **回滚**：git revert 本 commit（1 .py＋1 新测试＋DEB＋handoff）；数据未删/config 未动/采集未停。
+
+## §26 Tier1 执行记录（2026-11-29 17:42 CST，用户「批准 Tier1」）——干净子集 ticket_size_breakeven KILL 已执行（注册表唯一变异，OBSERVING 68→67）；B7 blanket PERM 前提证伪 ⇒ HALTED 未执行，逐项纠正方案呈裁；esw KEEP＝no-op
+
+> 承接用户「批准 Tier1」。Tier1 原定义（§13.5/§22.6）＝(a) B7 七项→PERMANENT_MEASURE＋(b) ticket_size_breakeven→KILLED＋(c) exit_session_window KEEP。**本轮取舍：只执行干净无争议子集 (b)；(c) 已是 no-op；(a) 取证证伪前提 ⇒ HALTED 不盲批，逐项纠正方案呈用户重裁。** 一次一变量、影子先行＋落档。
+
+### 26.1 为什么 B7 blanket PERM 被 HALTED（前提证伪，关键诚实披露）
+
+- **原前提**：§22.6 (a) 引 DEB-20261114-KR4-consolidation §3B 把 B7 归「B 测量/审计（测量基建非净期望实验）」⇒ 建议转 PERM 腾 KR4 名额。
+- **取证更正①（原文条件式）**：§3B 原文（:37）是「**转 PERMANENT_MEASURE 或保留**」——条件式，非一刀切 mandate；且 da_event_prompt_canary 早已单列 Tier2（UNKNOWN），B7＝8−canary＝7。
+- **取证更正②（逐项 graduation_criteria 实读）**：5/7 带**预注册毕业门**＝活实验，非测量基建。blanket PERM 会 (i) 把 capital_flow 的 FAIL_INTERIM 负结果洗白成「永久测量」(ii) 把 4 条活假设的毕业门抹掉 ⇒ **违反用户「失败保留失败结果／不靠增加功能维持快要盈利叙事」原则**。PERM 重分类＝实质取舍非免费腾位（execution_tca §24 先例已披露同型反转）。
+- **结论**：(a) 不执行。逐项纠正方案见 §26.4，呈用户独立批准（一次一变量）。
+
+### 26.2 B7 逐项取证（graduation_criteria 实读，未改任何条目）
+
+| id (line) | graduation_criteria 实读 | 定性 | 纠正建议（未执行） |
+|---|---|---|---|
+| ssr_shadow_daily (:2000) | 「**无独立毕业门** — 先验分布采集…供 RFC-062 G2-2 引用」 | 真测量基建 | **PERM 可成立**（唯一干净候选；notes 已明「达标≠转正」） |
+| blocked_exit_opportunity (:4617) | 「判据未定 N/M 前本项不转正（纯观测）」但读数供另立 DEB 预注册 N/M 行为变更 | 边界（前置测量→未来行为实验） | PERM 边界／倾向 KEEP（转 PERM 会封死未来 N/M 实验路径）；ADJ recheck |
+| instruction_conflict_shadow (:4303) | RFC-125 §5 预注册 5 条件 enforcement 门 | **活实验** | **KEEP**（阶段1 enforcement 前置门） |
+| futu_channel_ofi_baseline (:1211) | 「OFI 增量与后续窗口收益 IC 显著才毕业」 | **活实验** | **KEEP**（capital_flow 增量 IC 的 OFI 基线） |
+| da_blocked_cf (:1974) | 判据字典 B14 预注册 ±0.15%/p≤0.05 三态门 | **活实验** | **KEEP**（门有效性审计，cron 在采） |
+| penetration_shadow (:2045) | 判据字典 B17 n≥20/matched≥8/precision≥0.7/**minority≥8** | **活实验**（10-24「数学上不可裁」minority 5<8） | **另案复核**（minority 臂在 0.942 V回基率下可能不可达 ⇒ 是否重预注册须用户裁，非 blanket PERM） |
+| futu_channel_capital_flow (:1139) | DEB-20260812 §五预注册增量 IC 门；verdict **FAIL_INTERIM**（8/29 OOS 双窗异号） | **活实验带负结果** | **KILL 判据（带证据）非 PERM**；🔒 9/21 用户裁「不停采」⇒ collection_retired=False 维持（原料有生产消费方 intraday_reentry 盘中背离门） |
+
+### 26.3 ticket_size_breakeven KILL 执行（注册表唯一变异，干净子集）
+
+- **精确变异（1 文件 20 insertions/2 deletions）**：app/playbook/shadow_registry.py ticket_size_breakeven（:4189-）status OBSERVING→**KILLED**＋last_evaluated=2026-11-29＋verdict_history[1]（KILLED，evidence＝mechanical_certain 治理结案）＋notes 追加结案（原文逐字保留）；graduation_criteria/eval_on_demand=True/stale_expected=True/min_n=30/config_key=None/created=2026-07-11/data_path/eval_script 逐字不动。**无 no_adjudication_reason**（KILLED 不需要，refresh_counts :5346 只提升 OBSERVING）。
+- **安全核实（KILL 零生产副作用）**：① 无 cron（crontab grep=0）② 无词典条目（shadow_lexicon grep=0）③ 无 ADJUDICATED 条目（grep=0）⇒ **注册表唯一变异**，不触一致性哨兵（lexicon:296-318 只迭代 SHADOW_LEXICON.items()，本项无条目）。④ 消费方 rfc192_verification.py（SSO_FEE_CONST=0.21/费用公式 max(39800/N,262/P)+0.21）/session_attribution.py/trivial_rule_control_arm.py 引用**脚本常量与 SSOT 公式**，不读注册表 status ⇒ KILL 安全。⑤ 产物 latest.json＋scripts/ticket_size_breakeven.py 保留备查（非停采，无采集可停）。
+- **验证门全过**：a py_compile OK；b 探针 ticket=KILLED∧verdict_history[-1]=KILLED∧last_evaluated=2026-11-29∧保留字段逐字；c KR4 分桶 pristine→patched **OBSERVING 68→67／activePERM 20→20／core_open 5→5**（activePERM＝OBSERVING∧nar PERMANENT_MEASURE；ticket 非 core7、无 nar ⇒ PERM/core 不变；premarket_peer_shadow KILLED 带 nar 故 all-nar=21 但 active=20，与 handoff 基线一致）；d 一致性哨兵 **0 矛盾**；e check_mounting ticket 命中=**0**（KILLED 自动跳过，总 6 属其他项）；f 8 文件基线 **48 passed/0 failed**；g config/cron 实读未动（crontab 461）。
+- **既有失败诚实披露**：test_shadow_mounting_batch_a::test_batch_a_items_no_longer_dangle 1 失败＝budget_p3_sizing 超龄 22 天悬空；pathspec 限定 git stash 隔离 shadow_registry.py 后 pristine HEAD 复跑**同失败**实证（stash 期间他人 WIP 38 未触碰，pop 后 ticket=KILLED 恢复）⇒ 与本轮无关属另项累积本轮不修。
+- **诚实底线**：ticket KILL＝治理结案（mechanical_certain 已定案），**非盈利结论**；不腾核心名额（ticket 非 core7）；总体 KR4 ≤5 合规仍未成立（OBSERVING 67 远超 5），最终判属用户官方结算。
+
+### 26.4 纠正后的 B7 逐项方案（全部未执行，呈用户独立批准）
+
+推荐逐项顺序（一次一变量，每项回复「批准 X」独立执行）：
+1. **ssr_shadow_daily→PERM**（唯一干净候选，真无毕业门）：graduation_criteria→PERMANENT_MEASURE＋no_adjudication_reason＋last_evaluated＋verdict_history；status 维持 OBSERVING；采集不停（cron 25 6 在采，eval 写库不整跑走只读 SQL）。**腾 1 KR4 名额**（activePERM 20→21，OBSERVING 不变）。
+2. **futu_channel_capital_flow→KILL 判据（带 FAIL_INTERIM 证据）**：status KILLED＋verdict_history 记 8/29 FAIL_INTERIM 负结果；**collection_retired=False 维持**（🔒 9/21 用户裁不停采，原料有生产消费方）；判据退役≠采集退役。**这是保留失败结果，非洗白**。须用户确认「KILL 判据但不停采」语义。
+3. **instruction_conflict_shadow／futu_channel_ofi_baseline／da_blocked_cf→KEEP 活实验**（不动；毕业门保留，继续攒样/裁决）。
+4. **blocked_exit_opportunity→KEEP 或 PERM 边界**（倾向 KEEP：纯观测但供未来 N/M 行为变更 DEB；转 PERM 封死该路径＝实质取舍须用户裁）。
+5. **penetration_shadow→另案复核**（B17 minority≥8 臂在 0.942 V回基率下 10-24 实测 minority=5「数学上不可裁」⇒ 复核门是否可达；若不可达须重预注册＝用户裁，非 blanket PERM／非自动 KILL）。
+
+### 26.5 凭据 / 验证 / 未验证 / 回滚
+
+- **凭据**：/tmp/tier1_probe_1129.py（ticket=KILLED/分桶/一致性0/mounting ticket=0）＋/tmp/final_buckets_1129.py（pristine 68/20/5→patched 67/20/5 ALL_BUCKET_GATES_PASS）＋/tmp/perm_status_1129.py（activePERM=20 reconciled）；git diff shadow_registry.py 20/2；8 文件 48 passed；stash 隔离复跑 mounting 既有失败；config/crontab 461 实读；B7 七项 graduation_criteria 逐字 :2000/:4617/:4303/:1211/:1974/:2045/:1139；DEB-20261114 §3B :37 原文「或保留」。本节纯追加（§0–§25.6 逐字不动）＋handoff prepend。执行前 HEAD b7b04fac4。
+- **验证**：py_compile rc0；探针逐字；48 passed；stash 隔离；DEB git diff --numstat 删除=0、grep -c '^-[^-]'=0；handoff prepend。
+- **未验证/未做**：**B7 任何一项未执行**（ssr PERM/capital_flow KILL/三项 KEEP/blocked_exit/penetration 全待裁）；esw KEEP＝no-op（已 OBSERVING，ask7 已修计数）；总体 KR4 合规未成立；仓外周检 skill 未直读；budget_p3_sizing 悬空＝既有另项未修。无重启（live 路径不消费 ticket status）；DB 未触/无订单/LLM/OpenD/拉数据；他人 WIP 38 未触碰未提交。
+- **回滚**：git revert 本 commit（1 .py＋DEB＋handoff）；ticket 数据/脚本未删/config 未动/采集未停（本项无采集）。

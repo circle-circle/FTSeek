@@ -4189,7 +4189,7 @@ REGISTRY: list[ShadowItem] = [
     ShadowItem(
         id="ticket_size_breakeven",
         name="票档盈亏平衡分析 (费用地板/可达名义带)",
-        status=ShadowStatus.OBSERVING,
+        status=ShadowStatus.KILLED,
         description="只读机制推导 (非攒样影子): fee_bps ≈ max(39800/N, 262/P) + 0.21 双地板; "
                     "股价 <$20 在任何名义额下压不到 13.3bps 以下; min_entry_price=$5 恰落渐近线 "
                     "52.6bps=全表最贵档; escape_hatches 三选一 (净值缺口 15.6% / 单名帽 6.0→6.94% / "
@@ -4207,8 +4207,26 @@ REGISTRY: list[ShadowItem] = [
         eval_on_demand=True,
         stale_expected=True,
         created="2026-07-11",
+        last_evaluated="2026-11-29",
+        verdict_history=[{"date": "2026-11-29", "verdict": "KILLED",
+                          "evidence": "DEB-20261129 §26 (用户裁「批准 Tier1」干净子集): 机制推导已结案 "
+                                      "(mechanical_certain), 无攒样判据、config_key=None、无 cron、"
+                                      "eval_on_demand 按需重算器、stale 57 天 ⇒ 治理结案 KILLED, 移出 "
+                                      "OBSERVING 实验桶。非停采 (无采集可停)、非盈利结论。消费方 "
+                                      "rfc192_verification/session_attribution/trivial_rule_control_arm "
+                                      "引用脚本常量与 SSOT 费用公式 max(39800/N,262/P)+0.21, 不读注册表 "
+                                      "status ⇒ 零生产副作用。产物 latest.json + 脚本保留备查。同批 B7 "
+                                      "blanket PERM 已 halted (前提证伪: 5/7 为带预注册毕业门的活实验, 见 §26)。"
+                                      "回滚: revert status=OBSERVING (改判据=重裁, 须另立 DEB)。"}],
         notes="补登 (2026-09-28): 产物 since 2026-07-11、read_only。DEB-20260928② (供给价格分层) "
-              "因 P0.5 普查未见本项而重复立案, §15.2/§17.3 双重确认后撤回并入本项。",
+              "因 P0.5 普查未见本项而重复立案, §15.2/§17.3 双重确认后撤回并入本项。"
+              "〔2026-11-29 KILLED (DEB-20261129 §26, 用户裁「批准 Tier1」干净子集): 机制推导已结案 "
+              "(mechanical_certain), 无攒样判据、config_key=None、无 cron、eval_on_demand 按需重算器、"
+              "stale 57 天 ⇒ 治理结案移出 OBSERVING 实验桶。非停采 (无采集可停)、非盈利结论。"
+              "消费方 rfc192_verification/session_attribution/trivial_rule_control_arm 引用脚本常量与 "
+              "SSOT 费用公式 max(39800/N,262/P)+0.21, 不读注册表 status ⇒ 零生产副作用。"
+              "产物 ticket_size_breakeven_latest.json + scripts/ticket_size_breakeven.py 保留备查。"
+              "回滚: revert status=OBSERVING (改判据=重裁, 须另立 DEB)。〕",
     ),
 
     # ── 2026-10-03 清理批 (REVIEW-20261003): 补 SSOT 缺口 + 到期裁决落地 ──────────
