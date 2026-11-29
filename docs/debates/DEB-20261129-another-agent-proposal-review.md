@@ -1618,3 +1618,50 @@ pristine 基线（**补丁前**跑，/tmp/cf_baseline_tests_1129.log，2 failed/
 - **未验证/未做**：OFI 自身 IC 测量任务未跑；penetration LLM 出题环零产出维护项未修（另批）；s1/thesis→Tier4 lexicon→ask9 层2 未启动（逐项待裁）；MAT-ETF-SIM-V1＋三处生命周期缺口（确认门竞态 d10df98d/6b920835 未合并审查／LLM 独立性合同／BE 触发≠成交）＝另一轨未启动。无重启/DB 写/订单/LLM/OpenD/拉数据；他人 WIP 38 未触碰未提交。
 - **回滚**：git revert 本 commit（DEB＋handoff）；零代码变异故无生产回滚面。
 - **凭据**：执行前 HEAD 18f37268b；只读计数输出 B17 n=329/nonv=16/passive nonv=8（reconcile 338−9=329）；DEB 纯追加（§0–§28.7 逐字不动）＋handoff prepend 删除=0。
+
+## §30 s1/thesis 处置预案（2026-11-29 18:22 CST，只读准备，未执行任何治理变异）——纠正 §22.5 第3项「暂缓采集腾位（低机会成本）」三前提，推荐两项均 KEEP
+
+> 承接用户「继续」（§25 先例＝有界只读准备 → 整理成一键可批项，**不执行**）。推荐顺序第五项（§22.6：ask9 层1✅→execution_tca✅→ask7✅→Tier1✅(B7 七项全结)→**s1/thesis**→Tier4 lexicon→ask9 层2）。**本节只读取证＋预案，未改码/未写注册表/未调 refresh_counts/未写产物/未重启。** 价值判断（暂缓/重预注册/KEEP）须用户裁「批准 s1/thesis」。
+
+### 30.1 取证（全部只读实跑）
+
+- **挂载面**：crontab 无 s1/thesis 行（grep exit1）；`/root/.hermes/cron/jobs.json` 对 `s1_short_after_open_cohort`/`thesis_management_shadow`/`s1_cohort` 精确 grep＝**0**（先前模糊命中均为 DA prompt bear_case「thesis」无关子串，已逐条排除）；app 内 `eval_on_demand` 无自动分派（grep 注册表外＝0）。⇒ **两项评估器均 on-demand、无 cron 挂载**。
+- **s1_short_after_open**（registry :5164，OBSERVING，config_key=**None**，min_n=40，count_mode=`json_key:forward_n`，eval_on_demand=True，stale_expected=False）：脚本 `scripts/s1_short_after_open_cohort.py:83` sqlite `mode=ro` 只读，仅写 `data/s1_cohort/latest.json`（:202），`main` 有 `__name__` 守卫 ⇒ import 安全。**latest.json 停更 11-16**（forward_n=4，mtime 11-17 08:29 CST）。**只读重算**（import 模块调 `load_rows()`+`evaluate()`，**不调 main、不写产物**）：前瞻 **n=30、净 +$125.05、+10.98bps、WR90%、verdict KEEP_SAMPLING、停止条件零触发**（S1 需 n≥15∧净bps<0：n=30≥15 但 +10.98>0 不触发；S2 Σ净<−$300：+$125 不触发）。⇒ 队列随真实已平空单**被动增长**，§22.5「n4/40 慢」前提 **materially 失效**（已 30/40＝75%）。
+- **s1 无采集开关**：config_key=None；cohort＝真实交易（A10∧SHORT∧ET≥09:45∧已平，前瞻窗 trade_date≥2026-11-16）的只读视图 ⇒ **「暂缓采集」物理上不可能**（交易照常发生，队列照常长）；唯一可停的是评估器产物刷新，而它本就无 cron。`s1_arm_enabled=false` 全 inert（ADJUDICATED B23 载明）。
+- **thesis_management_shadow**（registry :4554，OBSERVING，config_key=`playbook.thesis_management_shadow.enabled`，min_n=30，count_mode=`distinct_where:decision=FAILED_RECLAIM`，eval_on_demand=True，stale_expected=True，复核日 **2026-12-02**）：写手门实读 `app/playbook/thesis_manager_shadow.py:157/:211` `if not cfg.get("enabled"): return`；`config/unified_config.yaml:1872` enabled=**true**，注释明示「enabled 热重载可停采」⇒ **真开关存在**（与 s1 不同）。写手活着：jsonl 147 行跨 11-18/19/23/24/25/27（末行 11-27 12:25 ET），旁路 `exit_monitor_flow.py:280/:885` record-only。
+- **thesis FAILED_RECLAIM 实测**：15 行 / **distinct inst_id=1（指令 5662）/ distinct trade_id=1（仓 1920）/ 1 天（11-18）**。11-19 起 6 个活跃日（19/23/24/25/27，11-20 无行）**零新 FR**（仅 ABSTAIN/CENSORED）。`distinct_where` 去重键＝**inst_id**（registry :5495 实现，无则退 decision_id/ts）⇒ 机械 n=1，与 §22.5「n1/30」吻合。
+- **口径差留痕（flagged 另批，本轮不改）**：毕业门轴＝「≥30 个 FAILED_RECLAIM **独立仓**」(trade_id)，计数轴＝inst_id；本例两者均=1 无实际差，但一仓多指令时计数会偏大 ⇒ 潜在口径差，一次一变量另批核。
+- **分桶官方口径**（nar=`no_adjudication_reason`）：**OBSERVING=66 / activePERM=21 / core_open=5**；**s1/thesis 均非 core7**（core7={da_frequency_cap_pivot_shadow, risk_size_tier_shadow, budget_p3_sizing, fee_gate_shadow, execution_tca_spread_shadow, entry_confirm_forward, be_half_at_arm_d}）。
+- **ShadowStatus 枚举无 PAUSED**（registry :40-45 仅 OBSERVING/READY_TO_EVALUATE/GRADUATED/KILLED/SUPERSEDED）⇒ **「暂缓采集」不减少机械桶计数**；腾位只能经 KILLED/GRADUATED/SUPERSEDED/PERM 重分类。
+- **ADJUDICATED B23 既有载明（s1 定性）**：s1＝**决策数据实验非利润源**（19.5 笔/月、名义 $106k/月、+30.7bps≈+$325/月量级）；逐笔净 bps sd=121 ⇒ 检出 10bps 需 ~2,302 笔≈118 个月、20bps 需 ~30 个月 ⇒ **净 bps 不能作短周期实盘判据**，短期只判 S3（滑点/成交质量）与引擎臂同号；t=2.58 取自 ~20 切片最大值（多重比较噪声上沿）；**S3 仍未实现**（入场追价 bps 全库无持久化，宁缺勿半，前置＝采集落库归签署日批）；P13 未闭（today_count 含多头）；C5（s1_arm_enabled=true）不得先于 P6/P8/P9/P10/P11/P13 全绿。
+
+### 30.2 §22.5 第3项前提纠正（诚实披露）
+
+原建议「s1（n4/40 慢）/ thesis（n1/30 young）暂缓采集腾位、重新预注册（低机会成本）」**三处前提不成立**：
+
+1. **腾位不可达**：无 PAUSED 态 ⇒ 暂停不减桶；s1 无开关物理不可暂停；thesis 暂停（enabled=false）status 仍 OBSERVING ⇒ 桶计数不变。「腾位」只能经终态重分类，暂停是 cosmetic。
+2. **s1 机会成本不低**：前瞻窗已 **30/40（75%）**，重新预注册＝改 `FORWARD_START`＝**重新裁决**（脚本 docstring 明示「改它=重新裁决」），将丢弃近完整预注册窗；按 ~2.4 笔/交易日，~4-5 交易日（约 **12-3/12-4**）可达 n≥40 机械四门判。「低机会成本」前提已失效。
+3. **thesis 暂停自毁证据**：复核日 **12-02（3 天后）** 恰需覆盖率证据；现在 enabled=false 会停掉复核前最后 3 个交易日（11-30/12-1/12-2）观测，且不减桶 ⇒ 反使复核证据更弱。
+
+### 30.3 推荐处置＝两项均 KEEP（零注册表变异），按各自预注册判据到期裁
+
+- **s1_short_after_open：KEEP**。不暂缓（不可能）、不重新预注册（丢弃 30/40 窗）。到 **n≥40 机械四门判**：①净 bps≥该窗费×1.5（≈13.4bps——当前 +10.98 **低于门**，即便到 n=40 亦可能不过①，此乃实验正常运作非失败）②Σ净>0 ③剔最大单笔仍>0 ④对照臂（SHORT<09:45 与 LONG≥09:45）不矛盾。停止条件 S1/S2 当前零触发；S3 仍不可实现（既有 flagged 另批）。**产物陈旧＝独立维护项**：latest.json n=4 vs 实 30 ⇒ 看板低估；可选 (a) **12-05 周检 on-demand 跑评估器刷新（推荐，零新接线）** (b) 批准 cron 挂载（行为变更另批）。**本轮不写产物**。
+- **thesis_management_shadow：KEEP 至 12-02 预注册复核**。当前证据（1 独立仓/1 天，后续 6 活跃日零 FR）强烈指向判据原文「**触发过少/覆盖不足 ⇒ KILLED**」分支；若 11-30/12-1/12-2 仍无新 FR，复核日按预注册判据裁 KILLED 是**合法腾位路径**（腾 1 非核心 OBSERVING 名额，66→65）。**不现在暂停、不现在 KILL**（复核日前证据未走完；提前 KILL＝绕过预注册复核日）。复核须报（判据原文）：ACTIVE 覆盖率/触发率、相对 early-tight/DEAD_SIGNAL 提前量、实际盈利仓误伤、paired Δ；禁止网格改 pivot/bar 数救参；任何真实 EXIT/TIGHTEN 灰度须用户另裁。
+- 两项均非 core7 ⇒ KEEP 不改 **core_open=5**；OBSERVING 维持 **66**。
+
+### 30.4 呈裁选项（一键批准）
+
+- **选项 A（推荐）＝「批准 s1/thesis」：两项 KEEP**，零注册表变异；s1 到 n≥40 机械判（约 12-3/4）、thesis 12-02 复核裁；s1 产物刷新走 12-05 周检 on-demand。本项结案＝**治理裁决非盈利结论**。
+- **选项 B＝thesis 现在 enabled=false 暂停采集**：诚实代价＝不减桶＋停掉复核前 3 日证据＋12-02 复核仍须裁（届时证据更弱）。**不推荐**。
+- **选项 C＝s1 重新预注册（重置 FORWARD_START）**：诚实代价＝丢弃 30/40 近完整窗＋重新裁决成本；「低机会成本」前提已失效。**不推荐**。
+- 无论何选项，**KR4≤5 总体合规仍未成立**（OKR-2026-11 §KR4 定义＝并行实验≤5 个；OBSERVING 66≫5），最终判属用户官方结算（11-30 KR1）。s1/thesis 均非 core7，处置不动 core_open=5。
+
+### 30.5 验证 / 诚实底线 / 未验证 / 回滚
+
+- **零变异**：git diff 仅 DEB＋handoff 2 文件；registry/lexicon/config/crontab/hermes 未触；**latest.json 未写**（只读重算不调 main）；git status 38 WIP 不变；MainPID 299974 无重启。
+- **只读核**：s1 `load_rows` mode=ro；thesis jsonl 纯读；DB 只读；无订单/LLM/OpenD/拉数据。
+- **既有失败 2 项仍在**（fee_gate_shadow 认领缺口／budget_p3_sizing＋confidence_tier_gate 悬空），ask9 层2（12-05 周检锚点）处理，本轮不修（一次一变量）。
+- **诚实底线**：KEEP＝维持活实验，**非盈利结论**；s1 interim +10.98bps 低于毕业门①且 B23 已载「净 bps 不能作短周期判据」「产出是决策数据不是利润」，**不得据此宣称盈利**；thesis 覆盖不足指向 KILL 分支但须复核日数据裁，非本轮预判。
+- **未验证/未做**：s1 产物未刷新（n=4 陈旧仍在）；thesis 12-02 复核未跑；inst_id vs trade_id 口径差未修（另批）；Tier4 lexicon／ask9 层2 未启动；MAT-ETF-SIM-V1＋三处生命周期缺口（确认门竞态 d10df98d/6b920835 未合并审查／LLM 独立性合同／BE 触发≠成交）＝另一轨未启动。
+- **回滚**：git revert 本 commit（DEB＋handoff）；零代码变异故无生产回滚面。
+- **凭据**：执行前 HEAD 126f683db；只读重算输出 s1 forward n=30/net+$125.05/+10.98bps/WR90%/stops=[]；thesis FR distinct inst_id=1(5662)/trade_id=1(1920)/days=1(11-18)；分桶 66/21/5（nar 口径）；DEB 纯追加（§0–§29.5 逐字不动）＋handoff prepend 删除=0。
