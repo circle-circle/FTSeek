@@ -2071,3 +2071,46 @@ PYTHONPATH=. ./venv/bin/python scripts/okr_2026_11_settlement_runner.py --write
 
 - **§42 补记（探针状态无关化＋激活后全量复跑，2026-11-29 21:25 CST）**：提交后按落档「可复跑」复核，发现 `/tmp/srcstatus_full_probe_1129.py` 前置断言「激活前须 OFF」⇒ 激活后复跑在前置断言假失败（与「可复跑」声明矛盾）。根因仅为前置状态耦合：对照逻辑 `render(col,flag)` 本就进程内钉死 `C.DA_SOURCE_STATUS_FULL`，OFF 臂走与生产 OFF 完全相同门路径。修复＝该断言改 bool 校验＋打印生产当前态，对照语义逐字节不变；只读探针零生产影响。**激活后复跑 rc0 ALL PASS**：隔离 67/67＋OFF==bak 67/67＋挑战者对称 67/67，stats 与激活前逐项一致（n67·off_has10·on_has10·gained0·dict2·RENDER_DROPPED0·challenger_sees_dict2）⇒「可复跑」声明成立，并构成激活后全量探针复证（强于此前部分确认）。仪器修复非行为变更、非新变量，§42 激活结论与边际披露不变。
 - **补记凭据/验证**：执行前 HEAD `1f98a2eae`（§42 已推送，HEAD=main=origin/main 已核）；组合 324 绿提交前复跑确认（23.10s）；探针改后激活态复跑 rc0（stats 全 67/67＋ALL PASS）；可复跑命令不变 `PYTHONPATH=. ./venv/bin/python /tmp/srcstatus_full_probe_1129.py`（激活前后均可）。本补记 git diff＝DEB 纯追加＋handoff prepend，删除 0；MainPID 383386 无重启；他人 WIP 35 项未触碰。回滚＝探针为 /tmp 只读仪器无生产回滚面；本补记 .md＋handoff `git revert` 即可。
+
+## §43 三项收敛 scoping 定稿＋机制层回放预注册（2026-11-29 21:50 CST，用户「按照建议执行」）——零成本只读 scoping：capital 67/67 语义级事实修正（最佳回放靶）、earnings 65/67 健康空、shortk 假零 0/67、srcstatus 生产增量 2/67；纠正继承摘要两处误述（usage 实测存在 67/67＋延迟中位 217s）；预算升级为实测 token 口径（pilot≈$6-7，建议帽≤$10）；D1 capital 机制层回放预注册（record-only，预算门非日历门，待用户确认预算）；earnings/shortk 排队 12-01 后单变量；A3 搁置
+
+- **结论**：用户「按照建议执行」批准三项收敛建议。本轮＝**零成本 scoping 定稿＋预注册＋排队**，不激活开关／不付费 LLM／不 DB 写／不订单／不 OpenD／不外网／不重启。scoping 探针 `/tmp/scope_probe_1129.py` 复跑 rc0（只读渲染 67 份真实冻结 checkpoint）。**继承摘要两处误述经实测纠正**（见下）。机制层回放靶锁定 **capital 优先**（已生产激活、eff 67/67、离线冻结 checkpoint ⇒ **预算门非日历门**）；earnings/shortk 激活排队 12-01 结算后（日历门、单变量）；A3 搁置（历史分歧=0）。**唯一剩余决策＝用户确认回放预算金额**（建议 pilot 帽≤$10）。
+- **scoping 数字（67 份真实冻结 checkpoint，11-25/11-27，探针复跑 rc0）**：
+  - **capital**：eff（ON!=OFF）**67/67**。**语义级事实修正**（非仅「恢复被丢段」）：OFF `## 资金面 (分时)`＋`最新主力流入: N/A`＋超大单/大单**毛流入** → ON `## 资金面`＋`主力净流入: 真实值（如 0.61亿）`＋超大单/大单**净额**。字符增量 median 3／max 69（**字符增量小≠事实增量小**——N/A→真值、毛→净是实质事实差异，AMD/AMZN/ARM 三例逐行核实）。**最佳机制回放靶**：67 份全收到不同事实，且已生产激活（§38）。
+  - **earnings**：eff **65/67**；段存在 OFF 2→ON 67；**健康空 65/67（~97%）**（`_quality=ok` ∧ 无 next_earnings ⇒「无即将财报」非「缺数据」，RFC-218 §26.1 确认）。真病灶修复，但激活日历门 12-01 后。
+  - **shortk**：eff **65/67** 但**假零病灶（OFF "MA60: 0.00"）＝0/67**（当前 cohort 全大盘满 K 线）。eff 65/67 仅 2 条信息行（"K线覆盖: 60/60根close>0…"＋"⚠️ N/A=样本不足…"）；n_bars=60 时表头不变。**核心 N/A-vs-假零价值在当前 cohort≈0**，未来稀疏/新标的才兑现 ⇒ 低优先，排 earnings 后。
+  - **srcstatus**：隔离探针 eff=67/67 是**伪影**（base 臂 capital OFF ⇒ RENDER_DROPPED 笔记出现）。**生产相关增量＝2/67**（capital ON ⇒ RENDER_DROPPED=0，仅 BRZD/BRZL dict FAILED×4，§42 探针确认）。报 2/67 非 67。
+  - **user_prompt 字符**：min 17500／median 33034／mean 33412／max 44436。
+- **继承摘要两处误述纠正（诚实·实测优先于断言）**：
+  - **❌「analysis json 无 token usage」→ ✅ `_llm_output._usage` 存在 67/67**（model qwen4-max 67/67）：prompt_tokens median 22234／mean 22790／max 31192；completion_tokens median 22533／mean 22989／max 34232；reasoning_tokens median 16573／max 27957；cached_tokens median 6138／max 6292。**预算估算从「猜输出 8k-30k」升级为实测 token 口径。**（亦镜像于 `_ftseek/signal_score/metadata/llm_raw/_usage`。）
+  - **❌「延迟 ~380-500s/call」（代码注释 llm_synth.py:2639）→ ✅ 实测 `_llm_latency_ms` median 217s／max 340s（n=67）**。注释值保留为保守上界；时间预算用实测。
+  - **challenger usage 未落档**（`_debate` 无 `_usage`；`challenger_primary_raw_len` 仅 n=2：2181-2770 字符）⇒ challenger 输出按 max_tokens 2000 帽估、输入≤分析师（子集视图）。
+- **预算估算（实测 token×代理价，假设显式，非伪精确）**：
+  - **qwen4-max 价不在仓** ⇒ 代理＝qwen3.7-max `qwen` 实体 cost_in 0.001191／cost_out 0.003574 USD/1k（**不确定**；qwen4-max 新旗舰可能不同；pilot 实测真实计费）。deepseek-v41-flash 0.000149/0.000596。FX 6.7156（2026-09-14）。
+  - **分析师/call ≈ $0.102（cached-free 下界）–$0.109（cached-full-price 上界）**：mean pt 22790×0.001191/1k ＋ mean ct 22989×0.003574/1k；cached ~6026 或有折扣（DashScope 缓存价不在仓 ⇒ 区间括）。
+  - **挑战者 ≤$0.005/call**（输入≤分析师 pt×0.000149/1k ＋ 输出≤2000×0.000596/1k）。
+  - **Pilot** n=10×2 臂×k=3＝**60 分析师＋60 挑战者 ≈ $6.1–6.6＋≤$0.3 → ~$6.5–7**；**建议帽≤$10**。Pilot 目的＝仪器校准（真实 qwen4-max 价＋输出 token）＋temp0 随机性基线＋harness  sanity，**非效应裁决**。
+  - **Full capital** n=67×2 臂：**k=1（若 temp0 确定）＝134 calls ≈ $13.7–14.7**；**k=3＝402 calls ≈ $41–44**。k 由 pilot 基线定。
+  - **时间（实测 median 217s／max 340s）**：pilot 串行 3.6h（median）–5.7h（max）；≤6 路并行 ~36–57min。Full k1 串行 8.1h／k3 24.2h（median），k3 max 38h。**并发≤6，避开生产 DA 窗（11-30 周一 22:30 CST ask10＋自然 tick）**；离线 record-only 用同一 DASHSCOPE_API_KEY ⇒ 限流竞争风险披露。
+  - `DA_PROMPT_CACHE=1` 默认 ⇒ 重复输入缓存折扣（实测 cached ~6k/call）。`.env.us` 无 DA temp/thinking/model 覆盖（核实：LLM_MODEL=qwen4-max 默认、DA_THINKING_ENABLED=1、DA_THINKING_BUDGET=0→uncapped 131072、DA_LLM_TEMPERATURE=0.0、DA_ANALYST_TIMEOUT=900）。
+- **D1 机制层回放预注册（capital，record-only，待预算批准；RFC-218 §10.4 机制层＋§12.1 付费 LLM 不自动授权）**：
+  - **问题**：恢复正确资金事实是否改变模型判断超过其自身随机性？**买知识非买收益。**
+  - **臂**：OFF vs ON，**仅 `DA_CAPITAL_CODE_FIX` 不同**；其余 DA 开关两臂均钉 OFF（历史时代配置，匹配冻结 checkpoint 出处＋已录 usage；herd 对冻结 collected 无关；challenger/srcstatus OFF ⇒ 干净单变量隔离）。同冻结 raw collected／model qwen4-max／temp0／uncapped thinking／timeout 900／候选母池。**另问「当前生产配置反事实」（challenger ON＋srcstatus ON，OFF 臂显 RENDER_DROPPED）是独立后续问题，不捆绑。**
+  - **随机性基线**：每臂每标的 k=3 重复 @temp0（§10.4：采样参数不能代替随机性基线；temp0≠保证确定——MoE 路由/batch 效应）。同臂翻转率＝基线。
+  - **Pilot 样本（预注册·系统抽样 step-7 over sorted (day,symbol)，不挑样）**：11-25 AMD/CAT/GS/MU/SNDK ＋ 11-27 AMD/BRZL/GS/NVDA/TSM（n=10；BRZL＝稀疏例含入）。60 分析师＋60 挑战者。
+  - **主指标（full n=67）**：每臂多数票方向（基线>0 用 k=3，确定用 k=1），**配对 OFF/ON 方向 McNemar 精确检验 p<0.05 预注册**。确定基线（b=0）下需≥6 个单向不一致对/67 才显著；1–5 翻转＝方向性信号低于显著 ⇒ 报「suggestive, underpowered for significance」非「proven」。次指标：score delta 分布、rating band 变化、挑战者方向/同意变化。
+  - **经济层本 cohort 不可裁**：n=67<120 ∧ 2 ET 日<20（§10.4 样本门）⇒ **经济 UNDERPOWERED**；机制回放买知识非收益。前向经济证据在激活后生产累积（11-30 起），12-01 结算＋周度批量按 §10.4 裁。
+  - **Record-only**：零 live/DB/订单/生产写；开关进程内按臂钉死（探针模式），**不改 `.env.us`、不改生产 skill 代码**；结果→`/tmp/da-mechanism-replay-capital-<stamp>/`（每 call usage/model_reported/latency/direction/score＋臂＋重复），跑后关键数字＋文件 hash 转录 DEB §44。
+  - **身份门**：每分析师 call 核 `_model_reported==qwen4-max`（挑战者==deepseek-v4.1-flash 或声明 fallback）；fallback/不符⇒中止该臂（§10.4 身份不完整停）。
+  - **停止条件**：预算帽（pilot≤$10）／身份不符／混入第二变量／效应低于 MDE⇒不可分辨／既有风险闸。**不为补样加仓或增频**（§10.4）。
+  - **Runner**：现有 `/tmp/da-replay-independent-runner-20261121.py` 是 prompt 重建（llm_calls:0，非付费）⇒ 可复用建 prompt；**付费机制回放需新建 actual-LLM runner**（沙箱 skill 副本＋审计钩子禁网络/子进程/非 temp 写/.env，同隔离模式；唯 LLM call 本身真网络）。预算批准后建。
+- **earnings/shortk 排队激活预注册（12-01 结算后，日历门，单变量）**：
+  - **earnings（变量 5）**：12-01 官方结算后单变量激活 `DA_EARNINGS_TRISTATE=1`；影子先行＋结算注明 §10.4 A/B；OFF 三处核验→`.env.us` 纯追加→config True；324 绿＋模块测试；DEB 落档；cron fresh-import 无重启。健康空 65/67 披露为「无即将财报」非缺失。
+  - **shortk（变量 6）**：排 earnings 后；核心假零病灶 0/67 当前 cohort ⇒ 仅当稀疏/新标的出现或用户指示才激活；eff 65/67 仅信息行，现不激活以免稀释归因。同激活纪律。
+  - **两者本轮均未授权激活**（用户「按照建议执行」＝scoping/准备/排队非激活；一次一变量＋12-01 结算需干净归因窗）。
+- **A3 搁置**：独立性判据分歧（merge `_self_debate` vs gate/adapter `_fallback`）历史可执行样本分歧格＝0（§10/§32）；需仓外 skill owner 授权；用户「影响小优先级低」⇒ 搁置本轮不动。
+- **诚实底线**：**以上均非盈利证据。** 机制回放买知识（恢复的事实是否改变判断）非收益；预算为代理价（qwen4-max 真实价 pilot 前未知）；capital/earnings/shortk/srcstatus 是正确性修复，正确性≠盈利。**唯一剩余决策＝用户确认回放预算金额**（建议 pilot 帽≤$10）。本轮不激活、不付费、不重启。
+- **未验证**：机制回放未跑（预算门）；earnings/shortk 未激活（日历门）；qwen4-max 真实价未知（代理）；temp0 确定性未测（pilot 测）；challenger usage 未落档（按帽估）；全量 pytest 未跑（324 目标面）；4 激活变量首自然生产 tick 未观察（周日休市首窗 11-30）。
+- **凭据**：探针 `/tmp/scope_probe_1129.py` 复跑 rc0（n67·capital eff67/67·earnings eff65/67 健康空 65/67·shortk 假零 0/67·srcstatus 隔离 67/67 伪影·prompt 字符 17500/33034/33412/44436）；usage 实测 67/67（`_llm_output._usage`，qwen4-max，pt/ct/rt/cached/latency 统计见上）；capital 语义差核实（AMD/AMZN/ARM：N/A→净流入、毛→净）；价目 `config/unified_config.yaml` qwen 实体 0.001191/0.003574＋deepseek-v41-flash 0.000149/0.000596＋FX 6.7156；skill config LLM_MODEL=qwen4-max／CHALLENGER_MODEL=deepseek-v4.1-flash／fallbacks kimi-k2.6＋glm-5.2／DA_THINKING_ENABLED=1／DA_THINKING_BUDGET=0→131072／temp0.0／timeout900／DA_PROMPT_CACHE=1；`.env.us` 272 行无 DA 覆盖；pilot 系统抽样 step-7 索引 [0,7,14,21,28,35,42,49,56,63]；324 passed（21.29s）提交前；执行前 HEAD `353960cc3`（HEAD=main=origin/main 已核）；本落档 git diff＝DEB 纯追加＋handoff prepend 删除 0；MainPID 383386 无重启；WIP 35 项未触碰。
+- **回滚**：本轮＝只读 scoping＋.md 落档零生产变更 ⇒ `git revert` 本 commit（DEB＋handoff）即可；无开关/代码/env 回滚面。未来回放＝record-only /tmp 零生产回滚面；结果归档 DEB。
+- **下一步**：①**用户确认机制回放预算**（建议 pilot 帽≤$10）⇒ 建付费 runner＋跑 capital pilot（60 分析师＋60 挑战者，record-only）⇒ 实测真实价/输出/temp0 确定性⇒ DEB §44 结果＋full 预算决策；②11-30 周一 22:30 CST 核 capital＋challenger＋herd＋srcstatus 四变量首自然 tick＋D1 去重首窗；③12-01 周二 09:10-09:30 官方结算注明四变量＋canary（KR1 预览 n147 −30.6555bps NOT_MET；KR2 21.7687% MET；KR4 66=32/21/3/10）；④12-01 后 earnings 单变量激活（变量 5）、shortk 排队（变量 6）；⑤A3 搁置。日历不变：11-30 ask10→12-01 结算→12-02 RFC-213＋thesis→12-05 周检→12-15 MOM→12-21 §6 MAT vs EXT（用户选 EXT 复活；MAT-ETF-SIM-V1 parked：数据 BLOCKED EFA/TLT/GLD、envelope $668 vs $10000、NO_TRADE 冲突）。
