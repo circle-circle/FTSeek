@@ -1562,3 +1562,59 @@ pristine 基线（**补丁前**跑，/tmp/cf_baseline_tests_1129.log，2 failed/
 - **未验证/未做**：B7③–⑤ 未执行（逐项待裁）；eval 未整跑（裁点手动触发纪律，本轮未重跑未触 DB）；仓外周检 skill 未直读；派生缓存未手工刷新（待下次报表自动刷新）；fee_gate_shadow 认领缺口＋budget_p3_sizing 悬空＝既有另项未修；MAT-ETF-SIM-V1＋三处生命周期缺口＝另一轨道未启动。无重启/DB 未触/无订单/LLM/OpenD/拉数据；他人 WIP 38 项未触碰未提交。
 - **回滚**：git revert 本 commit（3 .py＋DEB＋handoff）；capital_flow 数据/cron 未删/config 未动/采集未停。
 - **凭据**：git diff --numstat registry 26/6＋lexicon 1/1＋test 5/1；探针/分桶/基线/collect_gate 日志如上；本节纯追加（§0–§27.5 逐字不动）＋handoff prepend 删除=0。执行前 HEAD 4acfbcdb7。
+
+## §29 B7 逐项收尾：③④⑤ 全 KEEP（no-op 零注册表变异）＋⑤penetration 另案复核纠正「数学上不可裁」（2026-11-29 18:15 CST，用户裁「批准B7 继续推进」）——B7 七项全部结案
+
+### 29.1 批准范围与一次一变量
+
+- 用户「批准B7 继续推进」＝批准 B7 剩余逐项方案：③三项 KEEP／④blocked_exit KEEP（按 §28.7 建议倾向）／⑤penetration 另案复核。
+- **③④⑤ 全 KEEP＝no-op**：零注册表/判据/采集变异；本轮唯一落档＝DEB §29＋handoff（2 文件）。一次一变量满足（零行为变量）。
+- **B7 七项至此全部结案**：①ssr_shadow_daily PERM（§27）②futu_channel_capital_flow KILLED（§28）③instruction_conflict_shadow／futu_channel_ofi_baseline／da_blocked_cf KEEP ④blocked_exit_opportunity KEEP ⑤penetration_shadow KEEP（复核后）。
+- 桶不变（五项均非 core7 且 KEEP 不改 status）：**OBSERVING 66／activePERM 21／core_open 5**（沿用 §28 分桶，本轮无变异故无需重跑）。
+
+### 29.2 ③ 三项 KEEP（活实验，毕业门逐字不动）
+
+逐项实读 registry＋ADJUDICATED＋lexicon 现状：
+
+- **instruction_conflict_shadow**(:4356) OBSERVING，RFC-125 §5 五条 enforcement 预注册门（①≥5 交易日落盘 ②非空 decision_id 多行恒 0 ③checkpoint 扫描=落盘 ④写失败率<1% 不阻断 ⑤用户显式裁启用）。10/31 实跑判据①②过、③**无结算器**（eval_script=None）⇒ 转正前须先补 eval。ADJUDICATED(:194) recheck 2026-12-31（未来）。**KEEP＝维持活实验，不 PERM**（PERM 会抹掉 enforcement 毕业门）。⚠️ 旧代 conflict_shadow（KILLED，collection_retired=True，路径已漂移）是**另一项**，本轮不动。
+- **futu_channel_ofi_baseline**(:1222) OBSERVING，OFI 自身 IC 门 min_n=600，live n=3246（5× 越门）；但 OFI **自身** IC 从未单独测（只测过 capital_flow 相对它无增量 −0.1192）⇒ **无 KILL 依据**，列测量任务。ADJUDICATED(:446) recheck 2026-11-21（**已过期 8 天**，needs_user=False＝到期重看非待裁）。KEEP＝维持，OFI 自身 IC 测量任务另排。
+- **da_blocked_cf**(:1985) OBSERVING，B14 门（T+1 mean ±0.15% ∧ p≤0.05）min_n=50 live n=253；9/1＋10/22 读数 T+1 −0.088%/−0.051% 未越线 ⇒ KEEP_SAMPLING。ADJUDICATED(:434) recheck 2026-11-21（过期）。KEEP＝维持攒样。
+- **三项过期 recheck 闹钟本轮不重置**：KEEP 是处置裁决非新数据复读，未重跑 ofi/da_blocked_cf eval（裁点手动触发纪律）；到期重看由 12-05 周检按真实数据刷新，避免无读数假重置造第二真相源。
+
+### 29.3 ④ blocked_exit_opportunity KEEP（KEEP/PERM 边界裁 KEEP）
+
+- (:4670) OBSERVING，min_n=30 distinct intent_id，eval_on_demand 无 cron。判据本身写明「**未定 N/M 前本项不转正（纯观测）**」，读数只用于另立 DEB 预注册 N/M 阈值（行为变更），不自动改任何出场路径。
+- 10/31 实跑 48 episode：冻结时长 median/p90=**0s**（max 66.5s），adverse_move median/p90=0，stop_breach **1/48=2.1%**（US.CRM 10/30 单例）⇒ 冻结代价极小，无「告警升级/受控重评」门立项依据。
+- **裁 KEEP 不 PERM 的理由**：与 ssr（无毕业门纯基建）不同，本项有**条件路径**——若未来冻结代价变大可另立 DEB 定 N/M。10/31 是「当前无依据」非「永远无」；PERM 会过早封死该条件路径。KEEP 维持纯观测正确。ADJUDICATED(:201) recheck 2027-01-31（未来）不动。
+
+### 29.4 ⑤ penetration_shadow 另案复核（重点：纠正「数学上不可裁」过强措辞）
+
+**复核问题**：B17 minority≥8 臂是否数学不可达（10/24 verdict_history＋旧 handoff 措辞「数学上不可裁/不可达」）。
+
+**权威定义**（docs/ADJUDICATED-CRITERIA.md B17③ 慢环毕业门）：n_labeled≥20 ∧ 某假设 matched≥8 ∧ precision≥0.7 ∧ 命中集少数类(未V回)≥8。9/23 收紧理由＝86 例实测 V回84/未回2 ⇒ precision 门在 0.977 基线即过、无鉴别力，**只收紧不放宽**。
+
+**当前只读实测**（data/shadow/penetration_shadow.jsonl＋penetration_analysis_latest.json 11-28；未调 LLM/未触 DB/未跑 eval）：
+
+- jsonl 338 penetration＋338 outcome；path 分布 breakeven_floor 305／marketable_limit 24／early_tight_initial 9。
+- **B17 队列**（排除 early_tight 9——该 path 属 DEB-20261105 独立轨，penetration_llm_analysis 不消费）：**n_labeled=329，nonv=16，v_rate=0.951**（与 analysis json 逐字吻合，338−9=329 reconcile）。
+- active n=305 nonv=8 v_rate=0.974；**passive n=24 nonv=8 v_rate=0.667**。
+
+**可达性结论（纠正）**：
+
+- minority≥8 **并非数学不可达**：总 nonv=16≥8，**passive 队列单独 nonv=8 已达阈值**。
+- precision≥0.7 把命中集少数类占比压到 ≤30%；minority≥8 ⇒ 命中集 m≥27 且含 ≥8 nonv（如 m=30/k=9 可同时满足）⇒ 要求假设把少数类富集 ~5×（8/27≈30% vs 基率 4.9%）＝**高门槛而非不可能**，正是该门要的鉴别力。
+- 10/24「数学上不可裁」措辞**过强，予以纠正**：真实情况＝「当前无假设 cleared 该高门槛」＋「LLM 出题环零产出」，**非门设计数学缺陷**。passive「全取」假设 matched=24✓ minority=8✓ 但 precision=0.667✗（差 0.033）——precision 与 minority 两臂在 passive 边界处张力，需真正有鉴别力的条件而非门本身不可满足。
+
+**即时阻塞（flagged 维护项，另批）**：11-28 run `llm_called=true` 但 `hypotheses_scored=[]`、`hypotheses_dropped=0` ⇒ LLM 出题环零可判分假设（与 9/13 [] 同型复发；10/24 曾修 validate_hypotheses 后出 3 条）。这是**出题环可靠性问题**非门设计问题；修它＝代码变更须另批，本轮不动。
+
+**处置＝KEEP**：record-only 零交易行为，是 live 议题二 marketable limit 的**审计尺**（非其开关）；KILL 会丢 functioning 审计仪；改门＝重裁且字典明禁放宽。early_tight cohort（n=9<30，不得提 SIM A/B）独立轨继续。**不突变**：status/判据/采集逐字不动；ADJUDICATED(:413) recheck 2026-11-21 过期闹钟不重置（同③理由，12-05 周检按真实数据刷新；其 note 仍载 9/21 旧读数「假设集 None」滞后于 10/24 verdict，属派生展示层待周检刷新，本轮未手改）。
+
+### 29.5 验证 / 诚实底线 / 未验证 / 回滚
+
+- **零注册表变异**：本轮 git diff 仅 DEB＋handoff 2 文件；registry/lexicon/test 未触（git status 38 WIP 不变，MainPID 299974 无重启，crontab 461 未动）。
+- **只读核**：penetration jsonl/analysis 读取未调 LLM 未触 DB；B17 队列 329/nonv16/passive nonv8 与 analysis json 吻合；early_tight 9 分切核实；core7 核对③④⑤均非核心。
+- **既有失败 2 项仍在**（fee_gate_shadow 认领缺口／budget_p3_sizing＋confidence_tier_gate 悬空），本轮不修（一次一变量），ask9 层2（12-05 周检锚点）处理。
+- **诚实底线**：KEEP＝维持活实验/纯观测，**非盈利结论**；B7 结案不腾核心名额（③④⑤非 core7 且 KEEP 不改桶）；OBSERVING 仍 66，KR4 ≤5 合规**仍未成立**，最终判属用户官方结算。
+- **未验证/未做**：OFI 自身 IC 测量任务未跑；penetration LLM 出题环零产出维护项未修（另批）；s1/thesis→Tier4 lexicon→ask9 层2 未启动（逐项待裁）；MAT-ETF-SIM-V1＋三处生命周期缺口（确认门竞态 d10df98d/6b920835 未合并审查／LLM 独立性合同／BE 触发≠成交）＝另一轨未启动。无重启/DB 写/订单/LLM/OpenD/拉数据；他人 WIP 38 未触碰未提交。
+- **回滚**：git revert 本 commit（DEB＋handoff）；零代码变异故无生产回滚面。
+- **凭据**：执行前 HEAD 18f37268b；只读计数输出 B17 n=329/nonv=16/passive nonv=8（reconcile 338−9=329）；DEB 纯追加（§0–§28.7 逐字不动）＋handoff prepend 删除=0。
