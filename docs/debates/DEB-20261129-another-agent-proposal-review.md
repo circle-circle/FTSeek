@@ -1665,3 +1665,50 @@ pristine 基线（**补丁前**跑，/tmp/cf_baseline_tests_1129.log，2 failed/
 - **未验证/未做**：s1 产物未刷新（n=4 陈旧仍在）；thesis 12-02 复核未跑；inst_id vs trade_id 口径差未修（另批）；Tier4 lexicon／ask9 层2 未启动；MAT-ETF-SIM-V1＋三处生命周期缺口（确认门竞态 d10df98d/6b920835 未合并审查／LLM 独立性合同／BE 触发≠成交）＝另一轨未启动。
 - **回滚**：git revert 本 commit（DEB＋handoff）；零代码变异故无生产回滚面。
 - **凭据**：执行前 HEAD 126f683db；只读重算输出 s1 forward n=30/net+$125.05/+10.98bps/WR90%/stops=[]；thesis FR distinct inst_id=1(5662)/trade_id=1(1920)/days=1(11-18)；分桶 66/21/5（nar 口径）；DEB 纯追加（§0–§29.5 逐字不动）＋handoff prepend 删除=0。
+
+## §31 ask9 层2 卫生项提前执行（2026-11-29 18:44 CST，用户裁「批准 继续，将发现的问题完成优化修复」）——s1/thesis 选项A KEEP 落档＋2 项既有基线测试失败修复（fee_gate ack 缺口／budget_p3＋confidence 悬空），零交易行为变更
+
+### 31.0 批准语义与范围
+
+- 用户「批准 继续，将发现的问题完成优化修复」＝①批准 §30.4 **选项 A**（s1/thesis 两项 KEEP，零注册表变异）；②修复 §28/§29/§30 反复诚实披露的「既有失败 2 项」。
+- 「既有失败 2 项」＝ask9 层2 的**卫生部分**（原锚点 12-05 周检，按用户指示提前本轮）：
+  1. `test_shadow_artifact_consumers::test_baseline_is_clean` — fee_gate_shadow 终态产物消费者未认领；
+  2. `test_shadow_mounting_batch_a::test_batch_a_items_no_longer_dangle` — budget_p3_sizing＋confidence_tier_gate 产出超龄悬空。
+- **不含** ask9 层2 的 fee_gate staged **代码退役**（停 cron→gate_ledger→audit 硬 import→观察→退役＝行为变更，仍另裁）。
+- **一次一变量**：两处修复同属「哨兵误报修复／零行为变更卫生」（不改 status/判据/min_n/采集/config/cron），同批执行；与 §28「判据结案＋ack＋test 同批」先例一致。
+
+### 31.1 s1/thesis 批准落档（选项 A＝KEEP，no-op）
+
+- 队列第五项结案：s1 KEEP 到 n≥40 机械四门判（约 12-3/4）；thesis KEEP 至 12-02 预注册复核（覆盖不足指向 KILLED 分支，须复核日数据裁）。
+- 零注册表变异（本项）；s1 产物刷新走 12-05 周检 on-demand（本轮不写产物）；inst_id vs trade_id 口径差另批。
+- 下一项＝**Tier4 lexicon**（factor_neg_edge/confidence_tier_gate staged）。
+
+### 31.2 修复① fee_gate_shadow 消费者认领（_CONSUMER_ACK）
+
+- **根因**：ask9 层1（§23）fee_gate 治理结案 KILLED，但 collection_retired=False（采集不停）⇒ 产物 data/fee_gate_shadow.jsonl 仍有活跃 cron 引用，check_artifact_consumers 报「终态项产物有活跃 cron 引用但未认领」。
+- **实测消费方**（逐条 grep，非批量豁免）：
+  - crontab 第323行 `47 6 * * 2-6 scripts/fee_gate_shadow_report.py --push`＝**终点诊断报表＋PushHub 推送器**：读 jsonl/latest 链接生产 admission fee_gate 做反事实诊断，输出仅飞书推送＋push_state/lock；grep 全仓无生产脚本读其输出 ⇒ 停采只让诊断报表停增，不断生产料。
+  - 写方 crontab 第321行 `45 6 * * 2-6 scripts/fee_gate_shadow.py` 同名 stem 已被写者排除；`_report` 后缀逃过排除＝**§28 capital_flow `_aggregate` 同型**。
+  - 生产 admission fee_gate/fee_floor 独立；fee_gate_enforce=false（unified_config:1894）维持未动。
+- **修复**：_CONSUMER_ACK 新增 `fee_gate_shadow` 显式认领（逐条实测理由）＋test expected 集合同步（禁批量豁免契约不放松，集合仍严格相等）。
+- **认领≠退役**：层2 staged 代码退役仍另裁；本轮不停 cron、不删代码、不改 config。
+
+### 31.3 修复② budget_p3_sizing／confidence_tier_gate stale_expected
+
+- **根因**：两项均 eval_on_demand=True（按需结算，无 cron），read-only 重算写 latest.json ⇒ 产物超龄属**设计内预期状态**非采集断流；check_mounting 报「产出超龄」误报 ⇒ batch_a 契约（10694b619 [RFC-199][RFC-200] 收口）失败。
+- **修复**：两项加 `stale_expected=True`（语义 :101-105，2026-10-18 减法批引入；同 thesis_management_shadow／ticket_size_breakeven 先例）。仅抑制超龄误报，**文件缺失仍照常告警**；不改采集/交易/current_n 口径。
+- **纪律：本轮不跑 eval 脚本**——confidence_tier_gate full.low.n=454≥min_n300 ⇒ 跑 eval 会触发 OBSERVING→READY 迁移＝另一治理变量；budget_p3_sizing 属 core7（min_n=60/current_n=0）。本轮只改元数据，不跑 eval、不写产物、不触 DB。
+
+### 31.4 验证 / 诚实底线 / 未验证 / 回滚
+
+- **验证**（可复跑）：
+  - `tests/test_shadow_artifact_consumers.py`＋`tests/test_shadow_mounting_batch_a.py`＝**18 passed**（16＋2）。
+  - `check_artifact_consumers()` warnings＝**0**；`check_mounting()` budget_p3/confidence hits＝**0**（总告警 6→4，余 4 属其他项）。
+  - 分桶探针 `/tmp/s31_buckets_1129.py`：pristine(e65e5dde1)→patched **OBSERVING 66/activePERM 21/core_open 5 零变化**；逐项 dataclass diff 仅 `budget_p3_sizing.stale_expected`＋`confidence_tier_gate.stale_expected`（False→True）＋ack 仅新增 fee_gate_shadow（既有 ack 文本逐字不动）⇒ ALL_S31_GATES_PASS。
+  - 广扫 `-k "shadow or mounting or consumer or lexicon or consistency"`＝**1185 passed/45 skipped/4 failed/3 errors**（/tmp/s31_broad_sweep_1129.log）；4 failed＋3 errors 与上一轮 pathspec-stash 隔离 pristine HEAD 复跑实证的既有失败集**完全一致，无新增**（capital_flow falsification 写测试×2／production_data_write_isolation／pullback_limit telemetry／futu_kline_sick_gate×3 errors＝另项，本轮不修）。
+- **numstat**：registry **22/0**（纯增）＋test **5/1**（expected 集合行重写＋docstring，契约不放松）＋DEB 纯追加＋handoff prepend 删除=0。
+- **诚实底线**：本轮＝**测试卫生／挂载元数据修复，零交易行为变更，非盈利结论**；KR4≤5 总体合规仍未成立（OBSERVING 66≫5）；fee_gate 代码退役仍另裁；s1/thesis KEEP＝维持活实验非盈利。
+- **未验证/未做**：fee_gate 层2 staged 退役未启动；4 failed＋3 errors 既有失败未修（另项）；Tier4 lexicon 未启动；s1 产物未刷新（12-05）；thesis 12-02 复核未跑；MAT-ETF-SIM-V1＋三处生命周期缺口＝另一轨未启动。
+- **零生产副作用**：MainPID 299974 无重启；DB 未触/无订单/LLM/OpenD/拉数据；config/crontab 461/hermes/latest.json 未动；他人 WIP 38 项未触碰未提交。
+- **回滚**：git revert 本 commit（2 .py＋DEB＋handoff）；revert 后哨兵误报恢复（2 基线失败回归），零生产回滚面（无交易行为变更）。
+- **凭据**：执行前 HEAD e65e5dde1；crontab 第321/323行实读；stale_expected 语义 :101-105 实读；分桶 66/21/5（nar 口径）；DEB 纯追加（§0–§30.5 逐字不动）＋handoff prepend 删除=0。
