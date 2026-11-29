@@ -1452,3 +1452,46 @@ app/playbook/shadow_registry.py :5418-5430 替换为（净 ~+8 行，执行时�
 - **验证**：py_compile rc0；探针逐字；48 passed；stash 隔离；DEB git diff --numstat 删除=0、grep -c '^-[^-]'=0；handoff prepend。
 - **未验证/未做**：**B7 任何一项未执行**（ssr PERM/capital_flow KILL/三项 KEEP/blocked_exit/penetration 全待裁）；esw KEEP＝no-op（已 OBSERVING，ask7 已修计数）；总体 KR4 合规未成立；仓外周检 skill 未直读；budget_p3_sizing 悬空＝既有另项未修。无重启（live 路径不消费 ticket status）；DB 未触/无订单/LLM/OpenD/拉数据；他人 WIP 38 未触碰未提交。
 - **回滚**：git revert 本 commit（1 .py＋DEB＋handoff）；ticket 数据/脚本未删/config 未动/采集未停（本项无采集）。
+
+## §27 B7 逐项第①项 ssr_shadow_daily→PERM 已执行（注册表唯一变异，2026-11-29 17:53 CST，用户裁「批准 继续」）
+
+### 27.1 批准范围与取舍
+
+- 承接用户「批准 继续」＝批准 §26.4 纠正后 B7 逐项推荐顺序**第①项 ssr_shadow_daily→PERM**（唯一干净候选）。**一次一变量**：本轮只执行 ssr 一项；②capital_flow KILL／③三项 KEEP／④blocked_exit／⑤penetration 仍逐项待裁，未执行。
+- **为什么 ssr 是干净候选**：B7 七项 graduation_criteria 实读（§26.2），仅 ssr 自述「**无独立毕业门** — 先验分布采集」，是给未来 RFC-062 G2-2 合规拒单门实盘化提供触及率分布的**原料面**，不是一道要裁决的门；notes 2026-09-26 已裁「达标≠转正/接线，给 READY 反而造永不结案的假待裁项」。本次重分类把该裁定**正式固化**为 PERMANENT_MEASURE，非新结论。
+- **与 blanket PERM 的区别**：§26 已证伪 B7 一刀切前提（5/7 带预注册毕业门＝活实验），blanket PERM 会洗白 capital_flow FAIL_INTERIM 负结果＋抹掉 4 活假设 ⇒ HALTED。ssr 单独 PERM 不触及其余六项，**不洗白任何负结果**。
+
+### 27.2 精确变异（1 文件 28 insertions/4 deletions）
+
+app/playbook/shadow_registry.py ssr_shadow_daily（:2000-）：
+- graduation_criteria → `PERMANENT_MEASURE: …` 前缀＋**原判据逐字留档**（「无独立毕业门 — 先验分布采集…供 RFC-062 G2-2 引用」）。
+- **新增** no_adjudication_reason=`PERMANENT_MEASURE: …`（堵 refresh_counts :5364 机械迁 READY 提升门：`status==OBSERVING and not no_adjudication_reason`）。
+- last_evaluated 2026-09-01→**2026-11-29**（记治理决定日，非新读数）。
+- verdict_history **追加** {2026-11-29, PERMANENT_MEASURE}，**BACKFILL_DONE（2026-09-01）逐字保留**。
+- notes 追加结案段（**原文逐字保留**，含 2026-09-26 真 n 读数与 2026-11-07 复算 191 行/56 日期）。
+- **status 维持 OBSERVING**；config_key=None/min_n=30/created=2026-08-02/data_path/eval_script **逐字不动**；无 eval_on_demand/stale_expected 字段（默认 False，未新增）。
+
+### 27.3 安全核实（PERM 零生产副作用）
+
+- **无词典条目**（shadow_lexicon grep=0）、**无 ADJUDICATED 条目**（grep=0）⇒ **注册表唯一变异**，不触一致性哨兵（lexicon 只迭代 SHADOW_LEXICON.items()，本项无条目）。
+- **消费方**：仅 scripts/kr3_runup_shadow.py:125 注释＋scripts/ssr_shadow_daily.py 自身；无任何生产路径读注册表 status ⇒ PERM 零生产副作用。
+- **采集不停**：cron `25 6 * * 2-6 scripts/ssr_shadow_daily.py`（crontab 第255行）维持，PERM≠停采；**eval 写库**（scripts/ssr_shadow_daily.py:103 UPDATE）⇒ 按副作用纪律**不整跑**，真 n 走只读 SQL（2026-11-07 复算 191 行/56 日期≥30，本轮未重跑 eval/未触 DB）。
+- **check_mounting**：①eval 经 cron 在挂⇒不报悬空；②data_path `.db` 型跳过超龄⇒**ssr 命中=0**（总 6 属其他项）。
+
+### 27.4 验证门全过
+
+- a py_compile rc0。
+- b 探针（/tmp/ssr_probe_1129.py）：ssr=OBSERVING∧graduation_criteria/nar 均 PERMANENT_MEASURE 前缀∧last_evaluated=2026-11-29∧verdict_history[-1]=PERMANENT_MEASURE∧BACKFILL_DONE 保留∧config_key/min_n/created/data_path/eval_script 逐字∧notes 原文保留＋结案追加。
+- c KR4 分桶（/tmp/ssr_buckets_1129.py，pristine=cd04919ab）：**OBSERVING 67→67／activePERM 20→21／core_open 5→5**（ssr 非 core7⇒不腾核心名额，腾 1 非核心 OBSERVING 名额；activePERM＝OBSERVING∧nar PERMANENT_MEASURE）。
+- d 一致性哨兵 **0 矛盾**（ssr=0）。
+- e check_mounting ssr=**0**（总 6 属其他项：budget_p3_sizing/confidence_tier_gate/instruction_conflict/backfill_fidelity_probe/us_overnight/da_event_preexecute）。
+- f 8 文件基线 **48 passed/0 failed**。
+- g config/cron 实读未动（crontab **461**，ssr 第255行在挂）。
+- **既有失败诚实披露**：test_shadow_mounting_batch_a::test_batch_a_items_no_longer_dangle 1 失败＝budget_p3_sizing（＋confidence_tier_gate）超龄 22 天悬空；pathspec 限定 stash 隔离 shadow_registry.py 后 pristine HEAD 复跑**同失败**实证（stash 期间他人 WIP 38 未触碰，pop 后 ssr PERM 恢复，WIP 39→提交后 38）⇒ 与本轮无关属另项累积本轮不修。
+
+### 27.5 诚实底线 / 未验证 / 回滚
+
+- **诚实底线**：ssr PERM＝治理重分类（测量基建固化），**非盈利结论**；不腾核心名额（ssr 非 core7）；总体 KR4 ≤5 合规**仍未成立**（OBSERVING 67 远超 5），最终判属用户官方结算。
+- **未验证/未做**：B7 ②–⑤ 未执行（逐项待裁）；eval 未整跑（写库纪律）；真 n 沿用 2026-11-07 只读复算未本轮重算；仓外周检 skill 未直读；budget_p3_sizing/confidence_tier_gate 悬空＝既有另项未修。无重启（live 路径不消费 ssr status）；DB 未触/无订单/LLM/OpenD/拉数据；他人 WIP 38 未触碰未提交。
+- **回滚**：git revert 本 commit（1 .py＋DEB＋handoff）；ssr 数据/cron 未删/config 未动/采集未停。
+- **凭据**：/tmp/ssr_probe_1129.py＋/tmp/ssr_buckets_1129.py（pristine 67/20/5→patched 67/21/5 ALL_BUCKET_GATES_PASS）；git diff shadow_registry.py 28/4；8 文件 48 passed；stash 隔离复跑；crontab 461 实读。本节纯追加（§0–§26.5 逐字不动）＋handoff prepend。执行前 HEAD cd04919ab。

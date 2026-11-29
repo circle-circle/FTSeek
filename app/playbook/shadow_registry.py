@@ -2009,14 +2009,30 @@ REGISTRY: list[ShadowItem] = [
         data_path="data/ftseek_us.db (playbook_instructions.raw_instruction_json.ssr_shadow)",
         config_key=None,
         min_n=30,
-        graduation_criteria="无独立毕业门 — 先验分布采集: SHORT 指令日标记累计≥30 后, "
+        graduation_criteria="PERMANENT_MEASURE: SSR 触及率先验分布采集测量基建 (供 RFC-062 G2-2 "
+                            "合规拒单门实盘化设计引用), 无毕业门、无自动转生产路径; 标记累计≥30 早已达标 "
+                            "(2026-11-07 只读 SQL 复算 191 行/56 日期), 达标≠转正/接线 (notes 2026-09-26 裁定, "
+                            "本次重分类固化)。原判据留档: 无独立毕业门 — 先验分布采集: SHORT 指令日标记累计≥30 后, "
                             "实盘化前供 RFC-062 G2-2 合规拒单门设计引用 (触及率分布)。",
         eval_script="scripts/ssr_shadow_daily.py",
         created="2026-08-02",
-        last_evaluated="2026-09-01",
+        last_evaluated="2026-11-29",
         verdict_history=[{"date": "2026-09-01", "verdict": "BACKFILL_DONE",
                          "evidence": "体检发现悬空 (标记停在 7/31): 补挂 cron 25 6 * * 2-6 + "
-                                     "回填 8/25-8/31 共 16 条标记 (3 触及: 8/25×1, 8/31×2 含 PCG)"}],
+                                     "回填 8/25-8/31 共 16 条标记 (3 触及: 8/25×1, 8/31×2 含 PCG)"},
+                        {"date": "2026-11-29", "verdict": "PERMANENT_MEASURE",
+                         "evidence": "DEB-20261129 §27 (用户裁「批准 继续」=批准纠正后 B7 逐项第①项, 唯一干净候选): "
+                                     "重分类为永久测量基建。依据: 判据自述「无独立毕业门 — 先验分布采集」, 是给未来 "
+                                     "RFC-062 G2-2 合规拒单门实盘化提供触及率分布的原料面, 不是一道要裁决的门 "
+                                     "(notes 2026-09-26 已裁「达标≠转正/接线」, 给 READY 反而造永不结案的假待裁项); "
+                                     "真 n 早已达标 (2026-11-07 只读 SQL 191 行/56 日期≥30)。采集不停: cron 25 6 * * 2-6 "
+                                     "维持 (PERM≠停采), eval 写库纪律不变 (不整跑, 真 n 走只读 SQL); status 维持 OBSERVING, "
+                                     "PERM 不占 KR4 实验名额 (refresh_counts 不再机械迁 READY)。腾 1 非核心名额 "
+                                     "(ssr 非 core7, activePERM 20→21, OBSERVING 67/core_open 5 不变); 总体合规仍未成立, "
+                                     "最终判属用户官方结算。原判据留档于 graduation_criteria。"}],
+        no_adjudication_reason="PERMANENT_MEASURE: SSR 触及率先验分布采集测量基建 (供 RFC-062 G2-2 "
+                               "合规拒单门实盘化设计引用), 无毕业转硬闸路径; 未来 G2-2 门实盘化须另立 RFC "
+                               "+ 预注册 + 用户批准, 不自动消失 (DEB-20261129 §27, 2026-11-29 用户裁「批准 继续」)。",
         notes="计数口径同 gap_chase_gate (DB 内标记, 注册表不计数, eval 现算); "
               "脚本自带 MarketDataRouter 拉日K, 盘后任意时点可跑。"
               "📐**真 n 读数 2026-09-26 (RFC-109⑤-B, 只读 SQL 复算)**: 注册面显示 n=0 "
@@ -2035,7 +2051,15 @@ REGISTRY: list[ShadowItem] = [
               "(json_key 点号嵌套), 同期改同函数必冲突; ③现设计 (eval 现算 + notes 记真读数) "
               "已能让读数可见。⇒ 处置 = 留痕真读数, 不动计数器/不加轴/不改 status。"
               "2026-11-07 周六周检复查复算: **191 行 / 56 个日期 (≥30)** 仍达标, 上述裁定不变 "
-              "(本项仍不迁 READY)。",
+              "(本项仍不迁 READY)。"
+              "〔2026-11-29 重分类 (DEB-20261129 §27, 用户裁「批准 继续」=批准纠正后 B7 逐项第①项): "
+              "→ PERMANENT_MEASURE。本项是 B7 七项中唯一「无独立毕业门」的真测量基建 "
+              "(其余 5/7 带预注册毕业门=活实验, blanket PERM 已 HALTED); 2026-09-26「达标≠转正/接线」"
+              "裁定由本次重分类正式固化: 不造永不结案的假待裁项, refresh_counts 不再机械迁 READY。"
+              "采集不停: cron 25 6 * * 2-6 维持 (PERM≠停采), eval 写库纪律不变 (不整跑, 真 n 走只读 SQL)。"
+              "status 维持 OBSERVING (PERM 不占 KR4 实验名额); 腾 1 非核心名额 (activePERM 20→21, "
+              "OBSERVING 67 不变, core_open 5 不变); 总体 KR4 ≤5 合规仍未成立, 最终判属用户官方结算。"
+              "回滚: git revert 本 commit。〕",
     ),
 
     # ── DEB-20260903 议题二后续 (2026-09-03 用户裁"A") — 三登记之①注册表本体;
