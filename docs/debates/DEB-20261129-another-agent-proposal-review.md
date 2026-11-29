@@ -933,3 +933,50 @@ framing 不准确，§13.3「推荐路径甲」过于乐观，须勘误。** 零
 - **未验证/未做**：仪表修复**未改代码**（呈裁）；生产 latest.json **未刷**（仍是 11-13 产物，避免写假 False）；control 回放**未跑**；多日 day 轴**未攒**；post-fee 经济**未评**；注册表**零写入**；无 app/config/.env/注册表/crontab 改动、无重启、无订单/LLM/OpenD/拉数据；DB 未触（验收器 db_writes=False）。他人 WIP（38 项）未触碰未提交。
 - **回滚**：`git revert` 本 commit（纯 .md，无服务回滚）。
 - **呈裁（累积 §13.4 五项＋§14.4 ask6/7＋§15.3）**：新增 **ask8＝批准验收器去 status 仪表修复**（最小 diff，零生产行为变更，零安全覆盖损失）→ 修后重跑（带 control）→ 获批刷生产产物 → 接 cron 防再停摆；canary 毕业仍须 day 轴＋post-fee，非本批可结。
+
+## 17. fee_gate 终裁就绪取证（2026-11-29 续批，只读重分析现有 405 行）：fee_floor 费用因果机制被证伪——blocked/kept 净差 ~106% 来自 gross 选择而非费用；§269 恢复条件未达；建议结案负结果腾 KR4 名额（呈裁非执行）
+
+### 17.1 结论（先给判断）
+
+- 承接用户「继续」→ 兑现 §15.3「fee_gate ripe(n405)→预注册终裁自然闭轴」的取证。**只读重分析现有 `data/fee_gate_shadow.jsonl` 405 行／47 日（09-21→11-25）**，零新采集／零生产 evaluator 跑／零生产写／零付费／DB 未触。
+- **核心发现：`fee_floor_cost_guard` 的费用因果机制被数据证伪**。notional<4000 门 blocked(n108) vs kept(n297) 净期望差 −$11.56/笔，**gross 选择贡献 105.9%**（blocked gross −$13.02 vs kept −$0.77），**费用分量反而抵消**（blocked 绝对费用 $4.19 < kept $4.87）。高 fee_bps（12.10 vs 8.87）纯是小名义额分母效应，非更高绝对费用。
+- **§269 恢复条件（「高费桶净期望显著为负 ∧ 误杀可控」）未达**：日聚类 gap t=−1.285、95%CI[−49.11,+10.22] 含 0、MDE80=$42.38≫观测差（欠功效）；双窗口不稳（W1 blocked n9 gap−2.99／W2 n99 gap−6.54）；误杀 74.1%（80/108 blocked 是净赢家）。
+- **取舍建议（呈裁非执行）**：`fee_gate_enforce=true` **不正当**→维持 false（零变更）；该费用假设可**结案负结果**（机制证伪，攒更多 n 也救不了费用因果）⇒ 自然闭轴腾 1 KR4 名额（§15.3 推荐现有了证据）。结案=KILLED/退役须用户裁＋六面审计。若想把 notional 当**选择规则**（非费用）另立假设，须另预注册＋攒功效，与本费用假设无关。
+
+### 17.2 取证（只读，`/tmp/fee_gate_readiness_1129.py`）
+
+- **gross/fee 分解（因果机制检验）**：net=realized_pnl−fees_est。blocked: gross−13.016／fee4.187／net−17.203／avg_notional$3459.73；kept: gross−0.774／fee4.865／net−5.639／avg_notional$5483.09。net_gap−11.564 = gross_gap−12.242 − fee_gap−0.678。**gross_gap/net_gap=105.9%**；fee_gap 为负（blocked 付更少绝对费）⇒ 费用非但不是净差成因，反而轻微抵消。
+- **费用致胜→负翻转率近同**：blocked win_gross80.56%→win_net74.07%（flip6.48pp）；kept 84.85%→78.79%（flip6.06pp）。费用对胜率的侵蚀两桶几乎相同⇒「费用吃掉小名义额边际」不成立。
+- **日聚类 blocked net<0**：26 个有 blocked 的日，等权日级 mean−21.31／SD54.74／SE10.73／**t=−1.986**（df25 双侧5%临界2.060⇒**双侧不显著**，单侧显著）。比 trade-level 点估计 −17.20 更弱。
+- **日聚类 blocked-vs-kept gap**：24 个双桶日，日级 gap mean−19.45／SD74.15／SE15.14／**t=−1.285**，95%CI[−49.11,+10.22]**含0**；**MDE80=2.8·SE=$42.38**≫观测差⇒欠功效，不能宣称显著 gap。
+- **双窗口稳定性**（47 日按中位日 10-22 切）：W1(09-21→10-22) blocked n9 net−3.62／kept n165 net−0.63／gap−2.99；W2(>10-22→11-25) blocked n99 net−18.44／kept n132 net−11.89／gap−6.54。blocked 样本 W1 极小(n9)、效应集中 W2、gap 跨窗不稳。
+- **误杀**：blocked n108 中净赢家 80（74.1%）、净输家 28；赢家净和+$1211.16（被门杀掉）、输家净和−$3069.05、最差单笔−$383.64。负期望全由少数尾损驱动（负偏斜），门以杀 4 赢家换避 1 输家。
+
+### 17.3 对 §269 恢复条件逐条判定
+
+- 「执行费率校准」：本批未做（属执行侧遥测，DEB-20261112 §238 的 19 例 reprice 跨线归因，独立工程）。
+- 「高费桶净期望**显著**为负」：日聚类 gap 不显著（CI 含 0）、blocked net<0 仅单侧显著双侧不显著⇒**未达「显著」**。
+- 「误杀可控」：74.1% 赢家被杀⇒**高误杀，「可控」存疑**。
+- **附加（机制层）**：即便不看显著性，费用因果本身被 gross 分解证伪⇒恢复 fee_gate 以「省钱」为由**无据**。
+
+### 17.4 取舍建议（呈裁，未执行）
+
+- **维持 `fee_gate_enforce=false`**（零变更，不恢复）。
+- **结案负结果腾名额**：费用假设机制证伪＋欠功效＋误杀高⇒继续攒样边际信息价值低（机制错，n 再大也救不了费用因果）。建议用户裁 **KILLED/结案**（保留 405 行留档不删），自然闭轴腾 1 KR4 名额（兑 §15.3「以结案非放弃腾位」）。**退役走六面**（skill r1/six-surface-zero-ref）：核 fee_gate_shadow 消费方（admission.py record-only／fee_gate_shadow_report／shadow_board／推送）→停 cron→观察→退役。
+- **不原地改门限凑显著**：notional<5000 门 gap 更小（blocked n189 −10.57 vs kept n216 −7.10，gap−3.47），price_lt_1 blocked n0；换门限是另一假设须另预注册，非本批。
+- **若留作选择规则**：notional 低⇒gross 差 是真实观察，但作为**选择假设**（非费用）须另立 RFC＋预注册＋攒到 MDE80 内＋双窗口稳＋误杀可控，且与 KR1「DA 整体净负」一致（全桶 net<0，baseline−8.72）——选掉差桶不改变 DA 整体亏损性质。
+
+### 17.5 诚实局限
+
+- **observational**（产物 decision_boundary 明写「data is observational」）：gross/fee 分解强烈证伪费用机制，但观察数据不能定因果；blocked 桶 gross 差可能含价格/选样混杂（低名义额≈低价股）。
+- **欠功效**：gap MDE80=$42.38，n405/47日（双桶日仅24）不足以80%功效检出观测差；「不显著」部分是功效问题，但**机制证伪是结构性的**（不依赖更多 n）。
+- **日聚类用等权日级**（每日 one obs）；加权聚类或 trade-level 会略异，但不改 gross 选择主导结论。
+- **本批是只读重分析现有行**，非生产 evaluator 重跑/非正式终裁回放；正式终裁决定＋任何生产 replay/注册表变更须用户裁。
+
+### 17.6 凭据 / 验证 / 未验证 / 回滚
+
+- **凭据**：`/tmp/fee_gate_readiness_1129.py`＋`.log`（gross/fee 分解、日聚类 t、双窗口、误杀、MDE80）；`data/fee_gate_shadow.jsonl`（405行/47日，只读）；`data/fee_gate_shadow_latest.json`（n405 baseline−8.72/fee9.48bps，gates notional<4000 blocked n108−17.20/kept n297−5.64，mt11-27T22:45Z）；注册表 `app/playbook/shadow_registry.py:3120-3145`（graduation_criteria「10/11 双窗口回放终裁」/min_n30/distinct:trade_id/eval_on_demand=False/intent=fee_floor_cost_guard）；DEB-20261112 §238/§269（fee_gate_enforce=false 11-06＋恢复条件）。本节纯追加（§0–§16.5 逐字不动）；handoff prepend。
+- **验证**：探针实跑 rc0 与 log 一致（gross_gap/net_gap=105.9%，fee_gap−0.678，日聚类 gap t−1.285 CI含0，MDE80$42.38，误杀74.1%，flip6.48/6.06pp）；net=gross−fee 逐桶恒等式核过；DEB git diff 纯追加删除行=0、handoff prepend。
+- **未验证/未做**：执行费率校准**未做**；正式终裁回放**未跑**（须用户授权）；fee_gate_enforce **未改**（维持 false）；注册表**零写入**/无 KILLED/无退役；六面**未跑**（退役须裁后）；无 app/config/.env/注册表/crontab 改动、无重启、无订单/LLM/OpenD/拉数据；DB 未触。他人 WIP（38 项）未触碰未提交。
+- **回滚**：`git revert` 本 commit（纯 .md，无服务回滚）。
+- **呈裁（累积）**：新增 **ask9＝fee_gate 费用假设结案负结果（KILLED/退役走六面）腾 1 KR4 名额**，维持 fee_gate_enforce=false；与 §15.3 一致但现有了机制证伪证据。execution_tca Phase0→PERM（§15.3）仍独立待裁。
