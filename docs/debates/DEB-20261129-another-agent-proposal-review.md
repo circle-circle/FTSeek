@@ -1387,3 +1387,21 @@ app/playbook/shadow_registry.py :5418-5430 替换为（净 ~+8 行，执行时�
 - **凭据**：/tmp/ask7_probe_1129.log（修前 16 项基线＋内联模拟仅 esw 0→4＋磁盘真值 4 元组＋KR4 分桶 68/20/5＋check_mounting esw=0）；代码逐字 :5418-5430/:5346-5348/:4476-4500；config:1137 实读；词典/ADJUDICATED grep rc=1；tests grep（写方测试无 buggy 0 依赖）。本节纯追加（§0–§24.3 逐字不动）＋handoff prepend。取证前 HEAD 3cdf2a701。
 - **验证**：探针实跑（未调 refresh_counts）；数据 4 行实读；DEB git diff --numstat 删除=0、grep -c '^-[^-]'=0；handoff prepend。
 - **未验证/未做**：diff **未应用**；新单测**未写未跑**；修后探针**未跑**（执行时跑）；注册表/flag/config/app/cron **零改动**；无重启；DB 未触/无订单/LLM/OpenD/拉数据。他人 WIP（38 项）未触碰未提交。呈裁：**ask7**＋后续 Tier1（B7→PERM＋ticket KILL＋esw KEEP）/s1+thesis/Tier4 lexicon/ask9 层 2 仍逐项待裁。
+
+### 25.6 ask7 执行记录（2026-11-29 17:32 CST，用户「批准 ask7」＝批准推荐顺序第三项）——distinct: 分支复合键修复已应用＋验证门 a–e 全过；esw 计数 0→4，其余 15 项逐字不变，KR4 算术不变（本项不腾名额）
+
+> 承接用户「批准 ask7」。按 §22.6 推荐顺序与「一次一变量、每项独立批准」，本轮执行**第三项 ask7**（§25.2 预案原文应用）；Tier1/s1+thesis/Tier4/ask9 层 2 仍逐项待裁。
+
+- **精确变异（2 文件）**：① app/playbook/shadow_registry.py `distinct:` 分支（:5418-5430）按 §25.2 原文应用，git diff --numstat 实测 **12 insertions/1 deletion**（预案「~+8」为估计，实测净 +11，诚实披露）；复合键解析 `_compound`/`_fields`，复合行缺任一键字段跳过不伪造样本，标量分支含 `seen.discard(None)`/warning 逐字保留；`distinct_where:`/`where:`/`where_nonempty:`/`json_key:`/目录/固定键/`.json` 分支零改动。② 新文件 tests/test_shadow_registry_compound_distinct.py（**8 测试**：契约钉/4 元组/去重/缺字段/坏行空行/标量回归/单字段括号/非 jsonl `.json` 固定键回归）。注册表条目/判据/min_n/count_mode/状态机/词典/config/cron 全不动。
+- **验证门 a–e 全过**：
+  - a. py_compile 2 文件 OK。
+  - b. 修后探针（/tmp/ask7_after_probe_1129.log，**不调 refresh_counts**）：esw＝**4** ∧ 其余 15 distinct 用户逐项＝修前基线（**ALL_MATCH=True**）；esw status=OBSERVING 不变（4<20 无迁移）。
+  - c. 新单测 8＋8 文件基线 48＋写方 test_exit_session_window_shadow 22＝**78 passed/0 failed**（/tmp/ask7_tests_1129.log）；修前 pristine 8 文件基线 48 已先跑确认（/tmp/ask7_baseline8_1129.log）。
+  - d. KR4 分桶探针不变：OBSERVING **68**/PERM **20**/core_open **5**；check_mounting esw 命中＝0（总 6 属其他项）。
+  - e. config:1137 `exit_session_window_shadow_enabled: true` 实读未动；写方/报表 git status clean；crontab **461** 行不变（esw cron＝0，eval_on_demand）。
+- **既有失败诚实披露**：test_shadow_mounting_batch_a::test_batch_a_items_no_longer_dangle 1 失败＝budget_p3_sizing 产出超龄悬空；pathspec 限定 git stash 隔离 shadow_registry.py 后 pristine HEAD 复跑**同失败**实证（stash 期间 WIP＝38 未触碰，pop 后 diff 12/1 恢复、新测试文件在）⇒ 与 ask7 无关属另项累积本轮不修（一次一变量）。
+- **零生产副作用**：`_count_samples` 仅治理测量层消费，live 交易路径不 import；无重启（治理消费方 fresh read）；DB 未触/无订单/LLM/OpenD/拉数据；采集不停（config＝true/写方不动）。
+- **凭据**：/tmp/ask7_probe_1129.log（修前）＋/tmp/ask7_after_probe_1129.log（修后 ALL_MATCH）＋/tmp/ask7_baseline8_1129.log（48）＋/tmp/ask7_tests_1129.log（78）；git diff 12/1；stash 隔离复跑；config:1137/crontab 461 实读。本节纯追加（§0–§25.5 逐字不动）＋handoff prepend。执行前 HEAD 6e0795099。
+- **验证**：py_compile rc0；探针逐字；78 passed；stash 隔离；DEB git diff --numstat 删除＝0、grep -c '^-[^-]'＝0；handoff prepend。
+- **未验证/未做**：Tier1/s1+thesis/Tier4/ask9 层 2 **未执行**（逐项待裁）；esw 4/20 远未达门（**修计数≠毕业≠盈利**）；总体 KR4 合规未成立结论不变；仓外周检 skill 未直读；budget_p3_sizing 悬空＝既有另项未修。
+- **回滚**：git revert 本 commit（1 .py＋1 新测试＋DEB＋handoff）；数据未删/config 未动/采集未停。

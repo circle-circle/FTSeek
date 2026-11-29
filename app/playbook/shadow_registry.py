@@ -5417,12 +5417,23 @@ def _count_samples(s: ShadowItem, base) -> int | None:
         try:
             if s.count_mode.startswith("distinct:"):
                 fld = s.count_mode.split(":", 1)[1]
+                # 2026-11-29 ask7: 复合键 "(a,b,c)" 解析为字段元组 (此前整串当单字段名 ⇒ 恒 0);
+                # 标量路径逐字保留; 复合行缺任一键字段 ⇒ 跳过不伪造样本。
+                _compound = fld.startswith("(") and fld.endswith(")")
+                _fields = [f.strip() for f in fld[1:-1].split(",")] if _compound else [fld]
                 seen = set()
                 for _line in open(p, encoding="utf-8"):
                     if not _line.strip():
                         continue
                     try:
-                        seen.add(_j.loads(_line).get(fld))
+                        _r = _j.loads(_line)
+                        if len(_fields) > 1:
+                            _key = tuple(_r.get(f) for f in _fields)
+                            if any(v is None for v in _key):
+                                continue
+                            seen.add(_key)
+                        else:
+                            seen.add(_r.get(_fields[0]))
                     except Exception:
                         _log.warning("jsonl parse failed", exc_info=True)
                         continue
