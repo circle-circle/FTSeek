@@ -478,3 +478,75 @@ n=0**（含 11-27 下午盘）⇒ 与补丁效力一致。样本仅 ~1.5 个交�
   无 app/config/.env.us/注册表/crontab 改动，无重启，无订单/LLM/OpenD/拉数据。
 - **回滚**：`git revert -m 1 cf08f1c7e`（main，纯 SSOT 对齐，运行服务不受影响）；
   本节 `git revert` 本 commit（纯 .md）。
+
+### 11.6 勘误：RFC-163 状态（纠正 §11.3「现役」表述）
+
+- §11.3 把 RFC-163 列为「现役 RFC 覆盖」**有误**。核实 `docs/decisions/` 文件头：
+  **RFC-163 = rejected**（2026-10-23 用户裁「暂不立项；留档，不加代码/cron/字段」；
+  OKR-2026-11 KR5 原文亦确认「RFC-163 未立项，不作为 live 前置」）。
+- 准确表述：成本/执行杠杆由**已实施**的 RFC-152（Phase0 只读 TCA 台账+点差/报价年龄影子）/
+  RFC-153（FADE_SHORT 开盘禁追门，SIM 启用）/ RFC-185（re-price 报价陈旧度门，SIM 2026-11-06）覆盖；
+  **RFC-163（通用入场滑点影子）已被裁 rejected，非现役**。
+- 含义修正：open→exec +36.3bps 段中 FADE_SHORT 追价（planned_to_exec 162bps）归 RFC-153、
+  陈旧报价归 RFC-185；残余 PULLBACK_LIMIT 滑点（89.56bps）**无现役影子覆盖**（163 被拒），
+  但重提须**新证据推翻原拒裁**（原拒因：剂量反应非单调/中位近零/尾损主导/102 缺字段/10bps 恰 t 峰值），
+  仍 gated——by rejection，非 by active coverage。§11.3「无新解锁盈利杠杆」结论不变，理由表述以此为准。
+
+## 12. KR1 11-30 结算就绪核查（2026-11-29 续批，只读预览 as-of 11-27，非官方结算）
+
+> 明天 11-30（周一 ET 交易日）是 §5 结算日，**不顺延**。本节用 §12.7 唯一取数入口判分器
+> 以最新已完成 ET 交易日 11-27（感恩节 11-26 休市、11-27 半日、11-28/29 周末）取**结算前预览**，
+> 核装置/数据/判据就绪。**不是**官方 11-30 结算，不预判/不替代明天读数。
+
+### 12.1 装置就绪（PASS）
+
+- 契约测试 `tests/test_okr_2026_11_scoring.py` **52 passed**（OKR §12.7 记 46 例，现已增至 52，全绿）。
+- `okr_2026_11_scoring.py --as-of 2026-11-27 --json` rc0，`warnings=[]`，fail-close 完好。
+- A9/A10 双口径并列：`a9_excluded_n=0`、`a10_excluded_n=0`（KR5 双口径满足）。
+- 字段覆盖 100%：gross/fee/net `missing_n=0`、KR2 `mfe_missing=0`（≥95% 数据质量门满足）。
+
+### 12.2 预览读数（as-of 11-27，官方明天 as-of 11-30 会纳入周一新已平行）
+
+- **KR1 主口径**（DA·≥11-01·A9 干净）：**n=147≥120**（功效足）；毛 **−21.00** / 费 **+9.66** /
+  净 **−30.66 bps/笔**；日聚类 mean −53.92、t −1.775、**MDE80=85.09**、CI80 **[−92.84, −14.99]**
+  含0=**false**；verdict **NOT_MET**（点估计 ≤0）。
+- **不回归 nuance**：净 −30.66 低于前进基线 −2.25 达 28.41bps，但 **28.41 < MDE80 85.09 ⇒ 不可分辨**，
+  判分器原文「不得宣称已回归」。（vs 0 显著为负 ≠ vs −2.25 基线可分辨，两比较不同。）
+- **§12 P1 cohort 拆分**（方案 B，11-17 模型切换）：pre（qwen3.7-max）n107 净 −27.07 CI[−46.34,−15.11]
+  含0=false 功效足；post（qwen4-max）**n40<120** 净 −42.18 CI **[−205.64, +12.78] 含0=true** 功效不足。
+- **KR2 MET**：死单率 **21.77% ≤23.0%**（margin +1.23pp，A11 落库 mfe_pct<0.3，mfe_missing=0）；
+  死单笔均 −95.80 vs 活单 +9.52。
+- **KR5**：warnings=[]、`kr5_disclosure_complete=true`。
+- **structure 尾部**：OVERNIGHT_GAP_STOP n11 **−$2508.65**（−572.84bps）最大出血、SL_INITIAL n14 −$1503.35；
+  SL_TRAIL_LOCK n38 +$1143.65、SL_BREAKEVEN n65 +$555.33。尾部族入场/出场修法已被 C11/C12/C14/C15/C16/C17 终局证伪。
+
+### 12.3 结算 vs pivot 区分（不得混淆）
+
+- **§5 11-30 结算不顺延**：`section12.settlement.deferred=false`，原文「§12.6：§5 未被 §12.4 裁决顺延，
+  agent 不得类推」；`pivot_ruling.settlement_date_deferred=false`。
+- **§6 pivot（三选一）顺延**：`pivot_ruling.ruled=B`（2026-11-18）、`pivot_population=post`、
+  `defer_to=post_n_ge_120_or_dec_kickoff_whichever_first`、`threshold_changed=false`；
+  post_projection gate_date_range **[12-14, 12-21]**、planning **12-21**（post 速率 5.0/日 vs 整窗 7.74/日并列）。
+- 即：明天照常结算（KR1 未达标如实报），换类别三选一留到 12-21（post n40<120 功效不足）。
+
+### 12.4 预期 11-30 结论（预览，非官方）
+
+- 按当前数据明天 §5 结算：**KR1 未达标**（点 ≤0 且功效足，属§5「未达标」非「不算失败」）；
+  KR2 MET；KR5 零违规；不回归 **不可分辨**（不得宣称已回归）。
+- caliber 注：as_of 仅供评估/外推，**不设 trade_date 上界**，新已平行自动进入重跑 ⇒
+  明天 as-of 11-30 会纳入周一交易；**须确保周一交易结算入库后再跑结算**（settler cron）。
+
+### 12.5 就绪缺口（flag，明天结算前须闭合）
+
+- **KR4 合规判分器不算**：`okr_2026_11_scoring.py` 无 KR4 块；`okr_status.py` 的 KR4 是旧 OKR-2026-09
+  四锁/IC，**与现行 OKR-2026-11 KR4（并行实验≤5）不同源**。注册表原始 `OBSERVING=69`（另 KILLED48/
+  SUPERSEDED4/GRADUATED2）含大量 record-only 测量影子，**≠ KR4「与净期望直接相关并行实验」数**。
+  11/07 已盘点≤5；**明天结算前须 curated 复核当前活跃实验清单≤5**（本 agent 未做该盘点，非判分器可算，
+  不据原始计数断言达标/违规）。§5 达标须 KR4 合规 ⇒ 此为结算前置项。
+
+### 12.6 凭据与回滚
+
+- **凭据**：判分器输出 `/tmp/okr_1129_readiness_1127.json`（as-of 11-27）；契约 52 passed；
+  本节 + §11.6 纯追加（§0–§11.5 逐字不动）；handoff prepend 本条。无 app/config/.env/注册表/crontab 改动、
+  无重启、无订单/LLM/OpenD；DB 全程 mode=ro。
+- **回滚**：`git revert` 本 commit（纯 .md，无服务回滚）。
