@@ -980,3 +980,48 @@ framing 不准确，§13.3「推荐路径甲」过于乐观，须勘误。** 零
 - **未验证/未做**：执行费率校准**未做**；正式终裁回放**未跑**（须用户授权）；fee_gate_enforce **未改**（维持 false）；注册表**零写入**/无 KILLED/无退役；六面**未跑**（退役须裁后）；无 app/config/.env/注册表/crontab 改动、无重启、无订单/LLM/OpenD/拉数据；DB 未触。他人 WIP（38 项）未触碰未提交。
 - **回滚**：`git revert` 本 commit（纯 .md，无服务回滚）。
 - **呈裁（累积）**：新增 **ask9＝fee_gate 费用假设结案负结果（KILLED/退役走六面）腾 1 KR4 名额**，维持 fee_gate_enforce=false；与 §15.3 一致但现有了机制证伪证据。execution_tca Phase0→PERM（§15.3）仍独立待裁。
+
+## §18 fee_gate_shadow 六面零引用审计（ask9 退役前置取证，只读）：非零引用——9 个活跃消费机制命中⇒变异前停止；结案≠退役，两层分离＋staged 路由
+
+承接用户「按建议下一步继续」→ 兑 §17.4/ask9「退役走六面」的**前置审计**（skill r1/six-surface-zero-ref）。本节只读取证＋落档，**零变异**：未停 cron、未写注册表、未改码、未重启、DB 未触。审计结论：**非零引用，命中即停**——证实 §13 A 类判断「闭轴退役≠即时，工程前置是 staged 逐项路由」，且比上轮采集多查出 1 条 Hermes 间接调度与 2 个内置路由强制函数。
+
+### 18.0 目标与边界
+
+- **目标**＝fee_gate_shadow 影子实验族：`scripts/fee_gate_shadow.py`＋`scripts/fee_gate_shadow_report.py`＋`tests/test_fee_gate_shadow{,_report}.py`＋注册表 ShadowItem（:3119-3145）＋cron 两行＋数据产物（jsonl/latest/push_state）。
+- **边界**：生产 admission 的 fee_gate/fee_floor 逻辑独立——`grep -c 'fee_gate_shadow' app/playbook/admission.py`＝0（rc1）⇒本审计不涉生产入场；ask9「维持 fee_gate_enforce=false」与本审计无关。
+- **搜索词**：`fee_gate_shadow`（主字面量）、`fee_gate`（S4/S6 宽词）、`weekly_checkpoint`/`pending_adjudication`（S4 间接链）、`arm_stats`（import 符号）。
+
+### 18.1 六面证据表（skill 合同：面｜精确命令｜命中｜分类/可达性）
+
+| 面 | 精确命令 | 命中 | 分类 / 可达性结果 |
+|---|---|---|---|
+| S1 仓库引用 | `grep -rn 'fee_gate_shadow' app scripts ops tests --include='*.py'`（剔目标定义与族内 import）；`grep -rn 'fee_gate_shadow' app scripts ops tests \| grep -v '\.py:'`；`grep -rl 'fee_gate_shadow' docs data obsidian_vault \| wc -l`；`grep -ln 'fee_gate_shadow' *.py *.yaml *.yml *.json *.toml .env.us .env` | 代码消费 5 处＋历史 1 处；目标定义 4 文件＋ShadowItem；docs/data/obsidian 200 文件；非 py 仅 __pycache__；根级/env 0 | **活跃**：shadow_registry `ADJUDICATED`:762-772（dict 定义 :144，recheck_after 2027-01-31）／shadow_lexicon:183-185／playbook_fee_gate_audit:18 **硬 import arm_stats**／gate_ledger:175 显示映射「费用(P0影子)」／ftseek_weekly_checkpoint:142,159,432（REPO venv 子进程字符串 import）。**历史**：risk_cap_shadow_eval:31 常量 BASELINE_FEE_BPS=9.33＋注释（无活 import）；200 文件（file-level，data/reviews 117/docs/debates 9/docs/decisions 4 主导）；__pycache__ 二进制。**目标定义**：scripts 2＋tests 2＋ShadowItem:3119-3145。admission.py＝0 |
+| S2 crontab | `crontab -l \| grep -n 'fee_gate_shadow'`；`grep -rn 'fee_gate_shadow' /etc/crontab /etc/cron.d/`；`grep -n 'fee_gate_shadow' docs/references/crontab-loop-baseline.txt` | 用户 crontab **2**；/etc 0（rc1）；baseline 0（rc1） | **活跃**：line321 `45 6 * * 2-6` 采集（timeout 300）＋line323 `47 6 * * 2-6` 报表 `--push`（timeout 120），均 venv。/etc 与 baseline 零命中（scope 如命令） |
+| S3 systemd | `systemctl cat ftseek-us \| grep -c 'fee_gate_shadow'`；`grep -rn 'fee_gate_shadow' /etc/systemd/system/ \| wc -l` | 0／0 | 零（scope＝unit 文本＋/etc/systemd/system 递归；服务可读，PID 299974） |
+| S4 Hermes | `grep -c 'fee_gate' /root/.hermes/cron/jobs.json`；`grep -c 'weekly_checkpoint' …`；`grep -c 'pending_adjudication' …`＋stdlib json 解析 | fee_gate 字面量 0（rc1）；weekly_checkpoint **1**；pending_adjudication **1** | jobs.json 可读（139161B，mt11-29 10:03）。**2 条间接活跃调度**：`0e87d094dcdf` 周六周检 `5 9 * * 6` enabled=true→check_fee_gate_shadow()；`4378c93a89e6` 待裁决通知 `15 9 * * 6` enabled=true→pending_adjudication_report.py（读 REGISTRY＋SHADOW_LEXICON） |
+| S5 git hooks | `ls .git/hooks/ \| grep -v '\.sample$'`；`grep -l 'fee_gate_shadow' .git/hooks/{commit-msg,post-checkout,post-commit,pre-commit}` | 0（rc1） | 零（scope＝4 个活跃 hook，samples 排除） |
+| S6 调度/动态字符串 | `grep -c 'fee_gate' app/core/scheduler_core.py`；`grep -n '_load_script_module' app/core/scheduler_core.py`；读 check_mounting:5684-5745／pending_adjudication_report.py／_status:183-215 | scheduler_core 0（rc1）；check_mounting 状态依赖哨兵；pending_adjudication 泛型动态消费 | scheduler `_load_script_module`:2344 分派名单不含 fee_gate（零）。**check_mounting**＝活跃状态依赖消费：OBSERVING/READY∧eval_script∧¬on_demand⇒cron 面/代码面字符串挂载核对＋data mtime 超龄；**KILLED⇒循环跳过（自动路由）**；停 cron 不改状态⇒「悬空观察＋产出超龄」告警。**pending_adjudication_report**＝活跃泛型消费：读 REGISTRY live＋词典＋一致性检查，:215 终态抬升⇒KILLED 自动路由＋一次性终态通知。weekly 子进程字符串 import 与 S4 重叠。.qoder/worktrees 副本＝非活跃快照排除 |
+
+### 18.2 活跃消费机制清单（跨面去重 9 个）与本轮新发现
+
+1. cron:321 采集（S2）；2. cron:323 报表＋推送（S2）；3. weekly_checkpoint check_fee_gate_shadow（S1 代码×S4 调度）；4. pending_adjudication_report 泛型动态（S6×S4 调度，**KILLED 自动路由**）；5. shadow_lexicon 条目＋一致性哨兵（S1，**强制函数**）；6. gate_ledger:175 显示映射（S1）；7. ADJUDICATED:762-772 重看闹钟 2027-01-31（S1）；8. playbook_fee_gate_audit:18 硬 import arm_stats（S1，按需工具无调度）；9. check_mounting 哨兵（S6，**KILLED 自动路由**）。
+
+**本轮新发现（修正上轮采集分类）**：
+- **第二条 Hermes 间接调度**：pending_adjudication（`15 9 * * 6`）上轮未发现；`data/shadow/pending_adjudication_state.json` 重分类——非纯历史，是活跃调度消费方的 dedup 快照（现值 `READY_TO_EVALUATE|False|2027-01-31|AUTO_WATCH`），KILLED 后下轮自动更新，无需手工路由。
+- **词典一致性哨兵＝内置强制函数**（shadow_lexicon.py:296-318）：注册表终态∧词典活跃措辞无终态标记⇒矛盾清单。现词典 conclusion 含「下次重看 2027-01-31」活跃措辞⇒**KILLED 必须同批更新词典终态标记，否则系统自报矛盾**。
+- **报表状态纯数据派生**（fee_gate_shadow_report.py `_status`:183-215）：chain_broken/chain_stale/gate.enforce/n vs MIN_N=30（模块常量），全文件零注册表 import（grep rc1）⇒**KILLED alone 不改报表/周检显示**；停 cron⇒chain_stale⇒CHAIN_STALE。显示层须代码路由，治理结案不能替代。
+- ADJUDICATED dict 名定位（:144）；check_mounting KILLED-skip 语义逐字确认（:5698-5700）。
+
+### 18.3 ask9 精化：治理结案≠工程退役（呈裁，未执行）
+
+**层 1 治理结案（腾 1 KR4 名额）**——用户裁 ask9 后**同批**：① ShadowItem status→KILLED＋verdict note（负结果：§17 机制证伪＋欠功效＋误杀 74.1%；405 行留档不删）；② 词典 conclusion→终态标记（一致性哨兵强制）；③ ADJUDICATED note 更新（摘 2027-01-31 重看闹钟、标终态）。自动路由：check_mounting（KILLED skip）＋pending_adjudication（终态抬升后离 READY 面）。**cron 两选**：(a) record-only 续采（eod_depth_gate §42.4-1 先例「终态续采、停采另裁」）——零代码变更、名额即腾、周检面继续显示活读数（数字真但无终态上下文，终态语境由词典/待裁面承载）；(b) 同步停采——须先/同批路由周检显示，否则每周 CHAIN_STALE/error 线。**建议 (a) 为中间态**：结案腾名额即时，停采与代码退役留层 2 另裁，一次一变量。
+
+**层 2 工程退役（staged，层 1 后＋观察）**：① weekly_checkpoint check_fee_gate_shadow→终态读取或摘调用（**防再破 11-07 修复**：该消费方 10-17→11-07 四周断供刚修好，摘 fee_gate 不路由＝重演断供）；② gate_ledger 显示映射→终态标签；③ playbook_fee_gate_audit arm_stats 硬 import→提取共享模块或随代码退役（最棘手，按需无调度可同批）；④ 停 cron 两行→观察≥1 周检周期（下周六 12-05）无 error/无 stale；⑤ 退役 scripts 2＋tests 2＋ShadowItem 条目（DEB-20261114 §110），数据产物保留。每步＝行为变更⇒影子先行＋落档＋一次一变量＋用户批准。**本节零变异，层 1/2 均未执行。**
+
+### 18.4 凭据 / 验证 / 未验证 / 回滚
+
+- **凭据**：§18.1 表内命令全部实跑（rc 逐条记录）；jobs.json 两条目 stdlib 解析逐字（id/enabled/schedule）；_status:183-215／check_mounting:5684-5745／consistency:296-318／pending:215 代码逐字；200 文件 file-level 计数（breakdown head -12 截断，data/reviews 117 主导）。本节纯追加（§0–§17.6 逐字不动）；handoff prepend。
+- **验证**：S2 line321/323 逐字；S4 fee_gate=0∧weekly=1∧pending=1；admission.py=0；scheduler_core=0；hooks 4 活跃 0 命中；S1 非 py 仅 __pycache__、根级/env 0；DEB git diff --numstat 删除=0、grep -c '^-[^-]'=0；handoff prepend。
+- **未验证/未做**：build_report 全路径未逐行读（仅 _status＋registry import grep）；200 文件未逐行分类（file-level＋主导目录）；obsidian 精确数未单列；层 1/2 任何一步**未执行**；ask9 仍待裁；KR4 超编未收敛结论不变（§12.7）；明天 11-30 KR1 官方结算不受本节影响。
+- **回滚**：`git revert` 本 commit（纯 .md，无服务回滚）。
+- **呈裁（累积）**：ask9 精化为两层（层 1 KILLED＋词典/ADJUDICATED 同批路由＋record-only 中间态；层 2 staged 工程退役另裁）。**ask8（canary 仪表修复）仍建议优先**（零生产风险）。§13.4 五项＋§14.4 ask6/7＋§15.3＋§16 ask8＋§17/§18 ask9 均待用户逐项裁。
