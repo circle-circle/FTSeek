@@ -1255,3 +1255,33 @@ e. **单独再确认后**才刷生产 latest.json（当前仍 11-13 陈旧）；
 - **凭据**：注册表纯读探针（18 项 status/count_mode/eval_on_demand 逐字）；_count_samples `distinct:` 分支代码逐字（fld=row.get 整串复合键⇒None⇒0）；复合键唯一用户 :4442；§13.1-§15.5/§17/§18 既有取证。本节纯追加（§0–§21.6 逐字不动）＋handoff prepend。取证前 HEAD 7578555b4（ask10 执行后未提交，本节与 §21.6 同批提交）。
 - **验证**：注册表探针实跑；distinct 分支逐字；复合键 grep 唯一；DEB git diff --numstat 删除=0、grep -c '^-[^-]'=0；handoff prepend。
 - **未验证/未做**：ask7/ask9/execution_tca/Tier1/Tier4 **任何一项未执行**（全待裁）；注册表零写入；计数 bug 未修；A 类逐项六面本批未重跑（引 11-14 定论）；F5 实验桶精确计数口径未逐条核（B 类是否计入须确认）；仓外周检 skill 本体未直读。无 app/config/.env/注册表/crontab 改动（ask10 cron 除外，已批）、无重启、无订单/LLM/OpenD/拉数据；DB 未触。他人 WIP（38 项）未触碰未提交。
+
+## §23 ask9 层 1 执行记录（2026-11-29 17:07 CST，用户「按建议执行」＝批准推荐顺序第一项）——fee_gate 治理结案三件同批已执行＋验证门通过；KR4 核心开放轴 7→6（仍 >5 合规未成立）
+
+> 承接用户「按建议执行」。按 §22.6 推荐顺序与「一次一变量、每项独立批准」，本轮执行**第一项 ask9 层 1**（fee_gate 治理结案）；execution_tca/ask7/Tier1/s1+thesis/Tier4/ask9 层 2 仍逐项待裁。11-19 先例（注册表 :394）「按建议执行」=批准推荐提案。证据基＝§17 已完成之日聚类 t/MDE80/误杀/双窗口只读重分析（兑 §15.3 毕业门要求，非仅点估计）。
+
+### 23.1 精确变异（三件同批＝一个治理变量，2 文件 30 insertions/12 deletions）
+
+- **① ShadowItem fee_gate_shadow**（app/playbook/shadow_registry.py:3119-）：status OBSERVING→**KILLED**；＋last_evaluated=2026-11-29；＋verdict_history[1]（verdict=KILLED，evidence＝§17 机制证伪 gross 选择 105.9%/费用反抵消 blocked $4.19<kept $4.87＋日聚类 t−1.285 CI[−49.11,+10.22]含0/MDE80 $42.38 欠功效/双窗口不稳 W1 n9/W2 n99/误杀 74.1% 80of108；定性＝负结果治理结案**非统计证明零效应** observational 不能定因果；复活＝notional 当选择规则另立 RFC+预注册+攒功效）；notes 改 record-only 续采＋结案凭据＋层 2 另裁。**collection_retired=False 维持**（判据 KILLED≠停采，:75 设计分离）；eval_on_demand=False/intent=fee_floor_cost_guard/min_n=30/count_mode=distinct:trade_id/graduation_criteria 逐字不动。
+- **② ADJUDICATED["fee_gate_shadow"]**（同文件 :762-）：read_at 2026-10-31→2026-11-29；**recheck_after 2027-01-31→""（摘重看闹钟）**；needs_user=False 维持；note_latest/note 改终态（✅终态＋结案凭据＋复活血路）；历史 10-22 重看注释留档不动＋加 11-29 终态注释。
+- **③ 词典 SHADOW_LEXICON["fee_gate_shadow"]**（app/review/shadow_lexicon.py:183-）：conclusion 改终态标记「**已结案（KILLED, 2026-11-29 终裁, ask9 层 1）**」＋§17 负结果摘要＋复活血路；**删「下次重看 2027-01-31」活跃措辞**（一致性哨兵 :296-318 强制）；cls=AUTO_WATCH 维持（meta_label/overnight 终态先例同型，终态标记⇒合法）。
+- **零其他改动**：config/unified_config.yaml fee_gate_enforce=false（:1894，11-06 用户裁）逐字不动；admission.py 不动（:333 读 config flag 非注册表 status）；crontab fee_gate 2 行（45 6 采集/47 6 报表）record-only 续采不动；数据产物 data/fee_gate_shadow.jsonl 405 行不删。
+
+### 23.2 验证门（全过）
+
+- py_compile 2 文件 OK。
+- 注册表探针：fee_gate status=KILLED∧collection_retired=False∧eval_on_demand=False∧last_evaluated=2026-11-29∧verdict_history[0].verdict=KILLED。
+- ADJUDICATED：read_at=2026-11-29∧recheck_after=''∧needs_user=False。
+- **词典一致性哨兵** check_lexicon_registry_consistency()＝**0 矛盾**（fee_gate 无命中；终态标记=True∧cls=AUTO_WATCH∉_ACTIVE_CLS{WINDOW,NEEDS_USER}）。
+- **check_mounting** fee_gate 命中=0（KILLED⇒:5699 `status not in (OBSERVING,READY)` 循环跳过自动路由）；总 6 条属其他项不变（budget_p3_sizing/confidence_tier_gate/instruction_conflict/backfill_fidelity_probe/us_overnight/da_event_preexecute）。
+- **pending_adjudication 自动路由**：fee_gate 离活跃面（active face=False）；test_pending_adjudication_report 过（KILLED⇒状态变化面「结论已出」一次性抬升，非 READY 待裁）。
+- **KR4 核心开放轴 7→6**：探针 core active=[da_frequency_cap_pivot_shadow/risk_size_tier_shadow/budget_p3_sizing/execution_tca_spread_shadow/entry_confirm_forward/be_half_at_arm_d]＝6（fee_gate 已闭）；**仍 >5，合规未成立**（§15.4），execution_tca 待下一项批准⇒5。最终合规判属用户官方结算。
+- **测试**：registry 结构＋lexicon＋pending＋criteria 共 **39 passed**；test_shadow_mounting_batch_a::test_batch_a_items_no_longer_dangle **1 失败＝既有**（budget_p3_sizing 悬空告警；git stash 隔离 2 文件后 pristine HEAD 复跑**同失败**实证，与 ask9 无关；属另项累积，本轮不修＝一次一变量）。
+- **零生产副作用**：fee_gate_enforce=false 维持（admission 只判不拦写 metrics.would_reject）；live 路径读 config flag 非注册表 status⇒**无重启 needed**（治理消费方 Hermes 周检/脚本每次 fresh read；refresh_counts :5292 跳过非活跃⇒不会回改 KILLED）；DB 未触/无订单/LLM/OpenD/拉数据。
+
+### 23.3 凭据 / 验证 / 未验证
+
+- **凭据**：git diff（shadow_registry.py＋shadow_lexicon.py 合 30 insertions/12 deletions）；注册表/词典/check_mounting/ADJUDICATED 探针实跑；git stash 隔离 pristine HEAD 复跑 mounting 测试证既有失败；config:1894/crontab fee_gate 2 行实读。本节纯追加（§0–§22.7 逐字不动）＋handoff prepend。执行前 HEAD 66e2b89e4。
+- **验证**：py_compile rc0；探针逐字；39 passed；stash 隔离复跑；DEB git diff --numstat 删除=0、grep -c '^-[^-]'=0；handoff prepend。
+- **未验证/未做**：execution_tca/ask7/Tier1/s1+thesis/Tier4/ask9 层 2 **未执行**（逐项待裁）；层 2 staged 工程退役未启动（12-05 周检观察锚点）；budget_p3_sizing 悬空告警＝既有另项未修；仓外周检 skill 本体未直读；KR4 最终合规判属用户官方结算（明天 11-30 KR1）。无重启（live 路径不消费 fee_gate status）；他人 WIP（38 项）未触碰未提交。
+- **回滚**：git revert 本 commit（2 .py＋DEB＋handoff）；cron 未停故无调度回滚；config 未动；数据产物未删。

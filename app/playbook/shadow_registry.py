@@ -764,13 +764,12 @@ ADJUDICATED: dict[str, dict] = {
         #   注记「攒样至 10/11 双窗口回放终裁窗」已过期未裁 ⇒ 转 needs_user。
         #   ⚠️并陈 10-22 新证据: 「$3-5k 名义桶费/毛 2.16」结论已衰减 (9/1 起复测 1.03,
         #   近 11 日该桶净 +$129.72) ⇒ 名义地板类子门的靶面已变, 裁决时须用新口径复算。〕
-        "read_at": "2026-10-31", "recheck_after": "2027-01-31", "needs_user": False,
-        "note_latest": "2026-10-31 10/31 实跑: baseline n=207 净-1.21/笔 WR78.7% 费9.33bps; 各候选门 blocked 组反而更赚 (notional<5000: +7.59 vs -3.12) ⇒ 无可立项门 — 见 docs/decisions/DEB-20261031-shadow-clear.md §二",
-
-        "note": "fee_gate_shadow_latest.json (cron 45 6 产物): baseline n=64, 期望/笔 −$2.48; "
-                "各门 blocked 子集: price<$1 n=2 / 名义<$4k n=2 (exp −$41.6) / <$5k n=4 "
-                "(exp −$20.5) ⇒ 方向对 (被拦更差) 但子样本 2-4 笔太小, 不构成转正证据, "
-                "继续攒样至 10/11 双窗口回放终裁窗。",
+        # 〔2026-11-29 终态结案 (ask9 层 1, 用户裁「按建议执行」): §17 费用因果机制证伪+欠功效
+        #   (MDE80 $42.38)+误杀 74.1% ⇒ KILLED 负结果留档, 摘 2027-01-31 重看闹钟; cron record-only
+        #   续采 (层 2 staged 退役另裁)。见 DEB-20261129 §17/§18/§22.3。〕
+        "read_at": "2026-11-29", "recheck_after": "", "needs_user": False,
+        "note_latest": "2026-11-29 §17 只读重分析 405 行终裁: 费用因果机制证伪 (gross 选择贡献 105.9%, 费用反抵消) + 日聚类 t−1.285 CI含0/MDE80 $42.38 欠功效 + 误杀 74.1% ⇒ 治理结案 KILLED 负结果留档 (非统计证明零效应), 腾 1 KR4 名额; fee_gate_enforce=false 维持 — 见 DEB-20261129 §17/§22.3",
+        "note": "✅终态 (2026-11-29 用户裁「按建议执行」= ask9 层 1): fee_floor_cost_guard 费用因果假设治理结案 (机制证伪+欠功效+高误杀, 405 行留档不删)。cron 45 6/47 6 record-only 续采, collection_retired=False; 层 2 staged 工程退役另裁 (12-05 周检观察锚点)。复活=notional 当选择规则另立 RFC+预注册+攒功效, 与本费用假设无关。",
     },
     "trail_lock_pyramid": {
         "read_at": "2026-10-22", "recheck_after": "", "needs_user": False,
@@ -3119,7 +3118,7 @@ REGISTRY: list[ShadowItem] = [
     ShadowItem(
         id="fee_gate_shadow",
         name="T3 费用 C 影子门槛",
-        status=ShadowStatus.OBSERVING,
+        status=ShadowStatus.KILLED,
         description="费用路径 C 的前向反事实影子: 对 2026-09-20 起入场且已平仓的 "
                     "PLAYBOOK 交易 (trade_date=入场日, 入场门反事实按入场日选样), "
                     "逐笔记录 entry_price/quantity/notional/fees_est/fee_bps/"
@@ -3134,10 +3133,29 @@ REGISTRY: list[ShadowItem] = [
                             "双窗口回放终裁真门槛。样本不足或读数反向时禁止提议转正。",
         eval_script="scripts/fee_gate_shadow.py",
         created="2026-09-20",
+        last_evaluated="2026-11-29",
         current_n=0,
-        notes="cron `45 6 * * 2-6`; 前向汇总落 data/fee_gate_shadow_latest.json。"
-              "$9,950 已被 §十六证伪, 不作为候选; 本影子只并记价格<$1、名义<$4k、"
-              "<$5k 与价格≥$1+名义≥$4k 组合。回滚=删 cron 行+注册条目+两个数据产物。",
+        verdict_history=[{"date": "2026-11-29", "verdict": "KILLED",
+                          "evidence": "§17 只读重分析现有 405 行 (n405/47 日, 双桶日 24): "
+                                      "fee_floor_cost_guard 费用因果机制结构性证伪 — notional<4000 门 "
+                                      "blocked(n108) vs kept(n297) 净期望差 −$11.56/笔, gross 选择贡献 "
+                                      "105.9% (blocked gross −$13.02 vs kept −$0.77), 费用分量反而抵消 "
+                                      "(blocked 绝对费 $4.19 < kept $4.87); 高 fee_bps (12.10 vs 8.87) "
+                                      "纯小名义额分母效应。§269 恢复条件未达: 日聚类 gap t=−1.285 / "
+                                      "95%CI[−49.11,+10.22] 含 0 / MDE80=$42.38 欠功效 / 双窗口不稳 "
+                                      "(W1 n9 gap−2.99, W2 n99 gap−6.54) / 误杀 74.1% (80/108 blocked "
+                                      "是净赢家)。定性: 负结果治理结案 (机制错+高误杀+欠功效 ⇒ 继续攒样"
+                                      "边际信息价值低), 非统计证明零效应 (observational 不能定因果, "
+                                      "blocked 桶 gross 差可能含价格/选样混杂)。复活血路: notional 当"
+                                      "选择规则 (非费用) 另立假设须另预注册+攒到 MDE80 内+双窗口稳+"
+                                      "误杀可控, 与本费用假设无关。见 DEB-20261129 §17/§18/§22.3。"}],
+        notes="cron `45 6 * * 2-6` record-only 续采 (层 1 治理结案≠停采, eod_depth_gate "
+              "§42.4-1 先例; collection_retired=False); 前向汇总落 data/fee_gate_shadow_latest.json。"
+              "2026-11-29 用户裁「按建议执行」= ask9 层 1 治理结案 KILLED (费用因果机制证伪+"
+              "欠功效+高误杀, 负结果留档 405 行不删, 腾 1 KR4 名额)。fee_gate_enforce=false 维持 "
+              "(unified_config.yaml:1894, 零变更); 生产 admission fee_gate/fee_floor 独立不受影响。"
+              "层 2 staged 工程退役另裁 (周检路由→gate_ledger→audit 硬 import→停 cron→观察 12-05 "
+              "周检→退役代码, DEB-20261114 §110)。$9,950 已被证伪不作候选。回滚=git revert 本 commit。",
         eval_on_demand=False,
         intent="fee_floor_cost_guard",
         cross_ref=(),

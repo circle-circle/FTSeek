@@ -182,7 +182,7 @@ SHADOW_LEXICON: dict[str, dict[str, str]] = {
     },
     "fee_gate_shadow": {
         "plain": "按『费用占比 / 名义额』立一道费用门, 把费用吃掉利润的单挡在外面, 划不划算",
-        "conclusion": "10/31 实跑 `fee_gate_shadow.py`: 基线 n=207 净 **−1.21/笔**（WR78.7%, 费 9.33bps）—— 高胜率+负期望 = 少数大亏主导。各候选门 **blocked 组反而更赚**（notional<5000: 被拦 +7.59/笔 vs 留下 −3.12/笔; <4000: +3.71 vs −1.48）⇒ **按这些轴立门会砍掉赚钱的单**, 无可立项门。下次重看 2027-01-31",
+        "conclusion": "**已结案（KILLED, 2026-11-29 终裁, ask9 层 1）** —— §17 只读重分析 405 行: 费用因果机制结构性证伪（notional<4000 门 blocked vs kept 净差 −$11.56/笔, **gross 选择贡献 105.9%**, 费用分量反而抵消: blocked 绝对费 $4.19 < kept $4.87; 高 fee_bps 纯小名义额分母效应）。§269 恢复条件未达: 日聚类 t=−1.285/CI 含 0/**MDE80=$42.38 欠功效**/双窗口不稳/**误杀 74.1%**（80/108 blocked 是净赢家）⇒ 按这些轴立门会砍掉赚钱的单。定性: 负结果治理结案（机制错, 攒更多 n 也救不了费用因果）, **非统计证明零效应**（observational 不能定因果）。fee_gate_enforce=false 维持; cron record-only 续采（层 2 退役另裁）。复活=notional 当**选择规则**（非费用）另立 RFC+预注册+攒功效。见 DEB-20261129 §17/§18/§22.3",
         "cls": "AUTO_WATCH",
     },
     "overnight_exposure_rules": {
