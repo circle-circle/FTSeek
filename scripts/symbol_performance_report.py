@@ -150,6 +150,18 @@ def generate_report(results, dropped=(), days=14, window=None):
             f"样本不足未裁决 (<{MIN_TRADES}笔): {len(dropped)} 组 / {d_trades}笔 / "
             f"PnL=${d_pnl:,.0f} (不计入上方合计)"
         )
+        # 2026-11-30 (复核批): 门槛 ≥MIN_TRADES 在低成交周 (本周 16 笔 / 13 组) 必然全员落榜,
+        #   原来只剩这行"样本不足" → 消费方 (周日综合复盘) 只能写"无法列出 Top 5", 整段零信息量。
+        #   补一张**展示用**表: 不构成裁决、不进合计、判据门槛一字不动。
+        _ordered = sorted(dropped, key=lambda x: (x["total_pnl"], x["symbol"]))[:25]
+        lines.append(f"  └ 展示用·按 PnL 排序 (非裁决, 门槛仍是 ≥{MIN_TRADES} 笔):")
+        for r in _ordered:
+            lines.append(
+                f"     {r['symbol']:<9} {(r['direction'] or '-'):<5} {r['trades']}笔 "
+                f"{r['wr_pct']:>5.0f}% WR PnL=${r['total_pnl']:>9,.0f} avg=${r['avg_pnl']:>7,.0f}"
+            )
+        if len(dropped) > len(_ordered):
+            lines.append(f"     … 另 {len(dropped) - len(_ordered)} 组略")
 
     return "\n".join(lines)
 

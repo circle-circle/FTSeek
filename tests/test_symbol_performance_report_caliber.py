@@ -170,7 +170,13 @@ def test_main_cli_end_to_end(db, fixed_today, tmp_path, capsys):
     assert "(7天主线交易 (2026-08-21 ~ 2026-08-27, 出场日ET))" in text
     assert "样本不足未裁决 (<3笔): 1 组 / 1笔" in text
     assert "US.OPEN" not in text             # 在仓行既不裁决也不报数
-    assert "US.TINY" not in text             # 组级明细只报数, 逐条不列 (口径与旧版一致)
+    # 2026-11-30 (复核批, 用户裁「按建议 1–8 执行」): 原断言 = "组级明细只报数, 逐条不列",
+    #   后果是低成交周 (16 笔/13 组) 该段只剩一行"样本不足", 周日综合复盘的 Top5 段恒空。
+    #   现改为**展示用**逐条 (仅 dropped 组, 不构成裁决、不进合计), 门槛一字未动;
+    #   钉住三个护栏: ①仍挂在"样本不足未裁决"之下 ②明确标"非裁决" ③不能计入合计行。
+    assert "US.TINY" in text                 # 展示用明细 (非裁决)
+    assert "展示用·按 PnL 排序 (非裁决" in text
+    assert "合计: 4笔" in text                # dropped 组 (US.TINY) 仍不进合计: 只有 US.CLI 4 笔计入
     assert not out.exists()                   # --no-push 不写 JSON
 
     rc2 = spr.main(["--weeks", "1", "--db", str(db), "--out", str(out), "--no-push"])

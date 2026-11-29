@@ -36,6 +36,7 @@ import json
 import math
 import sqlite3
 import statistics
+import sys
 from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
@@ -619,15 +620,37 @@ def fetch_rows(db_path: Path, cohort_start: str = COHORT_START, a9: bool = True,
 
 
 def resolve_era_where(db_path: Path) -> str:
-    """A10 SSOT 谓词 = `app.core.db_utils.era_clean_where(conn)` (缺列 fail-open 返回空串)。"""
+    """A10 SSOT 谓词 = `app.core.db_utils.era_clean_where(conn)` (缺列 fail-open 返回空串)。
+
+    2026-11-30 (复核批): 原实现 `except Exception: return ""` 把「解释器路径不含仓根导致
+    import 失败」与「表缺列的正常 fail-open」压成同一个空串 ⇒ 直接
+    `venv/bin/python scripts/okr_2026_11_settlement_runner.py` 跑时 (sys.path[0]=scripts/,
+    不含仓根) 谓词静默变空, 只在 KR5 留一行「A10 返回空」; 实测补 `PYTHONPATH=.` 后同一条
+    警告消失、谓词有值。修法两件: ①显式把仓根补进 sys.path (与仓内其它脚本同惯例), 让默认
+    调用就能解析到 SSOT; ②仍失败时把异常类型/正文打到 stderr, 不再静默降级。
+    不动任何数值口径: 谓词有值时行为与原实现逐字一致。
+    """
     try:
         from app.core.db_utils import era_clean_where
+    except Exception:
+        _root = str(ROOT)
+        if _root not in sys.path:
+            sys.path.insert(0, _root)
+        try:
+            from app.core.db_utils import era_clean_where  # type: ignore[no-redef]
+        except Exception as exc:  # pragma: no cover - 环境缺件时才走到
+            print(f"[okr_2026_11_scoring] A10 谓词导入失败 "
+                  f"({type(exc).__name__}: {exc}) ⇒ 本次读数不含 A10 时代过滤", file=sys.stderr)
+            return ""
+    try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30)
         try:
             return era_clean_where(conn) or ""
         finally:
             conn.close()
-    except Exception:
+    except Exception as exc:  # pragma: no cover
+        print(f"[okr_2026_11_scoring] A10 谓词取数失败 "
+              f"({type(exc).__name__}: {exc}) ⇒ 本次读数不含 A10 时代过滤", file=sys.stderr)
         return ""
 
 

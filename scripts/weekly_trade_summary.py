@@ -75,10 +75,16 @@ SELECT COALESCE(direction, 'N/A')    AS direction,
        COALESCE(exit_reason, 'N/A')  AS exit_reason,
        COUNT(*)                                        AS n,
        SUM(CASE WHEN net_pnl > 0 THEN 1 ELSE 0 END)    AS wins,
-       ROUND(SUM(net_pnl), 2)                          AS total_pnl
+       ROUND(SUM(net_pnl), 2)                          AS total_pnl,
+       ROUND(SUM(gross), 2)                            AS total_gross,
+       ROUND(SUM(fees), 2)                             AS total_fees,
+       ROUND(SUM(notional), 2)                         AS total_notional
 FROM (
     SELECT direction, exit_reason,
-           COALESCE(pnl_net, realized_pnl) AS net_pnl
+           COALESCE(pnl_net, realized_pnl) AS net_pnl,
+           COALESCE(realized_pnl, 0.0)     AS gross,
+           COALESCE(fees_est, 0.0)         AS fees,
+           MAX(COALESCE(entry_price, 0.0) * COALESCE(quantity, 0.0), 0.0) AS notional
     FROM trade_records
     WHERE exit_price > 0
       AND source_type IN ({src})
@@ -115,6 +121,19 @@ WHERE exit_price > 0
 ORDER BY id
 """
 
+# 2026-11-30: 在仓敞口。原周报只印已平 16 笔 → 读者把"本周结果"读成全部,
+# 而同期还有 4 笔 (名义 ≈$15.2k) 未平跨周末。窗口内入场 ∧ exit_time IS NULL。
+_OPEN_SQL = """
+SELECT COALESCE(direction, 'N/A') AS direction,
+       COUNT(*)                   AS n,
+       ROUND(SUM(MAX(COALESCE(entry_price, 0.0) * COALESCE(quantity, 0.0), 0.0)), 2) AS notional
+FROM trade_records
+WHERE exit_time IS NULL
+  AND substr(entry_time, 1, 10) BETWEEN :start AND :end
+GROUP BY 1
+ORDER BY notional DESC
+"""
+
 
 _SRC_PH = ",".join(f":src_{i}" for i in range(len(TRADE_SOURCES)))
 _SRC_PARAMS = {f"src_{i}": s for i, s in enumerate(TRADE_SOURCES)}
@@ -137,6 +156,19 @@ def summarize_window(conn: sqlite3.Connection, start: str, end: str) -> Dict:
     )]
     total_n = sum(r["n"] for r in rows)
     total_wins = sum(r["wins"] for r in rows)
+    total_pnl = round(sum((r["total_pnl"] or 0.0) for r in rows), 2)
+    # 2026-11-30 (复核批): 毛/费/净 三列 + 名义额 → 尺寸无关的 bps 口径。
+    #   原报告只有 $ 口径, 读者无法判断"净亏是费用还是方向", 也无法跨仓位变化做周比。
+    total_gross = round(sum((r["total_gross"] or 0.0) for r in rows), 2)
+    total_fees = round(sum((r["total_fees"] or 0.0) for r in rows), 2)
+    total_notional = round(sum((r["total_notional"] or 0.0) for r in rows), 2)
+    # 亏损笔净额合计 = 出血口的正确分母 (原报告拿净额 -138.05 当分母 → 278% 无意义;
+    #   毛亏 485.77 才是"占本周总亏"的分母)。
+    loss_total = round(-sum(min(r["total_pnl"] or 0.0, 0.0) for r in rows), 2)
+    worst = rows[0] if rows else None  # rows 按 total_pnl 升序
+    gap_n = sum(r["n"] for r in rows if r["exit_reason"] == "OVERNIGHT_GAP_STOP")
+    gap_pnl = round(sum((r["total_pnl"] or 0.0) for r in rows
+                        if r["exit_reason"] == "OVERNIGHT_GAP_STOP"), 2)
     # NULL 盈亏行 (如 POSITION_SYNC 同步行) 计笔数不计盈亏, 单列出来避免"胜率分母"被误读
     outside_n = sum(o["n"] for o in outside)
     return {
@@ -148,9 +180,39 @@ def summarize_window(conn: sqlite3.Connection, start: str, end: str) -> Dict:
         "total_n": total_n,
         "total_wins": total_wins,
         "win_rate_pct": round(100.0 * total_wins / total_n, 1) if total_n else 0.0,
-        "total_pnl": round(sum((r["total_pnl"] or 0.0) for r in rows), 2),
-        "avg_pnl": round(sum((r["total_pnl"] or 0.0) for r in rows) / total_n, 2) if total_n else 0.0,
+        "total_pnl": total_pnl,
+        "avg_pnl": round(total_pnl / total_n, 2) if total_n else 0.0,
+        "total_gross": total_gross,
+        "total_fees": total_fees,
+        "total_notional": total_notional,
+        "bps_gross": round(1e4 * total_gross / total_notional, 2) if total_notional else 0.0,
+        "bps_fees": round(1e4 * total_fees / total_notional, 2) if total_notional else 0.0,
+        "bps_net": round(1e4 * total_pnl / total_notional, 2) if total_notional else 0.0,
+        "loss_total": loss_total,
+        "worst_bucket": worst,
+        "gap_n": gap_n,
+        "gap_pnl": gap_pnl,
+        "exgap_n": total_n - gap_n,
+        "exgap_pnl": round(total_pnl - gap_pnl, 2),
         "outside_n": outside_n,
+    }
+
+
+def summarize_open(conn: sqlite3.Connection, start: str, end: str) -> Dict:
+    """窗口内入场且仍未平仓的敞口 (窗口内入场 ∧ exit_time IS NULL)。
+
+    与上方已平汇总**不重叠**: 已平口径要求 exit_price > 0; 本函数要求 exit_time IS NULL。
+    `total_open_all` = 全库未平 (含窗口外入场), 仅作上下文, 不混进窗口读数。
+    """
+    conn.row_factory = sqlite3.Row
+    rows = [dict(r) for r in conn.execute(_OPEN_SQL, {"start": start, "end": end})]
+    total_open_all = conn.execute(
+        "SELECT COUNT(*) FROM trade_records WHERE exit_time IS NULL").fetchone()[0]
+    return {
+        "rows": rows,
+        "n": sum(r["n"] for r in rows),
+        "notional": round(sum((r["notional"] or 0.0) for r in rows), 2),
+        "total_open_all": int(total_open_all or 0),
     }
 
 
@@ -174,7 +236,8 @@ def default_end_date() -> date:
         return date.today()
 
 
-def render(cur: Dict, prev: Optional[Dict], days: int) -> str:
+def render(cur: Dict, prev: Optional[Dict], days: int,
+           open_info: Optional[Dict] = None) -> str:
     label = "本周" if days == 7 else f"{days}天"
     lines = [
         f"=== {label}交易汇总 · **模拟研究口径 (非实盘)** (出场日 {cur['start']} ~ {cur['end']}, ET) ===",
@@ -207,6 +270,42 @@ def render(cur: Dict, prev: Optional[Dict], days: int) -> str:
         lines.append(
             f"环比上期 ({prev['start']} ~ {prev['end']}): "
             f"{prev['total_n']}笔/净${prev['total_pnl']:,.2f} → Δ笔数{delta_n:+d} Δ盈亏${delta_pnl:+,.2f}"
+        )
+    if cur["total_n"]:
+        # 2026-11-30 (复核批): $ 环比会被仓位/笔数变化放大成假信号 —— 实测 W47 -$2,350 → W48
+        #   -$138 被称为"亏损收窄 94%", 但同一对窗口在 bps 口径只是 -136.79 → -22.59, 而剔除
+        #   单一退出桶(Overnight_Gap_Stop 12→1)后两周几乎相同(+231.76 vs +245.59)。故 bps 与
+        #   剔尾对照臂同屏, 读者不必自己做分解。
+        _nom = cur["total_notional"]
+        _line = (f"量纲归一 (名义加权 bps, 与 OKR KR1 同口径): "
+                 f"毛 {cur['bps_gross']:+.2f} − 费 {cur['bps_fees']:.2f} = 净 {cur['bps_net']:+.2f}bps "
+                 f"(毛${cur['total_gross']:,.2f} / 费${cur['total_fees']:,.2f} / 净${cur['total_pnl']:,.2f}; 名义${_nom:,.0f})")
+        if prev is not None and prev["total_n"]:
+            _line += (f" | 上期 毛 {prev['bps_gross']:+.2f} / 费 {prev['bps_fees']:.2f} / "
+                      f"净 {prev['bps_net']:+.2f}bps → 净Δ{cur['bps_net'] - prev['bps_net']:+.2f}bps")
+        lines.append(_line)
+        if prev is not None and prev["total_n"]:
+            _exg_delta = round(cur["exgap_pnl"] - prev["exgap_pnl"], 2)
+            lines.append(
+                f"对照臂·剔除 OVERNIGHT_GAP_STOP: 本期 n={cur['exgap_n']} 净${cur['exgap_pnl']:+,.2f} | "
+                f"上期 n={prev['exgap_n']} 净${prev['exgap_pnl']:+,.2f} → 剔尾后 Δ${_exg_delta:+,.2f}"
+                f" (该桶笔数差 {cur['gap_n'] - prev['gap_n']:+d}: 两期 $ 差额主要由它解释时, 不得读成机制改善)"
+            )
+        _worst = cur["worst_bucket"]
+        if _worst and cur["loss_total"] > 0:
+            _share = 100.0 * abs(_worst["total_pnl"] or 0.0) / cur["loss_total"]
+            _msg = (f"出血口: {_worst['exit_reason']} {_worst['n']}笔 净${_worst['total_pnl']:+,.2f} "
+                    f"= 本期亏损笔净额合计 ${cur['loss_total']:,.2f} 的 {_share:.1f}%")
+            if cur["total_pnl"]:
+                _msg += (f" (若以净额 -${abs(cur['total_pnl']):,.2f} 为分母则为 "
+                         f"{abs(_worst['total_pnl'] or 0.0) / abs(cur['total_pnl']):.2f} 倍 — 两个分母不可混用)")
+            lines.append(_msg)
+    if open_info and open_info.get("n"):
+        _dirs = "/".join(f"{r['direction']}{r['n']}" for r in open_info["rows"])
+        lines.append(
+            f"在仓敞口 (窗口内入场 ∧ exit_time IS NULL): n={open_info['n']} ({_dirs}) "
+            f"名义${open_info['notional']:,.0f} | 全库未平 {open_info['total_open_all']} 笔 "
+            f"— 上方汇总只含已平, 不等于本周全部结果"
         )
     if cur["rows"]:
         lines.append("")
@@ -279,10 +378,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         cur = summarize_window(conn, start, end)
         prev = None if args.no_compare else summarize_window(conn, prev_start, prev_end)
+        open_info = summarize_open(conn, start, end)
     finally:
         conn.close()
 
-    print(render(cur, prev, args.days))
+    print(render(cur, prev, args.days, open_info))
     return 0
 
 

@@ -35,8 +35,11 @@ CREATE TABLE trade_records (
     exit_reason TEXT,
     entry_time TEXT,
     exit_time TEXT,
+    entry_price REAL,
+    quantity REAL,
     exit_price REAL,
     realized_pnl REAL,
+    fees_est REAL,
     pnl_net REAL,
     source_type TEXT,
     metadata_json TEXT,
@@ -57,17 +60,19 @@ def db(tmp_path):
 
 def _row(db, exit_time, *, entry_time=None, trade_date=None, exit_price=100.0,
          realized=10.0, net=None, direction="LONG", exit_reason="SL_TRAIL_LOCK",
-         source="PLAYBOOK_SIM", metadata_json=None):
+         source="PLAYBOOK_SIM", metadata_json=None,
+         entry_price=None, quantity=None, fees=None):
     if trade_date is None:
         trade_date = (entry_time or exit_time or "1970-01-01")[:10]
     conn = sqlite3.connect(str(db))
     conn.execute(
         "INSERT INTO trade_records (symbol, trade_date, direction, exit_reason, "
-        "entry_time, exit_time, exit_price, realized_pnl, pnl_net, source_type, "
-        "metadata_json) "
-        "VALUES ('US.X', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "entry_time, exit_time, entry_price, quantity, exit_price, realized_pnl, "
+        "fees_est, pnl_net, source_type, metadata_json) "
+        "VALUES ('US.X', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (trade_date, direction, exit_reason,
-         entry_time, exit_time, exit_price, realized, net, source, metadata_json),
+         entry_time, exit_time, entry_price, quantity, exit_price, realized,
+         fees, net, source, metadata_json),
     )
     conn.commit()
     conn.close()
@@ -374,3 +379,93 @@ def test_both_arms_totals_are_identical(db, monkeypatch):
     assert sum(x["n"] for x in a.values()) == sum(x["n"] for x in b.values()) == 2
     assert round(sum(x["net"] for x in a.values()), 2) == \
            round(sum(x["net"] for x in b.values()), 2)
+
+
+# ── 2026-11-30 复核批: 毛/费/净 bps + 剔尾对照臂 + 出血口分母 + 在仓敞口 ──
+# 病灶 (W47→W48 实测): 报告只有 $ 口径, 把 -$2,350 → -$138 读成"亏损收窄 94%",
+# 而同一对窗口在 bps 口径是 -136.79 → -22.59, 且剔掉 OVERNIGHT_GAP_STOP (12→1 笔)
+# 后两周几乎相同 (+231.76 vs +245.59); 净额被当成"出血口"分母 → 278% 无意义的百分比。
+def _row_filled(db, exit_time, *, entry_price=100.0, quantity=10.0, realized=0.0,
+                fees=0.0, net=None, exit_reason="SL_BREAKEVEN", direction="SHORT",
+                entry_time=None):
+    _row(db, exit_time, entry_time=entry_time, exit_price=100.0, realized=realized,
+         fees=fees, net=net, exit_reason=exit_reason, direction=direction,
+         entry_price=entry_price, quantity=quantity)
+
+
+def test_bps_columns_are_notional_weighted(db):
+    """毛/费/净 bps = 1e4×金额/名义额; 三列必须与金额口径自洽。"""
+    # 名义 1000: 毛 +30, 费 10, 净 +20 → 毛 +300bps / 费 100bps / 净 +200bps
+    _row_filled(db, "2026-11-23T10:00:00-05:00", entry_price=100.0, quantity=10.0,
+                realized=30.0, fees=10.0, net=20.0)
+    cur = wts.summarize_window(_conn(db), "2026-11-23", "2026-11-29")
+    assert cur["total_notional"] == pytest.approx(1000.0)
+    assert cur["total_gross"] == pytest.approx(30.0)
+    assert cur["total_fees"] == pytest.approx(10.0)
+    assert cur["bps_gross"] == pytest.approx(300.0)
+    assert cur["bps_fees"] == pytest.approx(100.0)
+    assert cur["bps_net"] == pytest.approx(200.0)
+    # 恒等式: 净 bps = 毛 bps − 费 bps (费用列为估算, 允许 0.01bps 舍入)
+    assert cur["bps_net"] == pytest.approx(cur["bps_gross"] - cur["bps_fees"], abs=0.02)
+
+
+def test_exgap_control_arm_isolates_single_bucket(db):
+    """剔 GAP_STOP 对照臂: 全部差额来自单一退出桶时必须可分解。"""
+    _row_filled(db, "2026-11-23T10:00:00-05:00", realized=-400.0, fees=4.0, net=-404.0,
+                exit_reason="OVERNIGHT_GAP_STOP")
+    _row_filled(db, "2026-11-24T10:00:00-05:00", realized=40.0, fees=4.0, net=36.0)
+    _row_filled(db, "2026-11-25T10:00:00-05:00", realized=30.0, fees=4.0, net=26.0)
+    cur = wts.summarize_window(_conn(db), "2026-11-23", "2026-11-29")
+    assert cur["total_n"] == 3 and cur["total_pnl"] == pytest.approx(-342.0)
+    assert cur["gap_n"] == 1 and cur["gap_pnl"] == pytest.approx(-404.0)
+    assert cur["exgap_n"] == 2 and cur["exgap_pnl"] == pytest.approx(62.0)
+
+
+def test_worst_bucket_and_loss_denominator(db):
+    """出血口分母 = 亏损桶净额合计 (不是周净额); worst_bucket 取最亏的一桶。"""
+    _row_filled(db, "2026-11-23T10:00:00-05:00", realized=-400.0, fees=4.0, net=-404.0,
+                exit_reason="OVERNIGHT_GAP_STOP")
+    _row_filled(db, "2026-11-24T10:00:00-05:00", realized=-100.0, fees=4.0, net=-104.0,
+                exit_reason="SL_INITIAL")
+    _row_filled(db, "2026-11-25T10:00:00-05:00", realized=470.0, fees=4.0, net=466.0)
+    cur = wts.summarize_window(_conn(db), "2026-11-23", "2026-11-29")
+    assert cur["loss_total"] == pytest.approx(508.0)
+    assert cur["worst_bucket"]["exit_reason"] == "OVERNIGHT_GAP_STOP"
+    txt = wts.render(cur, None, 7)
+    assert "出血口" in txt
+    # 分母必须是 508.0 (亏损笔合计), 不是 42.0 (周净额)
+    assert "$508.00" in txt
+    assert "79.5%" in txt, "404/508 = 79.5% — 拿净额当分母会印成 9.61 倍"
+
+
+def test_open_exposure_is_reported_separately(db):
+    """在仓敞口: 窗口内入场 ∧ exit_time IS NULL, 与已平汇总不重叠。"""
+    _row_filled(db, "2026-11-23T10:00:00-05:00", realized=40.0, fees=4.0, net=36.0)
+    # 未平仓: exit_time/exit_price 为空
+    conn = sqlite3.connect(str(db))
+    conn.execute(
+        "INSERT INTO trade_records (symbol, trade_date, direction, exit_reason, entry_time, "
+        "exit_time, entry_price, quantity, exit_price, realized_pnl, fees_est, pnl_net, "
+        "source_type) VALUES ('US.Y', '2026-11-25', 'SHORT', NULL, "
+        "'2026-11-25T11:00:00-05:00', NULL, 200.0, 5, NULL, NULL, NULL, NULL, 'PLAYBOOK_SIM')"
+    )
+    conn.commit()
+    conn.close()
+    cur = wts.summarize_window(_conn(db), "2026-11-23", "2026-11-29")
+    opened = wts.summarize_open(_conn(db), "2026-11-23", "2026-11-29")
+    assert cur["total_n"] == 1, "已平汇总不得把在仓行算进去"
+    assert opened["n"] == 1
+    assert opened["notional"] == pytest.approx(1000.0)
+    assert opened["total_open_all"] == 1
+    txt = wts.render(cur, None, 7, opened)
+    assert "在仓敞口" in txt and "SHORT1" in txt
+    assert "不等于本周全部结果" in txt
+
+
+def test_bps_and_control_lines_absent_when_no_trades(db):
+    """空窗口不得印 0bps 假读数 (与"无已了结交易"同族)。"""
+    cur = wts.summarize_window(_conn(db), "2026-11-23", "2026-11-29")
+    txt = wts.render(cur, None, 7, wts.summarize_open(_conn(db), "2026-11-23", "2026-11-29"))
+    assert "量纲归一" not in txt
+    assert "出血口" not in txt
+    assert "在仓敞口" not in txt

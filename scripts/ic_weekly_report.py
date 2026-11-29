@@ -300,7 +300,15 @@ def generate_report():
         lines.append(f"  错误: {okr['error']}")
 
     # 2. IC汇总
-    lines.append("\n── IC汇总 (30天) ──")
+    # 2026-11-30 (复核批): 本节是**滚动 30 日**(days_back=30, 锚定程序运行日), 不是"本周"。
+    #   原标签只写"(30天)", 消费方 (周日综合复盘) 一律读成"本周 IC": 实测同一报表隔 21 小时
+    #   重跑, 头条从 -0.0986 → -0.0836, UE 从 +0.0114 → -0.0252(符号翻转) —— 锚点一动数就变,
+    #   所以窗口两端必须印出来, 让读者知道"哪一天读的"。
+    try:
+        _win_start = (datetime.strptime(TODAY, "%Y-%m-%d") - timedelta(days=30)).strftime("%Y-%m-%d")
+    except Exception:
+        _win_start = "?"
+    lines.append(f"\n── IC汇总 (滚动30日: {_win_start} ~ {TODAY}, as_of={TODAY}; 锚定运行日, 非自然周) ──")
     def _fnum(x, fmt="{:.4f}"):
         return fmt.format(x) if isinstance(x, (int, float)) else "?"
     if ic.get("status") == "ok" and ic.get("ic_mean") is not None:
