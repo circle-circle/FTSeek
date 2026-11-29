@@ -174,3 +174,122 @@ NO_TRADE preflight 拦全部 LONG（含 TLT/GLD），sizing 非 SHORT 乘数 0.0
 
 本批纯 .md + 三只只读脚本，`git revert` 对应 commit 即回滚；无服务回滚、无配置项、
 无数据迁移、无注册表变更。
+
+## 9. 缺口一补丁独立审查 + 合并就绪审计（2026-11-29 续批，只读，未合并）
+
+> 用户「继续」→ 兑现 §2/§7 留下的「独立审查已有补丁，再决定合并」。本节是**审查裁决**，
+> 不是合并动作：`d10df98da`/`6b9208355` 仍 NOT_IN_MAIN，合并须用户裁（§9.6）。
+> 方法：逐行读两笔 diff + 当前本体生命周期 + 测试增量；今日重跑测试；只读 A/B 重算
+> （新脚本 `scripts/deb20261129_entry_confirm_patch_review.py`，importlib 加载 settler
+> 模块——纯 stdlib、`__main__` 守卫、import 无副作用；OUT 重定向 /tmp，生产产物不动；
+> 模块内全部 sqlite `mode=ro`）。**未改 app/、未重做变异测试、未重启、未合并。**
+
+### 9.1 `d10df98da`（gate tombstone + fresh read）——机制核实 PASS
+
+- **顺序正确**：`_judge_one` 终态路径 = `_remember_terminal` → `_PENDING.pop` →
+  `_write_state`（EXPIRED 行 942–944；CONFIRMED/ABANDONED 行 1030→1048/1095）。
+  tombstone 先于 pop ⇒ 覆盖 pop→DB write 窄窗；fresh DB read 覆盖重启/TTL/驱逐。
+- **行为等价**：正常 `ST_CONFIRMED` 分支（行 512）= 裸 `return "execute"`，无副作用
+  ⇒ tombstone 早退 execute 不跳过任何副作用；ABANDONED/EXPIRED defer 与
+  `defer_pending`（行 776）语义一致；HOLDOUT/HEALED → execute 正确（无确认窗）。
+- **fail-open 保留**：fresh read 失败/无记录/PENDING/未知态 → None → 既有真孤儿恢复；
+  `gate_at_execute` 外层异常 fail-open 双层防御未动。
+- **拓扑匹配**：sweep 挂 scheduler 10s 快循环（`scheduler_core.py:3108`，单线程），
+  auto_execute 在主线程（RFC-204 注释明示单宿主语义）⇒ 竞态面恰为 sweep×auto_execute
+  两线程，与补丁目标一致；fresh read 后 `if inst_id in _PENDING: return "defer"` 复检
+  是纵深防御。sweep 判定异常 pop（无 tombstone 无终态写）是**有意 fail-open**，
+  非重复终态源。
+- **HEALED 写库无 tombstone**（行 576）：不构成缺口——HEALED 经 fresh read → execute，
+  方向是放行，不产生第二确认窗。
+
+### 9.2 `6b9208355`（settler open-trade/非法终态）——机制核实 + A/B PASS
+
+- **分工核实**：closed loader 过滤 `COALESCE(exit_price,0)>0 ∧ net IS NOT NULL`；
+  existence 查询无此过滤 ⇒ 含 open 行。优先级 closed > open > invalid >
+  all-ABANDONED 净 0 > unresolved；`type(...) is bool` 严格校验；invalid 旗标即使
+  closed-trade 已解析仍披露；`actual_trade_ids=None` 回退 `set(joined)` 保旧调用语义。
+- **A/B 重算（今日，只读）**：部署语义 vs 旧 open-trade 轴语义（existence 回退 closed
+  键集）各跑一次 `main()`（OUT→/tmp）：
+  - 经济块**逐臂逐字不变**：treatment assigned 147/resolved 127/unresolved 20/
+    abandoned 52/closed 75/net −1646.17；holdout 46/41/5/0/41/−435.74。
+  - verdict 双方 INSUFFICIENT，无翻转；顶层 diff 仅 `criteria` 内
+    `assignment_integrity.{treatment,total}.open_trade_unresolved_n` 0→4（纯哨兵）。
+  - 4 笔 open-only assignment（BA 11-23/GS 11-25/META 11-27/BABA 11-27）**全部
+    CONFIRMED+open** ⇒ 旧语义本就 unresolved，守卫今日=纯保险；行为改变人群
+    （全 ABANDONED+open）n=0。
+  - FWD 全文件 entry_confirm n=200，非 bool still_triggers n=0 ⇒ 非法终态轴今日零影响。
+  - 本次 new 与生产 OUT（11-28 06:37 部署版产物）除时间戳外**逐字一致**（可复现）。
+- **边界披露**：settler 只修计量，**不平掉「弃单但有未平成交」的实际敞口**——敞口处置
+  属退出账本/position monitor 职责，不在本两笔补丁范围（正确分工，非缺口）。
+
+### 9.3 另一 agent 要求的四类边界 → 既有测试映射（无需补造）
+
+| 要求 | 既有覆盖 | 今日状态 |
+|---|---|---|
+| 交错线程 | `test_stale_pending_snapshot_never_rebuilds_after_sweep_terminal`（确定性 pop→write 窄窗，fresh 刻意仍 PENDING，断言 tombstone 先于 fresh read 阻断 + forward 无第二终态行）+ `test_stale_pending_after_terminal_does_not_rebuild_with_real_db`（真 DB，清 tombstone 强制 fresh-read 防线） | 绿 |
+| 真实重启孤儿 | `test_true_orphan_with_fresh_pending_still_restores_window` + `test_orphan_self_heals_after_restart_with_trace`（清 _TERMINAL）+ `test_orphan_heal_survives_db_failure`（DB 挂 fail-open） | 绿 |
+| 未平成交 | settler ⑰⑱⑲⑳㉒（全弃单+open/冲突+open/holdout+open/closed 优先/main 接线） | 绿 |
+| 非法终态值 | settler ㉑（None/"false"/"true"/0/1/[]）+ 缺键；gate fresh-read 未知态走 PENDING 同路径 | 绿 |
+
+今日重跑：3 文件 129 绿；entry_confirm 全家族 7 文件 **148 绿**（gate/live_wiring/
+direction_persistence/settler_integrity/chase_cap_evidence/fast_dispatch/observability）。
+交错测试是**确定性顺序模拟**而非真多线程压测——单宿主拓扑下代表性充分（§9.1）。
+
+### 9.4 残留边（披露，非合并阻断）
+
+- **R1** tombstone→pop→DB write 顺序下，pop 与写库之间**进程崩溃**、或写库永久失败
+  + TTL 1h 过期 ⇒ DB 仍 PENDING → 孤儿重建 → 第二生命周期。概率低（毫秒窗/本地
+  sqlite）；settler dedup + closed ground truth 对由此产生的重复行计量鲁棒（纵深防御）。
+  完全事务化修复非合并前置。
+- **R2** tombstone TTL 过期/`_TERMINAL_MAX` 驱逐路径无显式测试（回落到已测的 fresh read）。
+- **R3** `_evict_expired` 只 pop 不写终态 ⇒ 内存压力下 fail-open 重建，属既有设计，
+  非重复终态源（被驱逐 arm 尚未判定）。
+- **R4** `_PENDING`/`_TERMINAL` 无锁——GIL 原子 dict 操作 + 单宿主拓扑 + 复检行收窄
+  TOCTOU；可接受。
+- **R5** gate fresh-read 未知态未单独参数化测试（与 PENDING 共享 `not in tuple` 路径）。
+
+### 9.5 前瞻效力读数（只读）
+
+FWD 重复 assignment 组 n=7，**全部** 11-10/11-16/11-17 开盘窗（09:40–09:50 ET，
+修复前）；其中 inst 5638 True→False 冲突组恰对应 integrity `terminal_conflict_n=1/
+resolved_by_trade=1`。**部署重启（11-27 13:56 ET = 11-28 02:56 CST）后新写入重复行
+n=0**（含 11-27 下午盘）⇒ 与补丁效力一致。样本仅 ~1.5 个交易日，是支持性证据非证明；
+周一 11-30 起继续观察 `duplicate_assignment_n` 是否零增长。
+
+### 9.6 合并就绪审计（技术可合并；动作须用户裁）
+
+- ** ancestry**：两笔均在 `origin/main..HEAD`，NOT_IN_MAIN 复核不变。
+- **文件重叠**：merge-base `244705657`；本支 35 文件 vs main-only（`9dac65aee`）4 文件
+  （ADR DEB/collector script/test/handoff），**唯一重叠 = handoff.md**。
+- **树级预演**：`git merge-tree --write-tree origin/main HEAD`（git 2.43.7，不动工作树）
+  ⇒ **唯一冲突 = handoff.md 内容**（双方 prepend）；其余全部自动合并干净。
+- **已验证的 checkout 阻断**：3 个「本支未跟踪、main 已提交」文件
+  （`scripts/us_adr_context_collector.py`/`tests/test_us_adr_context_collector.py`/
+  `docs/debates/DEB-20261128-us-adr-leg.md`）工作树 blob 与 main **逐字节相同**
+  （hash-object 对比 YES×3）。隔离沙箱实测：git 2.43.7 对「未跟踪但内容相同」文件
+  **同样拒绝 merge checkout**（case1 rc=1，"untracked working tree files would be
+  overwritten"）⇒ 合并前须由**所有者/用户**处置这 3 个文件（内容与 main 相同，移除
+  无信息损失，但属他人 WIP，本 agent 不动不提交）。
+- **非阻断**：29 M + 6 ?? obsidian WIP 不在 main 改动路径上，合并不触碰；cron +2 行
+  是活 crontab 非跟踪文件，无冲突。
+- **建议顺序（供裁，未执行）**：① 所有者处置 3 个未跟踪 ADR 文件 → ② 合并（方向由
+  用户裁；fix→main 使 main 反映已部署修复）→ ③ handoff 冲突保留双方条目按时间倒序。
+  两方向均零 app/ 行为变更（main 批 record-only），**合并本身不需重启**。
+
+### 9.7 裁决
+
+**两笔补丁独立审查 PASS，技术可合并；无需改代码、无需补测试。** 合并是治理动作，
+待用户裁 ①（含他人未跟踪 ADR 文件处置）。残留边 R1–R5 披露在案，非阻断。
+本节不改变 §1–§8 任何裁决；A3/penetration/MAT 处置不变。
+
+### 9.8 凭据与复跑
+
+- 新脚本 `scripts/deb20261129_entry_confirm_patch_review.py`（只读；importlib 加载
+  settler 模块非 app.*；OUT→/tmp；print-only）。
+- 复跑：`PYTHONDONTWRITEBYTECODE=1 ./venv/bin/python scripts/deb20261129_entry_confirm_patch_review.py`
+  → `/tmp/entry_confirm_patch_review.log`（提交前复跑 `_precommit.log` diff identical）。
+- 测试：`./venv/bin/python -m pytest tests/test_entry_confirm_*.py tests/test_settle_entry_confirm_assignment_integrity.py -q` ⇒ 148 passed。
+- 合并审计：`git merge-tree --write-tree origin/main HEAD`（rc=1，仅 handoff 冲突）；
+  blob 对比 `git hash-object <file>` vs `git rev-parse origin/main:<file>`；沙箱
+  /tmp/merge_probe1.*（identical 未跟踪仍拒）/merge_probe2.*（different 拒）。
+- 未做：真多线程压测、新变异测试（引原批 4 变异红→还原凭据 + 今日 148 绿）、合并动作。
