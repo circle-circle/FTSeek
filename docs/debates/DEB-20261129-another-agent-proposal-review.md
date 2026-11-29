@@ -550,3 +550,59 @@ n=0**（含 11-27 下午盘）⇒ 与补丁效力一致。样本仅 ~1.5 个交�
   本节 + §11.6 纯追加（§0–§11.5 逐字不动）；handoff prepend 本条。无 app/config/.env/注册表/crontab 改动、
   无重启、无订单/LLM/OpenD；DB 全程 mode=ro。
 - **回滚**：`git revert` 本 commit（纯 .md，无服务回滚）。
+
+### 12.7 KR4 curated 盘点已执行（只读）+ §12.5 勘误：超编未收敛，合规未成立
+
+> 兑现 §12.5 flag「明天结算前须 curated 复核活跃实验≤5」。本轮**已做**该盘点（只读 importlib
+> 加载注册表，stdlib-only，无 refresh_counts/无写入/无退役）。结论与 §12.5 的乐观表述相反，
+> 须先勘误再给明天结算的诚实 KR4 输入。
+
+**勘误（纠正 §12.5「11/07 盘点≤5」）**：该表述两处失实——
+1. 盘点**不是 11/07 完成**：OKR §4 要求 11/07 前完成 94 项盘点，但 11 月初 handoff 明记
+   「KR4 超编另账（OBSERVING 67 vs ≤5），且『11/07 前完成 94 项盘点』**未见落档**」；
+   实际盘点完成于 **11-14**（DEB-20261114-KR4-consolidation §1）。
+2. 盘点结论**不是≤5**：11-14 实测 OBSERVING 61 = 16 PERMANENT_MEASURE + **~40 活跃实验
+   （超编 ~8×）** + 7 挂账。用户 11-14「同意」批准的 **KEEP ≤5 是目标定案，不是已达成状态**；
+   24 条 A 类退役候选逐项六面审计**全部命中活跃消费方 ⇒ 全 STOP**，须逐项路由 staged 推进，
+   本批不 mass-delete/不 mass-KILLED/不摘 cron（DEB-20261114 §8）。
+
+**最新 curated 基线（11-22 F5，DEB-20261122-trading-system-full-chain-and-survival-review §14，
+主线程 AST 复核）**：120 项 = 66 OBSERVING / 48 KILLED / 2 GRADUATED / 4 SUPERSEDED；
+66 中 26 不可裁理由（19 永久 + 7 冻结/门）、~38 有毕业门。**KEEP5 占满 5 名额**；
+**超编在采候选 5**（entry_confirm_forward / be_half_at_arm_d / s1_short_after_open /
+thesis_management_shadow / exit_session_window）归属待用户路由；**A 类 ~24 闭轴仍采未路由，
+不能算腾位**；da_event_prompt_canary UNKNOWN（注入开/记录停）须查。F5 明示「不能据此裁 KR4
+或退役；KEEP5 之外名额归属须用户裁」。
+
+**本轮 11-29 只读复核实测**（`/tmp/kr4_inventory_1129.log`）：
+- TOTAL **123** = OBSERVING **69** / KILLED **48** / GRADUATED 2 / SUPERSEDED 4。
+- vs F5 增量 **+3 全为 11-27 新建** USER_ADJUDICATION record-only 供给面影子
+  （ext_blacklist_guard / ext_afterhours_halfday_guard / hk_us_linkage_context），
+  **零 KILLED 变迁（48=48）、零退役**——11-22 以来无任何名额收敛动作。
+- 69 现役机械分桶：**19 PERM**（no_adjudication_reason=PERMANENT_MEASURE，不占名额）
+  + **3 DORMANT**（设计内休眠，sim 永不写）+ **10 OTHER_HOLD**（6 A 类冻结/门 + 3 新
+  USER_ADJUDICATION + 1 NO_CRITERIA sltp_verify）+ **37 EXPERIMENT**（有毕业门、无挂账理由）。
+- 37 EXPERIMENT = **KEEP5** + **超编候选 5**（逐一核实仍 OBSERVING）+ B 类测量/审计 8
+  （转 PERM 未执行）+ A 类闭轴 ~18 + ticket_size_breakeven（mechanical_certain 已结案 stale）。
+  A 类合计 ~24（18 EXPERIMENT + 6 OTHER_HOLD）与 F5 一致。
+
+**curated 结论（与 F5 同口径，对分类选择稳健）**：**KR4 ≤5 合规截至 11-29 未成立**。
+KEEP5 占满；超编候选 5 **全部与净期望直接相关**（降大亏/BE 退出/空头时点/thesis 管理/退出窗口），
+即便不计 A 类闭轴与 B 类测量，**KEEP5 + 5 = 10 > 5**。超编自 11-14 KEEP5 批准已 15 天未收敛，
+且 s1_short_after_open（11-15）/ thesis_management（11-18）在批准后新登，进一步超编。
+名额归属 + A 类路由**仍待用户裁决**（agent 不得自行 KILLED/退役/豁免）。
+
+**对明天 §5 结算的含义**：
+- §5「未达标」含「KR4/KR5 出现违规」。KR1 已 NOT_MET ⇒ **总结论未达标与 KR4 无关地成立**。
+- 但结算报告须**诚实披露 KR4 = 超编未收敛、合规未成立**，不得以「11/07 盘点≤5」宣称合规。
+- 「超编待路由」算 §5「违规」还是用户已批的 staged 过渡态，属**用户裁决**，非 agent 可类推；
+  本轮只给证据与 flag，不替用户定性。canary UNKNOWN 仍未解（OBSERVING/no-hold/last_eval=None），
+  另查项，不阻断结算但须披露。
+
+**凭据**：`/tmp/kr4_inventory_1129.log`（importlib 加载 `app/playbook/shadow_registry.py`，
+stdlib-only，先注册 sys.modules 再 exec_module 解 dataclass 解析；**未调 refresh_counts**，
+current_n≡0 已披露，status/created/no_adjudication_reason 为磁盘真值）；F5 数字引
+DEB-20261122 §14 + handoff 11-22 条；11-14 盘点引 DEB-20261114 §1/§8。本节纯追加
+（§0–§12.6 逐字不动）；handoff prepend 本条。无 app/config/.env/注册表/crontab 改动、
+无重启、无订单/LLM/OpenD/拉数据；DB 未触（注册表为 .py 非 DB）。
+**回滚**：`git revert` 本 commit（纯 .md，无服务回滚）。
