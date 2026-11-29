@@ -1756,3 +1756,28 @@ pristine 基线（**补丁前**跑，/tmp/cf_baseline_tests_1129.log，2 failed/
 - **零生产副作用**：MainPID 299974 无重启；DB 只读/无订单/LLM/OpenD/拉数据；config/crontab/hermes 未动；他人 WIP 38 项未触碰未提交。
 - **回滚**：git revert 本 commit（纯 .md＋handoff），零代码变异无生产回滚面。
 - **凭据**：执行前 HEAD 970a8a0fa；本节纯追加（§0–§31.4 逐字不动）＋handoff prepend 删除=0。
+
+## §33 MAT 优先级裁决＝A 维持 12-21 候选（2026-11-29 18:54 CST，用户「按建议执行」＝批准 §32.5 推荐）——no-op 零变异落档，期间不启动 MAT 数据回补/影子/SIM
+
+### 33.1 批准语义
+
+- 用户「按建议执行」＝批准 §32.5/§32.6 推荐＝**选项 A：MAT 维持 12-21 §6 候选**。期间**不批数据回补、不注册信号-only 影子、不接 SIM、不跳队抢 EXT 的 C1/KR4 名额**。
+- 这是 **no-op 治理裁决**（同 §29 B7③④⑤ KEEP 先例）：零注册表/lexicon/config/crontab/app 变异；不 fabricated MAT 实施动作（那会违背已批推荐）。
+
+### 33.2 四项处置落档（按批准）
+
+- **缺口一**：已结案（§32.1，合并 `cf08f1c7e`＋129 passed），无动作。
+- **缺口二 A3**：归一化**未授权**（仓外 skill 本体修改须所有者另裁），优先级降低（可执行方向分歧发生数 0），维持现状。
+- **缺口三**：维持攒样，**nonv≥8** 再走注册表 eval 正式结算；不改 BE/trailing 参数；修复前 passive 重建（13 事件）另案。
+- **MAT**：维持 `PROPOSAL-20261129-mat-etf-sim-v1.md` draft/待裁，**12-21 §6 与 EXT 复活同场呈裁** C1/KR4 名额归属；数据回补/评估单元/预算/NO_TRADE 四必答留待 12-21（或用户提前另裁）。
+
+### 33.3 日历（不变）
+
+- **11-30 周一 22:30 CST** ask10 cron 首触发＋KR1 官方结算（最近硬节点）；12-02 RFC-213 首切片＋thesis 复核；12-05 周检（s1 产物刷新＋fee_gate 层2 观察锚点）；12-15 MOM 再平衡；**12-21 §6 三选一（MAT vs EXT）**。
+
+### 33.4 验证 / 诚实底线 / 回滚
+
+- **零变异**：git diff 仅 DEB＋handoff 2 文件；registry/lexicon/config/crontab/hermes/app 未触；分桶 **66/21/5 不变**（无变异无需重跑探针）；MainPID 299974 无重启；DB 未触/无订单/LLM/OpenD/拉数据；他人 WIP 38 项未触碰未提交。
+- **诚实底线**：维持候选＝治理裁决**非盈利结论**；MAT 数据 BLOCKED 无任何收益数字可报；KR4≤5 总体合规仍未成立（OBSERVING 66≫5）。
+- **回滚**：git revert 本 commit（纯 .md＋handoff），零代码变异无生产回滚面。
+- **凭据**：执行前 HEAD 84ac0f206；本节纯追加（§0–§32.6 逐字不动）＋handoff prepend 删除=0。
