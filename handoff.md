@@ -2,6 +2,20 @@
 
 > **写入约定（2026-11-11 起）**：每条交接必须带三件可核凭据 —— `**凭据**`（commit sha / 改动文件数，`git show --stat` 可核）、`**验证**`（可复跑命令 + 日志路径，不写“已通过”）、`**未验证**`（显式列出没验的部分，无则写“无”）。自述≠事实，这三行是给下一个人核的。
 
+## 2026-11-30 22:22 CST · 【用户「按照建议执行」】DA 杠杆 ETF/ETN＋中文产品名前置过滤补口——79 候选契约绿；零重启/零重跑，待下一自然 tick
+
+- **结论**：修复真实漏拦 BRZL/BRZD 3× ETN、SKHU 中文 2倍做多：归一 Unicode ×/Ｘ，ETF 扩至 ETN，中文 2/3倍须与做多/做空/杠杆组合才命中；普通公司/宽基 ETF 不扩拦。沿用既有 `da_skip_leveraged_etf` 开关与 `leveraged_etf` reason，拒绝项不占 mover 预算；过滤器版本＋开关进入 checkpoint 指纹，防 resume/回滚混用。主体错配和盘前流动性不捆绑，来源配额/价格/ATR/入退出参数不动。
+- **凭据**：仓外生产 `pipeline.py` 1 文件＋仓内 2 测试文件＋新 DEB/handoff；备份 `pipeline.py.bak-20261130-leveraged-product-prefilter`，修前 sha256 `4f38df79…`、修后 `c1e7bc9f…`。由本提交入库，`git show --stat HEAD` 可核。详见 `docs/debates/DEB-20261130-da-leveraged-product-prefilter.md`。
+- **验证**：修前 focused 夹具修正后 2 红/2 绿→修后 5 绿；完整候选筛选 **79 passed**；生产 compile＋scoped diff-check 过。综合 DA **892P/1F**（`test_enforce_off_is_fully_silent` prompt-hash 911f…vs c744…，隔离同红且先于新候选用例，非本批 llm_synth 改动）；全棘轮 **39P/2F**（except 897→901、pipeline 3700→3793，同 11-29 pristine 存量记录，未抬基线）。
+- **未验证/下一步**：仓外 skill 下一 DA cron fresh-import，无 app/config 变化故未重启；未重跑今日 DA、无 LLM/订单调用。自然生产过滤尚未观察；下一批核同类产品 REJECT＋预算补位＋普通标的零误伤。主体 identity_mismatch、盘前流动性/报价质量仍只读排队，不声称收益改善。**最后更新：2026-11-30。**
+
+## 2026-11-30 21:47 CST · 【自然窗只读核验】DA 四输入变量＋MC/IP/profile 去重首 tick——31/31 完整、14 bridge=14 DB、21:45 预检 GO；零代码/配置变更、未重启
+
+- **结论**：ET-pinned DA 21:00 正常派发，08:00:34 ET 入窗，21:33:37 `completed/delivered`；110 raw→53 扫描→31 深析→14 bridge→14 DB，终态 `complete`，missing/unexpected/gate_unknown 均空。capital 31/31 ticker-code 有效输入均出现正式资金块；srcstatus 在 SKHU 两个 dict FAILED 正样本可见；分析师/挑战者 31/31 首选模型 `stop`＋usage 非空。MC 两版由 600s TTL 前后正常刷新解释，IP 14 行业无同行业多变体；31 Gate=31 IC=31 analysis，14 候选集合/decision_id 与 bridge/DB 完全一致。21:45 预检 21:46:55 delivered、Ready=GO。
+- **凭据**：本批仅追加 DEB＋handoff 2 个文档，由本提交入库、无生产代码/env 变化。执行输出 `/root/.hermes/cron/output/9694df7b6024/2026-11-30_21-33-34.md`；batch `DA:0633bf4f24559dda17bc697f`；checkpoint/bridge/funnel/schedule ledger 与 21:45 预检输出路径、SQL 复核口径详见 `docs/debates/DEB-20261129-another-agent-proposal-review.md` 末节「2026-11-30 四输入变量首个自然生产 tick 核验」。
+- **验证**：逐读 31 raw＋31 analysis、Gate JSONL、signal_snapshots、playbook_instructions、bridge 和 cron executions；`logs/da_pipeline_stderr.log` 为重活完成 31、失败/Traceback/ERROR/Gate/DB/Bridge/timeout 均 0。预检 `/root/.hermes/cron/output/99009068d9eb/2026-11-30_21-46-55.md` 报 14 候选、BUY 10/SHORT 4、系统 0 ERROR/CRITICAL。
+- **未验证/下一步**：实际 challenger_user 未落盘，不能把模型元数据当传输级源状态对称证明；D1 无生产 fetch-count，不能声称 profile2 仅一次；未做在线 TTL=0 回滚切换、未遇真实 outage、未核未来收益。预检仍提示 UE IC/risk_off AvgPnL/SHORT IC 与事件迟到风险；Obsidian 市场状态长文截断属既有展示遗留。后续按原日历结算，机制/经济效果另判。**最后更新：2026-11-30。**
+
 ## 2026-11-30 02:40 CST · 【复核修复批·报告层】周日综合复盘 8 项修正（用户「要」＝按建议 1–8 执行）——毛/费/净 bps＋剔尾对照臂＋在仓敞口＋出血口正确分母＋IC 滚动窗标注＋停供标签纪律＋标的表现展示层＋A10 谓词静默失效；84 绿＋变异红；零交易行为变更、未重启
 
 - **结论**：复核 11-29 周报实测出 3 处会误导判断的归因/遗漏 —— ①「亏损收窄 94%」实由 `OVERNIGHT_GAP_STOP` 12 笔→1 笔贡献：剔除该桶后上期 +$231.76 vs 本期 +$245.59（边际 +$13.83），而同期 30d 滚动净 bps 从 −2.94 恶化到 −38.93；②本周入场 19 笔中 4 笔未平（BA/GS SHORT、BABA/META LONG，名义 $15,191）未报，「本周 16 笔」被读成全部结果；③UE 信号实际日更至 11-27（`signal_snapshots` 当日 n=6、30 日窗 n=118），「已停供 16 天⇒读数仅历史」的标记属**交易侧** `unlinked`（末次成交 11-13）被跨行误挂。修法（全部报告层/测量层）：`weekly_trade_summary` 增 毛/费/净 bps＋名义额、剔 GAP_STOP 对照臂、出血口分母改「亏损笔净额合计」（278%→79.0%）、在仓敞口行；`symbol_performance_report` 在全员未达 ≥3 笔门槛时补「展示用·按 PnL 排序（**非裁决**）」表（原断言「逐条不列」按本次用户裁决解除，门槛与合计口径一字未动）；`ic_weekly_report` 段头改印「滚动 30 日＋as_of＋窗口两端」（实测隔 21h 重跑：头条 −0.0986→−0.0836、UE +0.0114→−0.0252 符号翻转）；`okr_2026_11_scoring.resolve_era_where` 修真 bug —— `except → ""` 把「表缺列的正常 fail-open」与「sys.path 无仓根导致 import 失败」压成同一个空谓词，直接跑 settlement runner 时 A10 时代过滤静默空转（只留一行 KR5 警告），现补仓根重试＋异常打 stderr。仓外 `~/.hermes/cron/jobs.json` 的 job `1e9c597b0262` prompt 同步：删「11 月判分块尚未建设」「UE 10-05 停」两条过期字面，新增 bps/在仓/出血口 carry-over、IC 滚动窗与 T+5 日聚类 t、两个「死单率」并列标人群、§5 结算日按 ET 当日表述、建议不得与已落地载体重复（结算 runner / 近期 DEB）。

@@ -261,6 +261,69 @@ def _dedup_budgets():
 
 
 # ══ 全空 / 旧 scanner 回退 ═══════════════════════════════════════════════
+@register("leveraged_products")
+def _leveraged_products():
+    names = [
+        "MicroSectors™ 3× Long Brazil ETNs",
+        "MicroSectors™ -3× Short Brazil ETNs",
+        "2倍做多海力士-ProShares",
+        "2倍做空半导体指数",
+        "2X Example ETF",
+        "Apple Inc",
+        "SPDR S&P 500 ETF",
+        "Bullish Corp",
+        "2倍科技有限公司",
+    ]
+    movers = [
+        dict(sym("ETN", 4.0), name=names[0], channels=["premarket_movers"],
+             premarket_chg_pct=12.0),
+        dict(sym("CN", 4.0), name=names[2], channels=["premarket_movers"],
+             premarket_chg_pct=11.0),
+        dict(sym("ETF2", 4.0), name=names[4], channels=["premarket_movers"],
+             premarket_chg_pct=10.0),
+        dict(sym("NORMAL", 4.0), name=names[5], channels=["premarket_movers"],
+             premarket_chg_pct=9.0),
+        dict(sym("WIDE", 4.0), name=names[6], channels=["premarket_movers"],
+             premarket_chg_pct=8.5),
+        dict(sym("BULL", 4.0), name=names[7], channels=["premarket_movers"],
+             premarket_chg_pct=8.0),
+    ]
+    arm([m["symbol"] for m in movers])
+    original = PL._DA_SKIP_LEVERAGED_ETF
+    try:
+        PL._DA_SKIP_LEVERAGED_ETF = True
+        PL._reset_screening_cache()
+        selected = PL._select_deep_candidates(
+            scan_of([], [], all_scored=movers), [], [], top_n=5,
+            output_dir=WORKDIR, batch_id="DA:driver-leveraged-products")
+        policy_on = PL._ckpt_policy_version()
+        PL._DA_SKIP_LEVERAGED_ETF = False
+        PL._reset_screening_cache()
+        rollback = PL._select_deep_candidates(
+            scan_of([], [], all_scored=movers), [], [], top_n=5,
+            output_dir=WORKDIR, batch_id="DA:driver-leveraged-products-off")
+        policy_off = PL._ckpt_policy_version()
+    finally:
+        PL._DA_SKIP_LEVERAGED_ETF = original
+    policy_restored = PL._ckpt_policy_version()
+    original_filter_version = PL._DA_LEVERAGED_FILTER_VERSION
+    try:
+        PL._DA_LEVERAGED_FILTER_VERSION = "contract_mutation"
+        policy_mutated = PL._ckpt_policy_version()
+    finally:
+        PL._DA_LEVERAGED_FILTER_VERSION = original_filter_version
+    return {
+        "predicates": {name: PL._is_leveraged_etf_name(name) for name in names},
+        "selected": selected["selected_symbols"],
+        "mover_injected": selected["filter"]["premarket_mover_injected"],
+        "screening": selected["filter"]["screening"],
+        "rollback_selected": rollback["selected_symbols"],
+        "policy_flag_differs": policy_on != policy_off,
+        "policy_restored": policy_restored == PL._ckpt_policy_version(),
+        "policy_version_differs": policy_restored != policy_mutated,
+    }
+
+
 @register("empty_and_legacy")
 def _empty_and_legacy():
     KLINE.clear()

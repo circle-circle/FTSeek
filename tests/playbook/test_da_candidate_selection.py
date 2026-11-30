@@ -26,6 +26,7 @@
  10. UE feed 只认最新有效 `da_feed` 批次 (窗口隔离/空批/失败批/过期/未来/naive 全拒);
  11. fresh-event 增量批可显式消费 premarket 窗, 且 `ue_only` 不带主池/盘前异动;
  12. deps 不可导入 → fail-open (只标注 UNKNOWN 不拒绝), 不静默改判定口径。
+ 13. 杠杆 ETF/ETN、Unicode × 与中文多倍产品在深析前拒绝；普通公司/宽基 ETF 不误伤。
 """
 import json
 import os
@@ -45,13 +46,13 @@ SKILL_IC_WRITER = SKILL / "ic_writer.py"
 SKILL_SCANNER = SKILL / "market_scanner.py"
 
 CASES = ("thresholds", "atr", "main_pool", "backfill", "dedup_budgets",
-         "empty_and_legacy", "checkpoint", "ue_feed", "fresh_event", "legacy_scan_schema",
-         "compat_and_failopen", "pool_write")
+         "leveraged_products", "empty_and_legacy", "checkpoint", "ue_feed", "fresh_event",
+         "legacy_scan_schema", "compat_and_failopen", "pool_write")
 
 
 @pytest.fixture(scope="module")
 def driver_result(tmp_path_factory):
-    """跑一次子进程驱动器, 全模块共享结果 (10 个用例一次进程, ~3s)。"""
+    """跑一次子进程驱动器, 全模块共享结果 (全部用例一次进程)。"""
     for path, what in ((SKILL_PIPELINE, "pipeline.py"), (SKILL_SCANNER, "market_scanner.py"),
                        (DRIVER, "da_selection_driver.py")):
         if not path.exists():
@@ -374,6 +375,41 @@ class TestCrossSourceBudgets:
             "premarket_mover", "premarket_mover"]
 
 
+# ══ 5B. 杠杆 ETF/ETN 与中文产品名前置过滤 ════════════════════════════════
+class TestLeveragedProductPrefilter:
+    def test_real_world_etn_and_chinese_names_rejected(self, driver_result):
+        pred = case(driver_result, "leveraged_products")["predicates"]
+        for name in ("MicroSectors™ 3× Long Brazil ETNs",
+                     "MicroSectors™ -3× Short Brazil ETNs",
+                     "2倍做多海力士-ProShares", "2倍做空半导体指数", "2X Example ETF"):
+            assert pred[name] is True, name
+
+    def test_normal_company_and_broad_etf_are_not_rejected(self, driver_result):
+        pred = case(driver_result, "leveraged_products")["predicates"]
+        for name in ("Apple Inc", "SPDR S&P 500 ETF", "Bullish Corp", "2倍科技有限公司"):
+            assert pred[name] is False, name
+
+    def test_rejected_products_do_not_consume_mover_budget(self, driver_result):
+        payload = case(driver_result, "leveraged_products")
+        assert payload["selected"] == ["US.NORMAL", "US.WIDE"]
+        assert payload["mover_injected"] == 2
+        assert payload["screening"]["by_stage"]["da_premarket_mover"] == {
+            "total": 6,
+            "selection": {"selected": 2, "rejected_ineligible": 3, "budget_cut": 1},
+            "reason_codes": {"leveraged_etf": 3},
+        }
+
+    def test_existing_config_switch_is_rollback(self, driver_result):
+        payload = case(driver_result, "leveraged_products")
+        assert payload["rollback_selected"] == ["US.ETN", "US.CN"]
+
+    def test_filter_identity_and_switch_invalidate_incompatible_checkpoints(self, driver_result):
+        payload = case(driver_result, "leveraged_products")
+        assert payload["policy_flag_differs"] is True
+        assert payload["policy_restored"] is True
+        assert payload["policy_version_differs"] is True
+
+
 # ══ 6. 候选漏斗 JSONL ════════════════════════════════════════════════════
 class TestFunnel:
     def test_written_under_output_dir(self, driver_result):
@@ -411,7 +447,8 @@ class TestFunnel:
         with prod.open(encoding="utf-8") as fh:
             ids = {json.loads(l).get("batch_id") for l in fh if l.strip()}
         assert not ids & {f"DA:driver-{n}" for n in
-                          ("main", "backfill", "dedup", "empty", "legacy", "off", "pool")}
+                          ("main", "backfill", "dedup", "empty", "legacy", "off", "pool",
+                           "leveraged-products", "leveraged-products-off")}
 
 
 # ══ 7. 全空 / 旧 scanner 回退 ════════════════════════════════════════════
