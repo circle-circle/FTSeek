@@ -23,6 +23,16 @@ except Exception:
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _isolate_shared_daily_kline_state():
+    """进程级日 K 快照不得跨测试携带缓存/mtime/dirty 状态。"""
+    from app.data.daily_kline_shared import reset_daily_disk_states
+    reset_daily_disk_states()
+    yield
+    reset_daily_disk_states()
+
+
 # ── 生产 SQLite 库写入隔离 (2026-10-26, RFC-168 方案 D) ─────────────────────
 # 病灶: 既有生产数据写硬闸只挂 open/Path.write_*/os.replace/os.rename,
 #   **sqlite3.connect 完全未挂** (2026-09-03 已在下方注释里自认, 但只补了

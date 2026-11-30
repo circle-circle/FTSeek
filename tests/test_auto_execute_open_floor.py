@@ -185,6 +185,11 @@ class _FakeRouter:
             raise RuntimeError("no quote")
         return {"price": self._px[symbol]}
 
+    def get_quote(self, symbol):
+        if symbol not in self._px:
+            raise RuntimeError("no quote")
+        return {"last": self._px[symbol]}
+
 
 class _FakeDB:
     """只暴露 get_instructions_by_date — 任何写口调用都会 AttributeError ⇒ 测试即红。"""
@@ -368,47 +373,51 @@ def test_blackout_shadow_writes_no_router_heartbeat(monkeypatch, frozen, tmp_pat
     assert got[0]["n_inst"] == 1 and got[0]["n_priced"] == 0
 
 
-def test_blackout_shadow_uses_production_quote_fallback(monkeypatch, frozen, tmp_path):
-    rows = [_inst(1, "US.AAA", "BUY", 100.0)]
-    _wire_shadow(monkeypatch, tmp_path, rows, {})
-    frozen(2026, 11, 12, 9, 40)
-
-    class _FallbackRouter:
-        def get_full_market_context(self, symbol):
-            return {}
-
-        def get_quote(self, symbol):
-            return {"last": 99.5}
-
-    class _Sched:
-        data_router = _FallbackRouter()
-
-    aef.emit_blackout_shadow(_Sched(), "2026-11-12", frozen.now_dt, LOG, set(), 945)
-    got = _shadow_rows(tmp_path)
-    hits = [r for r in got if r["kind"] == "hit"]
-    assert len(hits) == 1 and hits[0]["quote_source"] == "quote_fallback"
-
-
-def test_blackout_shadow_context_error_never_uses_quote_fallback(monkeypatch, frozen, tmp_path):
+def test_blackout_shadow_uses_quote_without_full_context(monkeypatch, frozen, tmp_path):
     rows = [_inst(1, "US.AAA", "BUY", 100.0)]
     _wire_shadow(monkeypatch, tmp_path, rows, {})
     frozen(2026, 11, 12, 9, 40)
     calls = []
 
-    class _FailedContextRouter:
+    class _QuoteRouter:
         def get_full_market_context(self, symbol):
             calls.append(("context", symbol))
-            raise RuntimeError("context unavailable")
+            raise AssertionError("blackout shadow must not fetch full context")
 
         def get_quote(self, symbol):
             calls.append(("quote", symbol))
             return {"last": 99.5}
 
     class _Sched:
-        data_router = _FailedContextRouter()
+        data_router = _QuoteRouter()
 
     aef.emit_blackout_shadow(_Sched(), "2026-11-12", frozen.now_dt, LOG, set(), 945)
-    assert calls == [("context", "US.AAA")]
+    got = _shadow_rows(tmp_path)
+    hits = [r for r in got if r["kind"] == "hit"]
+    assert calls == [("quote", "US.AAA")]
+    assert len(hits) == 1 and hits[0]["quote_source"] == "router_quote"
+
+
+def test_blackout_shadow_quote_error_has_no_second_query(monkeypatch, frozen, tmp_path):
+    rows = [_inst(1, "US.AAA", "BUY", 100.0)]
+    _wire_shadow(monkeypatch, tmp_path, rows, {})
+    frozen(2026, 11, 12, 9, 40)
+    calls = []
+
+    class _FailedQuoteRouter:
+        def get_full_market_context(self, symbol):
+            calls.append(("context", symbol))
+            raise AssertionError("full context is forbidden on this path")
+
+        def get_quote(self, symbol):
+            calls.append(("quote", symbol))
+            raise RuntimeError("quote unavailable")
+
+    class _Sched:
+        data_router = _FailedQuoteRouter()
+
+    aef.emit_blackout_shadow(_Sched(), "2026-11-12", frozen.now_dt, LOG, set(), 945)
+    assert calls == [("quote", "US.AAA")]
     got = _shadow_rows(tmp_path)
     assert len(got) == 1
     cycle = got[0]

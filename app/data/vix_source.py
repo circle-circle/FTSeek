@@ -182,6 +182,16 @@ def live_vixy_price(quote: Optional[dict]) -> Optional[float]:
     return quote.get("last")
 
 
+def resolve_market_phase():
+    """返回原始市场阶段，不吞时钟/配置异常；供需要 fail-closed 的资源闸使用。
+
+    交易取值顺序仍应调用 ``is_vixy_proxy_window(phase)``，由该函数保持唯一
+    阶段成员判定；需要旧 fail-open 语义的调用方直接不传 phase 即可。
+    """
+    from app.core.scheduler_triggers import get_market_phase
+    return get_market_phase()
+
+
 def is_vixy_proxy_window(phase=None) -> bool:
     """当前 (或给定) 市场阶段是否处于 **VIXY 实时代理优先** 窗口 — 唯一判据入口。
 

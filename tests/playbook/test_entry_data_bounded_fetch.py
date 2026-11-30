@@ -747,12 +747,10 @@ def test_successful_empty_positions_keeps_existing_trigger_none_behavior(env):
     assert env.writes == []
 
 
-@pytest.mark.parametrize("fallback", [False, True])
-def test_blackout_shadow_uses_same_bounded_flight_without_late_publication(env, fallback):
+def test_blackout_shadow_uses_same_bounded_flight_without_late_publication(env):
     env.row["triggered"] = 0
     block = env.blocked({"price": 100})
-    method = env.router.get_quote if fallback else env.router.get_full_market_context
-    method.side_effect = block.query
+    env.router.get_quote.side_effect = block.query
     target = env.tmp_path / "data" / "blackout.jsonl"
     env.auto._blackout_shadow_path = lambda: target
     start = time.monotonic()
@@ -764,6 +762,7 @@ def test_blackout_shadow_uses_same_bounded_flight_without_late_publication(env, 
     assert b'"n_quote_error": 1' in before and b'"n_priced": 0' in before
     env.join_workers()
     assert target.read_bytes() == before
+    env.router.get_full_market_context.assert_not_called()
     env.service.execute_instruction.assert_not_called()
     assert env.writes == []
 

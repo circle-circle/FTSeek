@@ -165,6 +165,15 @@ class MarketDataRouter:
         self._daily_bars_cache: Dict[str, tuple] = {}
         self._daily_bars_cache_ttl = 300  # 5 分钟 (与 TwelveData provider 对齐)
 
+        # 2026-11-30: 主服务受控预热 (单实例/可停止)，普通上下文允许缓存发布。
+        # 不让 entry-data 的 no-publication worker 反复计算 SPY/VIX 或在开盘水合日K。
+        self._prewarm_lock = threading.Lock()
+        self._prewarm_thread: Optional[threading.Thread] = None
+        self._prewarm_stop = threading.Event()
+        self._closed = False
+        self._providers_close_lock = threading.Lock()
+        self._providers_closed = False
+
         if not enabled_sources:
             logger.error("[MarketDataRouter] ⚠️ 未配置任何数据源，服务将不可用!")
     
@@ -215,7 +224,9 @@ class MarketDataRouter:
         if self.futu:
             try:
                 bars = self.futu.get_daily_kline(symbol, count=fetch_count)
-                bars = self._normalize_bar_times(bars)
+                # 日 K 磁盘快照自 2026-11-30 起跨 provider 共享：只复制本次
+                # 最多 60 根返回条目的浅层 dict，再归一化 time，绝不原地改共享缓存。
+                bars = self._normalize_bar_times([dict(b) for b in bars] if bars else bars)
                 if bars:
                     if DATA_CACHE_PUBLICATION_ALLOWED.get():
                         self._daily_bars_cache[symbol] = (bars, _time.time())
@@ -1094,7 +1105,17 @@ class MarketDataRouter:
                     _today_spy = _d.today()
                 _end = _today_spy.isoformat()
                 _start = (_today_spy - _td(days=400)).isoformat()
+                # 2026-11-30: SPY 历史 K 也进入账户级日 K 配额，预热定时器
+                # 不得与批量日 K 并发绕过 60/30s 窗口。配额满时保留上方实时价。
                 if self.futu._ensure_connected() and self.futu._quote_ctx:
+                    # 2026-11-30: SPY 历史 K 进入日 K 配额，但入场链绝不等待
+                    # 30s 窗口；无即时槽位时返回实时价，MA200 交给预热补齐。
+                    _acquire = getattr(self.futu, "_acquire_daily_kline_quota", None)
+                    if _acquire is not None and not _acquire("D::US.SPY", max_wait=0.0):
+                        logger.warning("[Router] SPY MA200 日 K 配额满，本轮不重拉历史 K")
+                        return result
+                    if _acquire is None:
+                        logger.warning("[Router] provider 无日 K 配额接口，SPY 走兼容读取路径")
                     ret, data, _ = self.futu._quote_ctx.request_history_kline(
                         code="US.SPY", ktype=KLType.K_DAY, max_count=320,
                         start=_start, end=_end
@@ -1250,22 +1271,118 @@ class MarketDataRouter:
 
         return status
     
-    def close(self):
-        """关闭所有连接"""
-        if self.td and hasattr(self.td, 'close'):
-            self.td.close()
-        if self.fh and hasattr(self.fh, 'close'):
-            self.fh.close()
-        if self.av and hasattr(self.av, 'close'):
-            self.av.close()
-        # P1 修复 (2026-05-09): 关闭 Futu LV3 连接，释放 OpenD 槽位
-        if self.futu and hasattr(self.futu, 'disconnect'):
+    def prewarm_daily_disk_snapshot(self) -> Dict[str, Any]:
+        """启动时同步水合本地日 K；返回真实缓存规模，不伪造成功。"""
+        if not self.futu:
+            return {"status": "disabled", "cache_symbols": 0, "mtime_ns": None}
+        self.futu._daily_disk_load()
+        count = len(self.futu._daily_kline_cache)
+        return {"status": "ok" if count else "empty", "cache_symbols": count,
+                "mtime_ns": self.futu._daily_disk_mtime_ns}
+
+    def prewarm_runtime_context_once(self) -> Dict[str, bool]:
+        """普通上下文执行一次共享输入预热；单项失败不拖垮其他项。"""
+        done = {"daily_disk": False, "spy": False, "vix": False}
+        if self._closed or self._prewarm_stop.is_set():
+            return done
+        if self.futu:
             try:
-                self.futu.disconnect()
-                logger.info("[MarketDataRouter] Futu LV3 连接已断开")
-            except Exception as e:
-                logger.warning(f"[MarketDataRouter] Futu 断开失败: {e}")
-        logger.info("[MarketDataRouter] 所有连接已关闭")
+                self.futu._daily_disk_load()
+                done["daily_disk"] = True
+            except Exception as exc:
+                logger.warning(f"[Prewarm] 日 K 快照刷新失败: {exc}", exc_info=True)
+        if self._closed or self._prewarm_stop.is_set():
+            return done
+        try:
+            # 预热资源闸必须看到原始 phase 错误；is_vixy_proxy_window 自身
+            # 为交易取值顺序 fail-open=True，不能拿来实现“失败时少打行情”。
+            from app.data.vix_source import resolve_market_phase, is_vixy_proxy_window
+            active = is_vixy_proxy_window(resolve_market_phase())
+        except Exception as exc:
+            # 时钟/阶段不可用时不多打行情；日 K 本地探测已完成。
+            active = False
+            logger.warning(f"[Prewarm] 市场阶段不可用，SPY/VIX 本轮不取数: {exc}",
+                           exc_info=True)
+        if active and not self._closed and not self._prewarm_stop.is_set():
+            try:
+                self.get_spy_context()
+                done["spy"] = True
+            except Exception as exc:
+                logger.warning(f"[Prewarm] SPY 上下文失败: {exc}", exc_info=True)
+            if self._closed or self._prewarm_stop.is_set():
+                return done
+            try:
+                self.get_vix_or_none()
+                done["vix"] = True
+            except Exception as exc:
+                logger.warning(f"[Prewarm] VIX 上下文失败: {exc}", exc_info=True)
+        return done
+
+    def start_runtime_prewarm(self, interval_sec: float = 60.0) -> bool:
+        """启动唯一 daemon 预热线程；重复调用不增加线程或网络请求。"""
+        with self._prewarm_lock:
+            if self._closed:
+                return False
+            if self._prewarm_thread is not None and self._prewarm_thread.is_alive():
+                return False
+            interval = max(5.0, float(interval_sec))
+            self._prewarm_stop.clear()
+
+            def loop():
+                try:
+                    while not self._prewarm_stop.is_set() and not self._closed:
+                        try:
+                            self.prewarm_runtime_context_once()
+                        except Exception as exc:  # 最外层防线程静默死亡
+                            logger.warning(f"[Prewarm] 本轮异常: {exc}", exc_info=True)
+                        self._prewarm_stop.wait(interval)
+                finally:
+                    # close 时若旧线程超过 join 窗口，由这里完成真实延迟释放。
+                    if self._closed:
+                        self._close_providers()
+
+            self._prewarm_thread = threading.Thread(
+                target=loop, name="MarketDataPrewarm", daemon=True)
+            self._prewarm_thread.start()
+            logger.info(f"[Prewarm] 日 K/SPY/VIX 预热循环已启动 (间隔 {interval:.0f}s)")
+            return True
+
+    def stop_runtime_prewarm(self) -> bool:
+        """停止预热；网络卡住时短 join，由 close 决定是否可安全断开 provider。"""
+        with self._prewarm_lock:
+            thread = self._prewarm_thread
+            self._prewarm_stop.set()
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=1.0)
+        return thread is None or not thread.is_alive()
+
+    def _close_providers(self) -> None:
+        """幂等释放 provider；可由 close 或预热线程 finally 调用。"""
+        with self._providers_close_lock:
+            if self._providers_closed:
+                return
+            self._providers_closed = True
+            if self.td and hasattr(self.td, 'close'):
+                self.td.close()
+            if self.fh and hasattr(self.fh, 'close'):
+                self.fh.close()
+            if self.av and hasattr(self.av, 'close'):
+                self.av.close()
+            if self.futu and hasattr(self.futu, 'disconnect'):
+                try:
+                    self.futu.disconnect()
+                    logger.info("[MarketDataRouter] Futu LV3 连接已断开")
+                except Exception as e:
+                    logger.warning(f"[MarketDataRouter] Futu 断开失败: {e}")
+            logger.info("[MarketDataRouter] 所有连接已关闭")
+
+    def close(self):
+        """停止预热并关闭连接；若旧线程未退出，由其 finally 延迟释放。"""
+        self._closed = True
+        if not self.stop_runtime_prewarm():
+            logger.warning("[Prewarm] 旧线程仍活动中，已安排退出后延迟释放连接")
+            return
+        self._close_providers()
 
 
 # ── 进程级共享单例 (2026-07-11) ────────────────────────

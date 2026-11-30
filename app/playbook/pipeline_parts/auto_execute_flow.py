@@ -240,32 +240,20 @@ def emit_blackout_shadow(scheduler, today: str, now_dt, logger: Any,
             _px = 0.0
             _quote_source = None
             try:
-                _ctx = fetch_entry_data(
-                    scheduler, "blackout_context", _dr, "get_full_market_context", _sym)
-                if isinstance(_ctx, dict):
-                    _px = float(_ctx.get("price") or 0)
-                    _quote_source = "full_market_context" if _px > 0 else None
+                # 2026-11-30 根因修复: shadow 只消费 price，不得为 band 几何调用
+                # full_market_context (分钟/日K、ATR、VIX/SPY、orderbook 全是无关重活)。
+                # 保留同一 3s 单飞槽；timeout/busy 后不补发第二查询，迟到价格仍丢弃。
+                _quote = fetch_entry_data(
+                    scheduler, "blackout_quote", _dr, "get_quote", _sym)
+                if isinstance(_quote, dict):
+                    _px = float(_quote.get("last", 0) or _quote.get("price", 0) or 0)
+                    _quote_source = "router_quote" if _px > 0 else None
             except EntryDataUnavailable as _quote_err:
                 _n_quote_error += 1
                 logger.warning(f"[blackout-shadow] {_sym} 取数暂不可用: {_quote_err}", exc_info=True)
                 continue
             except Exception:
                 _n_quote_error += 1
-            # 与生产 check_intraday_trigger 一致：正常无价响应用 quote 兜底；
-            # 在途/超时/失败不允许再发另一条查询。
-            if _px <= 0:
-                try:
-                    _quote = fetch_entry_data(
-                        scheduler, "blackout_quote", _dr, "get_quote", _sym)
-                    if isinstance(_quote, dict):
-                        _px = float(_quote.get("last", 0) or _quote.get("price", 0) or 0)
-                        _quote_source = "quote_fallback" if _px > 0 else None
-                except EntryDataUnavailable as _quote_err:
-                    _n_quote_error += 1
-                    logger.warning(f"[blackout-shadow] {_sym} 取数暂不可用: {_quote_err}", exc_info=True)
-                    continue
-                except Exception:
-                    _n_quote_error += 1
             if _px <= 0:
                 _n_price_invalid += 1
                 continue

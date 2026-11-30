@@ -877,6 +877,19 @@ def _run_new_scheduler(args):
     except Exception as e:
         logger.warning(f"[盘中归因] 启动失败: {e}")
 
+    # 2026-11-30: 在 startup freeze 前同步水合本地日 K (纯磁盘、无 SDK)，
+    # 避免首个开盘查询才解析整份对象图；运行期 mtime 更新由下方受控预热续上。
+    try:
+        _dk_status = scheduler.data_router.prewarm_daily_disk_snapshot()
+        if _dk_status.get("status") == "ok":
+            logger.info("[Prewarm] 启动日 K 水合: %s 只, mtime_ns=%s",
+                        _dk_status.get("cache_symbols"), _dk_status.get("mtime_ns"))
+        else:
+            logger.warning("[Prewarm] 启动日 K 未形成可用缓存: %s", _dk_status)
+    except Exception as _dk_pre_err:
+        logger.warning("[Prewarm] 启动日 K 水合失败 (不影响启动): %s",
+                       _dk_pre_err, exc_info=True)
+
     # 2026-11-02 开盘冻结批: 启动完成 (imports/配置/缓存/仓位恢复均已就绪) →
     #   冻结长命对象一次, 后续 gen2 不再扫描这 1.4GB 常驻集。
     #   必须在 run_forever (阻塞) 之前调用; 只此一次, 运行时不再重复冻结。
@@ -885,6 +898,14 @@ def _run_new_scheduler(args):
         freeze_long_lived("startup")
     except Exception as _gcf_err:
         logger.warning("[GC] freeze 调用失败 (不影响启动): %s", _gcf_err, exc_info=True)
+
+    # 普通上下文单实例预热：日 K mtime + SPY/VIX 缓存由它维护；
+    # entry-data worker 继续保持 no-publication，不承载重复计算。
+    try:
+        scheduler.data_router.start_runtime_prewarm()
+    except Exception as _prewarm_start_err:
+        logger.warning("[Prewarm] 运行期预热启动失败 (不影响主链): %s",
+                       _prewarm_start_err, exc_info=True)
 
     scheduler.run_forever()
 

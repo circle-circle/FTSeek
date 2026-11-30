@@ -209,13 +209,14 @@ class TestGetDailyKlineGate:
                 "close": 1, "volume": 1, "turnover": 1}]
         second = FutuLV3Provider(host="127.0.0.1", port=1)
         for offset, instance in enumerate((provider, second)):
-            instance._daily_kline_cache = {
+            cache_rows = {
                 f"US.{side}{i}": bar
                 for side in (("A" if offset == 0 else "B"),) for i in range(30)
             }
-            instance._daily_kline_cache_time = {
-                sym: 100.0 + offset + i for i, sym in enumerate(instance._daily_kline_cache)
-            }
+            instance._daily_kline_cache.update(cache_rows)
+            instance._daily_kline_cache_time.update({
+                sym: 100.0 + offset + i for i, sym in enumerate(cache_rows)
+            })
             instance._daily_disk_dirty = True
 
         barrier = threading.Barrier(2)

@@ -37,6 +37,7 @@ from futu import CurKlineHandlerBase
 
 from app.utils.symbol_utils import to_dotted_class_share
 from app.data.quote_cache_policy import DATA_CACHE_PUBLICATION_ALLOWED
+from app.data.daily_kline_shared import get_daily_disk_state
 
 logger = logging.getLogger("ftseek_us.futu_lv3")
 
@@ -453,16 +454,9 @@ class FutuLV3Provider:
         self._kline_nodata_strikes: dict = {}    # symbol -> 连续失败次数(仅从未成功者累计)
         self._kline_nodata_until: dict = {}      # symbol -> 冷却截止(time)
 
-        # Daily K线缓存 (24hr TTL, 日线每天只变一次)
-        self._daily_kline_cache: Dict[str, List[Dict]] = {}   # futu_symbol -> kline list
-        self._daily_kline_cache_time: Dict[str, float] = {}   # futu_symbol -> cache timestamp
-        # [RFC-171] 日K落盘 (跨进程重启复用; 盘前批次零历史K请求)
-        self._daily_disk_loaded = False
-        self._daily_disk_dirty = False
-        self._daily_disk_last_flush = 0.0
-        self._daily_disk_next_probe = 0.0
-        self._daily_disk_mtime_ns: Optional[int] = None
-        self._daily_disk_lock = threading.RLock()
+        # Daily K线磁盘快照: 进程内按文件路径共享 (2026-11-30)。
+        # 字段由下方兼容属性委托到 DailyDiskState；同一 mtime 仅整读/水合一次，
+        # 避免每个 provider 各持一份 743 只对象图。缓存内容仍按 fetched_at 防旧回写。
         # 2026-06-30: 过期K线标记缓存 — 避免反复fallback到TwelveData导致429
         self._stale_kline_notified: Dict[str, float] = {}  # futu_symbol -> last_notified_ts
 
@@ -481,6 +475,70 @@ class FutuLV3Provider:
         self._disconnect_start_time: Optional[float] = None
         self._total_disconnect_count: int = 0
         self._last_disconnect_duration_sec: float = 0.0
+
+    def _daily_state(self):
+        """Resolve on every access so test/alternate data roots never share state."""
+        return get_daily_disk_state(_DAILY_DISK_PATH)
+
+    @property
+    def _daily_kline_cache(self):
+        return self._daily_state().cache
+
+    @_daily_kline_cache.setter
+    def _daily_kline_cache(self, value):
+        self._daily_state().cache = value
+
+    @property
+    def _daily_kline_cache_time(self):
+        return self._daily_state().cache_time
+
+    @_daily_kline_cache_time.setter
+    def _daily_kline_cache_time(self, value):
+        self._daily_state().cache_time = value
+
+    @property
+    def _daily_disk_loaded(self):
+        return self._daily_state().loaded
+
+    @_daily_disk_loaded.setter
+    def _daily_disk_loaded(self, value):
+        self._daily_state().loaded = bool(value)
+
+    @property
+    def _daily_disk_dirty(self):
+        return self._daily_state().dirty
+
+    @_daily_disk_dirty.setter
+    def _daily_disk_dirty(self, value):
+        self._daily_state().dirty = bool(value)
+
+    @property
+    def _daily_disk_last_flush(self):
+        return self._daily_state().last_flush
+
+    @_daily_disk_last_flush.setter
+    def _daily_disk_last_flush(self, value):
+        self._daily_state().last_flush = float(value)
+
+    @property
+    def _daily_disk_next_probe(self):
+        return self._daily_state().next_probe
+
+    @_daily_disk_next_probe.setter
+    def _daily_disk_next_probe(self, value):
+        self._daily_state().next_probe = float(value)
+
+    @property
+    def _daily_disk_mtime_ns(self):
+        return self._daily_state().mtime_ns
+
+    @_daily_disk_mtime_ns.setter
+    def _daily_disk_mtime_ns(self, value):
+        self._daily_state().mtime_ns = value
+
+    @property
+    def _daily_disk_lock(self):
+        return self._daily_state().lock
 
     def _is_us_market_open(self) -> bool:
         """判断当前是否为美股交易时段 (使用美东时间)
@@ -1560,6 +1618,38 @@ class FutuLV3Provider:
             self._kline_refresh_lock.release()
             logger.warning("[FutuLV3] %s K 线后台刷新启动失败", symbol, exc_info=True)
 
+    def _merge_daily_disk_entries(self, symbols: Dict[str, Any]) -> int:
+        """Merge one parsed snapshot into the process-wide cache, newest wins."""
+        from app.utils.timezone import now_et as _now_et_ld
+        if not isinstance(symbols, dict):
+            logger.warning("[FutuLV3·DailyK] 落盘 symbols 非 dict，忽略本版快照")
+            return 0
+        now_et = _now_et_ld()
+        loaded = 0
+        for sym, entry in symbols.items():
+            if not isinstance(entry, dict):
+                logger.warning(f"[FutuLV3·DailyK] {sym} 缓存条目非 dict，跳过")
+                continue
+            bars = entry.get("bars") or []
+            if not isinstance(bars, list) or not bars or not isinstance(bars[-1], dict):
+                logger.warning(f"[FutuLV3·DailyK] {sym} bars 结构无效，跳过")
+                continue
+            try:
+                ts = float(entry.get("fetched_at") or 0)
+            except (TypeError, ValueError, OverflowError) as _ts_err:
+                logger.warning(f"[FutuLV3·DailyK] {sym} fetched_at 解析失败 (跳过该缓存条目): {_ts_err}",
+                               exc_info=True)
+                continue
+            if not bars or ts <= 0 or ts <= self._daily_kline_cache_time.get(sym, 0):
+                continue
+            # 半截当日 bar 不装载 (旧文件可能残留; 见 _session_final_bar 注释)
+            if not _session_final_bar(str(bars[-1].get("time", ""))[:10], ts, now_et):
+                continue
+            self._daily_kline_cache[sym] = bars
+            self._daily_kline_cache_time[sym] = ts
+            loaded += 1
+        return loaded
+
     def _daily_disk_load(self) -> None:
         """[RFC-171] 装载落盘日K；文件更新时热加载，但不接受较旧快照回写。
 
@@ -1587,6 +1677,10 @@ class FutuLV3Provider:
                 import json as _json
                 with open(_DAILY_DISK_PATH, "r", encoding="utf-8") as fh:
                     payload = _json.load(fh)
+                if not isinstance(payload, dict):
+                    self._daily_disk_loaded = True
+                    logger.warning("[FutuLV3·DailyK] 落盘顶层非 dict，忽略本版快照")
+                    return
             except FileNotFoundError:
                 self._daily_disk_loaded = True
                 self._daily_disk_mtime_ns = None
@@ -1596,30 +1690,12 @@ class FutuLV3Provider:
                 self._daily_disk_loaded = True
                 logger.warning(f"[FutuLV3·DailyK] 落盘缓存读取失败 (忽略): {exc}", exc_info=True)
                 return
-            loaded = 0
-            for sym, entry in (payload.get("symbols") or {}).items():
-                bars = entry.get("bars") or []
-                try:
-                    ts = float(entry.get("fetched_at") or 0)
-                except (TypeError, ValueError, OverflowError) as _ts_err:
-                    logger.warning(f"[FutuLV3·DailyK] {sym} fetched_at 解析失败 (跳过该缓存条目): {_ts_err}",
-                                   exc_info=True)
-                    continue
-                if not bars or ts <= 0 or ts <= self._daily_kline_cache_time.get(sym, 0):
-                    continue
-                # 半截当日 bar 不装载 (旧文件可能残留; 见 _session_final_bar 注释)
-                from app.utils.timezone import now_et as _now_et_ld
-                if not _session_final_bar(str(bars[-1].get("time", ""))[:10],
-                                          ts, _now_et_ld()):
-                    continue
-                self._daily_kline_cache[sym] = bars
-                self._daily_kline_cache_time[sym] = ts
-                loaded += 1
+            loaded = self._merge_daily_disk_entries(payload.get("symbols") or {})
             self._daily_disk_loaded = True
             self._daily_disk_mtime_ns = mtime_ns
             if loaded:
                 logger.info(f"[FutuLV3·DailyK] 落盘日K缓存热加载 {loaded} 只 "
-                            f"({_DAILY_DISK_PATH})")
+                            f"({_DAILY_DISK_PATH}; mtime_ns={self._daily_disk_mtime_ns}, shared=True)")
 
     def _daily_disk_save(self, force: bool = False) -> None:
         """[RFC-171] 节流落盘 (30s)；跨进程合并写，成功后才清 dirty。
@@ -1648,11 +1724,18 @@ class FutuLV3Provider:
                 merged = {}
                 try:
                     with open(_DAILY_DISK_PATH, "r", encoding="utf-8") as fh:
-                        merged = dict((_json.load(fh) or {}).get("symbols") or {})
+                        existing = _json.load(fh)
+                    if not isinstance(existing, dict) or not isinstance(
+                            existing.get("symbols", {}), dict):
+                        raise ValueError("daily-K existing snapshot is not a symbol mapping")
+                    merged = dict(existing.get("symbols") or {})
                 except FileNotFoundError:
                     merged = {}
                 except Exception:
-                    merged = {}
+                    # 结构损坏时绝不以空 merged 覆盖原文件；保留 dirty 待修后重试。
+                    logger.warning("[FutuLV3·DailyK] 既有快照不可合并，终止本次写入",
+                                   exc_info=True)
+                    raise
                 for sym, bars in self._daily_kline_cache.items():
                     if not bars:
                         continue
@@ -1672,6 +1755,12 @@ class FutuLV3Provider:
                 with open(tmp, "w", encoding="utf-8") as fh:
                     _json.dump(payload, fh, ensure_ascii=False, separators=(",", ":"))
                 _os.replace(tmp, _DAILY_DISK_PATH)
+                # 自写后的 mtime 已在 flock 临界区内确定；把刚合并的外部条目也
+                # 纳入共享内存，下一探测窗不再为 own-write 重复整读同一版本。
+                self._merge_daily_disk_entries(merged)
+                self._daily_disk_mtime_ns = _os.stat(_DAILY_DISK_PATH).st_mtime_ns
+                self._daily_disk_loaded = True
+                self._daily_disk_next_probe = now + _DAILY_DISK_FLUSH_SEC
                 self._daily_disk_last_flush = now
                 self._daily_disk_dirty = False
             except Exception as exc:
@@ -2062,7 +2151,10 @@ class FutuLV3Provider:
                     latest_bar_date = str(klines[-1].get("time", ""))[:10]
                     if latest_bar_date:
                         latest = date.fromisoformat(latest_bar_date)
-                        if date.today() - latest > timedelta(days=10):
+                        from app.utils.timezone import now_et as _now_et_stale
+                        # 日 K 陈旧度必须使用 ET 当前日，不用服务器本地 date.today()；
+                        # 否则 CST/ET 跨日或测试假钟下会把有效缓存误判 >10 天。
+                        if _now_et_stale().date() - latest > timedelta(days=10):
                             # 2026-06-30: 10分钟冷却 — 避免每tick都fallback到TwelveData导致429
                             _now_ts = time.time()
                             _last_notified = self._stale_kline_notified.get(futu_symbol, 0)

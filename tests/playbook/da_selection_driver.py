@@ -319,7 +319,7 @@ def _leveraged_products():
         "screening": selected["filter"]["screening"],
         "rollback_selected": rollback["selected_symbols"],
         "policy_flag_differs": policy_on != policy_off,
-        "policy_restored": policy_restored == PL._ckpt_policy_version(),
+        "policy_restored": policy_restored == policy_on,
         "policy_version_differs": policy_restored != policy_mutated,
     }
 

@@ -2,6 +2,20 @@
 
 > **写入约定（2026-11-11 起）**：每条交接必须带三件可核凭据 —— `**凭据**`（commit sha / 改动文件数，`git show --stat` 可核）、`**验证**`（可复跑命令 + 日志路径，不写“已通过”）、`**未验证**`（显式列出没验的部分，无则写“无”）。自述≠事实，这三行是给下一个人核的。
 
+## 2026-12-01 01:08 CST · 【用户授权执行】blackout/日 K/GC 根因修复已部署——569 相关回归全绿＋两次重启冒烟 7/7；下一自然黑窗待验
+
+- **结论**：A shadow 改单票有界 quote，保留 3s/单飞/迟到丢弃；B 日 K 按路径进程共享、同 mtime 单飞水合、自写同步 mtime、下游复制后归一、非法结构不覆盖原文件、陈旧检查改 ET；C 主 router 单实例预热，PRE_MARKET/TRADING 才取 SPY/VIX，SPY 历史 K 非阻塞配额，close 由线程 finally 幂等延迟释放。审查发现的配额等待/包装器/顶层 JSON/单源/测试自比较均已修。
+- **凭据**：生产改动 main＋5 app 文件（含新 daily_kline_shared.py）＋相关测试；详见 `docs/debates/DEB-20261130-blackout-dailyk-gc-root-review.md` 实施补记。由本提交入库，`git show --stat HEAD` 可核；未 push。最终 MainPID=531353，持仓 BABA/META/TSLA 在重启前后 symbol/decision_id/entry_time 不变。
+- **验证**：相关回归 **569 passed**；动态 ET 边界套件 57/57；棘轮 39P/2F（仍仅既有 except 897→901/pipeline 3700→3793）。00:47 与 01:06 两次 `systemctl restart ftseek-us`＋startup_smoke 均 **7/7**。01:06 日志实证 743 只 shared=True＋mtime、预热线程、SPY MA200 一次缓存、启动段零 Traceback/CRITICAL。
+- **未验证/下一步**：未跑全仓全量 pytest；下一自然 09:30 核 router_quote、无 full-context timeout/busy、同 mtime 不重复水合、SPY/VIX 无逐票风暴。纯 quote 网络故障仍可有设计内 timeout，不宣称绝对零异常。回滚与验收清单见 DEB。**最后更新：2026-12-01。**
+
+## 2026-11-30 22:58 CST · 【双路只读复核】blackout timeout/busy＋日 K 水合 GC 6401ms 根因——shadow 错取 full context；修复 A/B/C 分批待裁，未实施
+
+- **结论**：用户异常记录基本属实且 09:45 后真实入场/确认正常。①shadow 只需 price 却先取 full context，连带分钟/日 K、ATR、VIX/SPY，首票 timeout 后 14 票 busy 是既有单飞合同；②25.6MB 日 K JSON 在 22:13 mtime 更新后于 22:31 整份重载，743 只/192851 bar dict 触发 gen1 6401ms，collected=0 是大量存活无环对象被扫描而非 GC 未工作；③SPY MA200 重复因 worker no-publication 缓存边界，不是首停起点。初步“当刻新建 provider”猜测已修正为同实例 mtime 重载，多 provider 私有对象图问题另存。
+- **凭据**：新增 `docs/debates/DEB-20261130-blackout-dailyk-gc-root-review.md`＋本 handoff；无代码/config 改动、未重启、未下单。日志 `logs/ftseek_us.log:358-479`、`:480-643`、`:648` 起；日 K 文件 22:13:13 mtime/25,620,177 bytes/743 symbols/192851 bars。
+- **验证**：双路只读代码审查＋实际日志时间线＋09:45 后 auto_execute/EntryConfirm 推进＋22:47 健康检查和错误扫描。根因方案：A shadow 直接 quote（保留3s/单飞/迟到隔离）；B 模块级 mtime 快照 single-flight＋不可变边界＋自写 mtime 同步＋受控预热；C 普通上下文 SPY/VIX 批级复用。
+- **未验证/下一步**：A/B/C 均未实施，无性能改善断言。A 单独上线须防日 K 重活移入 09:45；B 不得以反复 freeze/提高 GC 阈值/换后台线程冒充根治；C 不得放开迟到 worker 缓存发布。后续每批独立测试、重启冒烟和自然窗验收。**最后更新：2026-11-30。**
+
 ## 2026-11-30 22:22 CST · 【用户「按照建议执行」】DA 杠杆 ETF/ETN＋中文产品名前置过滤补口——79 候选契约绿；零重启/零重跑，待下一自然 tick
 
 - **结论**：修复真实漏拦 BRZL/BRZD 3× ETN、SKHU 中文 2倍做多：归一 Unicode ×/Ｘ，ETF 扩至 ETN，中文 2/3倍须与做多/做空/杠杆组合才命中；普通公司/宽基 ETF 不扩拦。沿用既有 `da_skip_leveraged_etf` 开关与 `leveraged_etf` reason，拒绝项不占 mover 预算；过滤器版本＋开关进入 checkpoint 指纹，防 resume/回滚混用。主体错配和盘前流动性不捆绑，来源配额/价格/ATR/入退出参数不动。

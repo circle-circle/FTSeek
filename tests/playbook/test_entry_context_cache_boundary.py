@@ -22,6 +22,15 @@ PATHS = ("futu_minute", "futu_daily", "router_daily_futu", "router_daily_td",
          "td_daily", "td_ts", "td_spy", "router_spy", "av_live", "av_fred")
 
 
+def _previous_bar_day():
+    """动态最近工作日，避免固定日 K 超过生产 10 天 freshness 硬底。"""
+    from app.utils.timezone import now_et
+    day = now_et().date() - dt.timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= dt.timedelta(days=1)
+    return day
+
+
 class _SdkRows:
     def __init__(self, rows):
         self.iloc = rows
@@ -107,7 +116,7 @@ def env(quote_env, monkeypatch, tmp_path):
             rows = []
             for i in range(1, 251):
                 stamp = (f"2026-11-20 09:{i % 60:02d}:00" if minute else
-                         (dt.date(2026, 11, 19) - dt.timedelta(days=250 - i)).isoformat())
+                         (_previous_bar_day() - dt.timedelta(days=250 - i)).isoformat())
                 close = self.offset + i
                 rows.append({"time_key": stamp, "open": close - 1, "high": close + 2,
                              "low": close - 2, "close": close, "volume": 1000, "turnover": close * 1000})
@@ -129,7 +138,7 @@ def env(quote_env, monkeypatch, tmp_path):
             else:
                 assert url.endswith("/time_series")
                 assert kwargs["params"]["interval"] == "1day"
-                data = {"values": [{"datetime": "2026-11-19 00:00:00", "open": self.offset + i - 1,
+                data = {"values": [{"datetime": f"{_previous_bar_day().isoformat()} 00:00:00", "open": self.offset + i - 1,
                                     "high": self.offset + i + 2, "low": self.offset + i - 2,
                                     "close": self.offset + i, "volume": 1000} for i in range(1, 251)]}
                 kind, text = "ts", ""
@@ -246,7 +255,7 @@ def _assert_result(case, result, *, healthy=False):
         assert result[-1]["close"] == offset + 250
         assert result[-1]["volume"] == 1000
         if case.path != "futu_minute":
-            assert result[-1]["time"] == "2026-11-19"
+            assert result[-1]["time"] == _previous_bar_day().isoformat()
 
 
 def _assert_published(case):
@@ -386,7 +395,12 @@ def test_existing_context_cache_identity_age_and_ttl_are_preserved(env, path):
     if path in ("td_ts", "td_spy", "av_live", "av_fred"):
         assert result is original
     elif isinstance(result, list):
-        assert result[-1] is original[-1]
+        if path == "router_daily_futu":
+            # 共享日 K 后，router 只复制返回条目再归一化 time，不再原地改缓存。
+            assert result == original
+            assert result[-1] is not case.futu._daily_kline_cache[SYMBOL][-1]
+        else:
+            assert result[-1] is original[-1]
 
 
 def test_existing_futu_push_ring_is_read_without_ttl_promotion(env):
@@ -417,7 +431,7 @@ def test_entry_daily_fetch_never_changes_dirty_or_calls_disk_save(env, dirty):
 def test_existing_disk_daily_cache_hydration_remains_read_only_allowed(env):
     case = env.make_case("futu_daily")
     age = env.clock[0] - 42
-    bars = [{"time": "2026-11-19", "close": 350, "volume": 1000} for _ in range(60)]
+    bars = [{"time": _previous_bar_day().isoformat(), "close": 350, "volume": 1000} for _ in range(60)]
     env.disk_path.write_text(json.dumps({"version": 1, "symbols": {SYMBOL: {"bars": bars, "fetched_at": age}}}))
     disk = env.disk_path.read_bytes()
     result = _entry(env, case)
