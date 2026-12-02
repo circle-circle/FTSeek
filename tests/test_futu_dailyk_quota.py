@@ -680,3 +680,220 @@ class TestMinuteKlineHolidayAware:
         import scripts.gate_liveness_probe as glp
         monkeypatch.setattr(tz, "now_et", lambda: datetime(2026, 11, 27, 10, 0))
         assert glp._most_recent_et_trading_day() == "2026-11-27"
+
+
+class _FixedClock:
+    """显式假钟: .t 由测试设定, 不自动推进 (冷却/复测断言需要精确控制 now)。"""
+
+    def __init__(self, t0: float = 1_000_000.0):
+        self.t = t0
+
+    def now(self) -> float:
+        return self.t
+
+
+# 模块导入期 (任何 monkeypatch 假钟之前) 捕获真实今日: date.today() 内部走 time.time(),
+# 若用测试内假钟 (1e6=1970) 会生成 1970 年 bar 被陈旧守卫误拒。
+_REAL_TODAY = date.today()
+
+
+def _df_recent(n: int = 70) -> pd.DataFrame:
+    """末端=真实今日的新鲜日K DataFrame (通过 >10天 陈旧守卫; n≥60 供 count=60 切片)。"""
+    from datetime import timedelta as _td
+    today = _REAL_TODAY
+    rows = []
+    for i in range(n):
+        d = (today - _td(days=n - 1 - i)).isoformat()
+        rows.append({"time_key": f"{d} 00:00:00", "open": 1.0, "high": 2.0,
+                     "low": 0.5, "close": 1.5, "volume": 100.0, "turnover": 1000.0})
+    return pd.DataFrame(rows)
+
+
+class _Ctx:
+    def __init__(self, ret=-1, df=None):
+        self.calls = []
+        self.ret = ret
+        self.df = df
+
+    def request_history_kline(self, **kw):
+        self.calls.append(kw)
+        return self.ret, self.df, None
+
+    def close(self):
+        pass
+
+
+def _spy_quota(provider):
+    """记录阻塞 acquire 与非阻塞 wait 的调用次数 (内部 self._wait 也走包装)。"""
+    calls = {"acquire": 0, "wait": 0}
+    orig_a = provider._acquire_daily_kline_quota
+    orig_w = provider._wait_kline_quota
+
+    def a(*args, **kw):
+        calls["acquire"] += 1
+        return orig_a(*args, **kw)
+
+    def w(*args, **kw):
+        calls["wait"] += 1
+        return orig_w(*args, **kw)
+
+    provider._acquire_daily_kline_quota = a
+    provider._wait_kline_quota = w
+    return calls
+
+
+class TestDailyKlineNodataCooldownDEB20261202:
+    """[DEB-20261202 C3] 日K nodata 冷却 — 镜像 get_kline 2026-10-29 机制, 独立日K状态。
+
+    病灶: CPRT 日K session 内恒 ret=-1, get_daily_kline 此前零冷却 ⇒ 每轮
+    _acquire_daily_kline_quota 阻塞 ~28s ≫ 3s 入场预算 → 单飞槽被占 → 下游 10 票
+    全天饥饿 (118 轮)。修复: 从未成功者连续 3 次 ret=-1 → 冷却 300s 快降级; 已知坏
+    标的复测改非阻塞配额 (健康标的阻塞有界等待逐字不变)。数据结果与现状逐字相同
+    (缓存→None→Router TwelveData), 仅去掉空等。
+    """
+
+    def _setup(self, provider, monkeypatch, ctx, t0=1_000_000.0):
+        clock = _FixedClock(t0)
+        monkeypatch.setattr(time, "time", clock.now)
+        monkeypatch.setattr(time, "sleep", lambda s: None)
+        provider._daily_disk_load = lambda: None       # 不读真实落盘
+        provider._daily_disk_save = lambda *a, **k: None  # 不写真实落盘
+        provider._connected = True
+        provider._verify_connection_alive = lambda: True
+        provider._quote_ctx = ctx
+        provider._daily_kline_cache = {}
+        provider._daily_kline_cache_time = {}
+        provider._kline_req_times = []
+        provider._kline_symbol_cooldown = {}
+        return clock
+
+    def test_never_succeeded_daily_cools_down_after_3_strikes(self, provider, monkeypatch):
+        ctx = _Ctx(ret=-1)
+        clock = self._setup(provider, monkeypatch, ctx)
+        before = clock.t
+        for _ in range(3):
+            # 模拟轮次间隔 >30s: 单标的请求冷却自然过期 (该机制另由
+            # TestAcquireDailyKlineQuota 覆盖); 固定假钟下不清零会令阻塞 acquire 死循环。
+            provider._kline_symbol_cooldown.clear()
+            assert provider.get_daily_kline("US.CPRT", count=60) is None
+        assert provider._daily_kline_nodata_strikes["US.CPRT"] == 3
+        assert provider._daily_kline_nodata_until["US.CPRT"] >= before + 300
+        assert "US.CPRT" not in provider._daily_kline_ok_symbols
+        # 冷却期内第 4 次: 零 SDK、零配额消耗 (快降级 None)
+        sdk_calls = len(ctx.calls)
+        req_times = len(provider._kline_req_times)
+        assert provider.get_daily_kline("US.CPRT", count=60) is None
+        assert len(ctx.calls) == sdk_calls
+        assert len(provider._kline_req_times) == req_times
+
+    def test_daily_cooldown_fast_return_skips_quota_and_sdk(self, provider, monkeypatch):
+        ctx = _Ctx(ret=-1)
+        clock = self._setup(provider, monkeypatch, ctx)
+        spy = _spy_quota(provider)
+        # 直接置冷却 (未来) + 灌满配额窗 (若走阻塞 acquire 会空等 30s)
+        provider._daily_kline_nodata_until["US.CPRT"] = clock.t + 300
+        provider._kline_req_times = [clock.t - 1.0] * 60
+        assert provider.get_daily_kline("US.CPRT", count=60) is None
+        assert spy == {"acquire": 0, "wait": 0}   # 冷却检查在配额之前, 两者都不调
+        assert ctx.calls == []
+
+    def test_known_bad_expired_probe_nonblocking_when_window_full(self, provider, monkeypatch):
+        ctx = _Ctx(ret=-1)
+        clock = self._setup(provider, monkeypatch, ctx)
+        spy = _spy_quota(provider)
+        # strikes≥3 (已知坏), 冷却已过期, 配额窗满
+        provider._daily_kline_nodata_strikes["US.CPRT"] = 3
+        provider._daily_kline_nodata_until["US.CPRT"] = clock.t - 1
+        provider._kline_req_times = [clock.t - 1.0] * 60
+        assert provider.get_daily_kline("US.CPRT", count=60) is None
+        assert spy["acquire"] == 0                # 不走阻塞 30s 等待
+        assert spy["wait"] == 1                   # 非阻塞复测一次即拒
+        assert ctx.calls == []                    # 窗口满 → 不打 SDK
+
+    def test_known_bad_expired_probe_fires_when_quota_free(self, provider, monkeypatch):
+        ctx = _Ctx(ret=-1)
+        clock = self._setup(provider, monkeypatch, ctx)
+        spy = _spy_quota(provider)
+        provider._daily_kline_nodata_strikes["US.CPRT"] = 3
+        provider._daily_kline_nodata_until["US.CPRT"] = clock.t - 1
+        provider._kline_req_times = []            # 窗口空 → 非阻塞复测放行
+        assert provider.get_daily_kline("US.CPRT", count=60) is None
+        assert spy["acquire"] == 0                # 已知坏标的永不走阻塞 acquire
+        assert len(ctx.calls) >= 1                # 复测确实打了 SDK
+        assert provider._daily_kline_nodata_strikes["US.CPRT"] == 4
+        assert provider._daily_kline_nodata_until["US.CPRT"] >= clock.t + 300  # 复测失败重置冷却
+
+    def test_daily_success_clears_cooldown_and_marks_ok(self, provider, monkeypatch):
+        ctx = _Ctx(ret=-1)
+        clock = self._setup(provider, monkeypatch, ctx)
+        for _ in range(3):
+            provider._kline_symbol_cooldown.clear()
+            provider.get_daily_kline("US.CPRT", count=60)
+        assert "US.CPRT" in provider._daily_kline_nodata_until
+        # 冷却到期 + SDK 恢复有数据
+        provider._daily_kline_nodata_until.clear()
+        provider._kline_symbol_cooldown.clear()
+        ctx.ret, ctx.df = 0, _df_recent()
+        out = provider.get_daily_kline("US.CPRT", count=60)
+        assert out and len(out) == 60
+        assert "US.CPRT" in provider._daily_kline_ok_symbols
+        assert "US.CPRT" not in provider._daily_kline_nodata_strikes
+        assert "US.CPRT" not in provider._daily_kline_nodata_until
+
+    def test_ever_succeeded_daily_failures_do_not_cool(self, provider, monkeypatch):
+        ctx = _Ctx(ret=-1)
+        self._setup(provider, monkeypatch, ctx)
+        provider._daily_kline_ok_symbols.add("US.CPRT")  # 曾成功 ⇒ 失败属 transient/断线, 不冷却
+        for _ in range(5):
+            provider._kline_symbol_cooldown.clear()
+            provider.get_daily_kline("US.CPRT", count=60)
+        assert provider._daily_kline_nodata_strikes.get("US.CPRT", 0) == 0
+        assert "US.CPRT" not in provider._daily_kline_nodata_until
+
+    def test_healthy_symbol_uses_blocking_acquire(self, provider, monkeypatch):
+        ctx = _Ctx(ret=0, df=_df_recent())
+        self._setup(provider, monkeypatch, ctx)
+        spy = _spy_quota(provider)
+        out = provider.get_daily_kline("US.STX", count=60)   # strikes=0 健康标的
+        assert out and len(out) == 60
+        assert spy["acquire"] == 1                # 健康标的仍走既有阻塞有界等待
+        assert "US.STX" in provider._daily_kline_ok_symbols
+
+    def test_daily_state_independent_from_minute_state(self, provider, monkeypatch):
+        ctx = _Ctx(ret=-1)
+        self._setup(provider, monkeypatch, ctx)
+        # 分钟K曾成功 (ok_symbols 含 CPRT) 不得掩盖日K缺口
+        provider._kline_ok_symbols.add("US.CPRT")
+        for _ in range(3):
+            provider._kline_symbol_cooldown.clear()
+            provider.get_daily_kline("US.CPRT", count=60)
+        assert provider._daily_kline_nodata_strikes["US.CPRT"] == 3
+        assert "US.CPRT" in provider._daily_kline_nodata_until
+        # 日K成功不得反向污染分钟断线判据
+        provider._daily_kline_nodata_until.clear()
+        provider._kline_symbol_cooldown.clear()
+        provider._kline_ok_symbols.discard("US.CPRT")
+        ctx.ret, ctx.df = 0, _df_recent()
+        provider.get_daily_kline("US.CPRT", count=60)
+        assert "US.CPRT" in provider._daily_kline_ok_symbols
+        assert "US.CPRT" not in provider._kline_ok_symbols
+
+    def test_reconnect_clears_daily_nodata_state(self, provider, monkeypatch):
+        self._setup(provider, monkeypatch, _Ctx())
+        provider._daily_kline_nodata_strikes["US.CPRT"] = 3
+        provider._daily_kline_nodata_until["US.CPRT"] = time.time() + 300
+        provider._daily_kline_ok_symbols.add("US.STX")
+        provider._kline_nodata_strikes["US.NCLH"] = 3
+        provider._kline_ok_symbols.add("US.AAPL")
+        # 桩件触达 force_reconnect 清空段, 不碰网络
+        provider._is_us_market_open = lambda: True
+        provider._ensure_connected = lambda: True
+        provider.subscribe = lambda syms: True
+        provider._last_reconnect_time = 0.0
+        provider._reconnect_attempts = 0
+        assert provider.force_reconnect() is True
+        assert provider._daily_kline_nodata_strikes == {}
+        assert provider._daily_kline_nodata_until == {}
+        assert provider._daily_kline_ok_symbols == set()
+        assert provider._kline_nodata_strikes == {}
+        assert provider._kline_ok_symbols == set()

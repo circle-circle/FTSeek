@@ -181,3 +181,47 @@ grep "US.NTES" logs/ftseek_us.log | grep "规则3.3-死信号" | head -1
 4. **配额等待全是 CPRT 自身重试风暴**：12-01 session `K线配额…等待` 行 84 条**全部 `D::US.CPRT`**，等待 27.3–28.1s（60次/30s 窗，max_wait=30s）。⇒ 不是别的票挤占 CPRT，而是 CPRT 每轮（118 轮）对永久失败标的重复打 Futu，自陷配额窗。
 
 **C3 候选方向（仅供 RFC 裁决，本批不实施、不攒影子）**：(a) 对持续 `ret=-1` 标的做熔断/退避，停止每轮重打 Futu；(b) 让 trigger 路径消费共享日K缓存（新鲜 CPRT 已在）——**属 C2  territory，须保 price+vwap_intraday+change_percent 门语义等价、影子先行，禁裸 quote 致门 fail-open**；(c) 追 CPRT Futu `ret=-1 msg=None` 底层（订阅/权限/标的状态，msg=None 无细节，需 OpenD 侧只读诊断）。**单飞契约/3s/排序不动**（DEB-20261124/20261130 刻意不改清单）。
+
+## 14. C3 实施补记（2026-12-02，用户「继续推进…明确存在问题的可以直接落地修复」＝批准数据层可靠性 bug 直修）
+
+**裁决依据**：本修属**数据层可靠性 bug**（门输入等价），按 DEB-20261130 先例可直接部署，非交易行为变更；已严格验证门输入等价（见下）。承 §13 探针，实施 §13 候选 (a)「对持续 ret=-1 标的熔断/退避」，(b)/(c) 仍排队（(b) 属 C2 须影子先行 RFC，本批不做）。
+
+### 14.1 根因闭合（承 §3/§13）
+- CPRT 日K session 内恒 `ret=-1 msg=None`：12-01 session 169 次日K失败 **100% 是 CPRT**（其它票同连接同窗成功）⇒ **标的级数据面缺口**（同 2026-10-29 NCLH 家族），非系统频控。
+- `get_daily_kline` 此前**零 nodata 冷却**（分钟 `get_kline` 有 2026-10-29 机制，日K遗漏）＝清晰 bug。⇒ CPRT 每轮（118 轮）对永久失败标的重打 Futu，`_acquire_daily_kline_quota` 阻塞 ~28s（84 条配额等待全 `D::US.CPRT`，27.3–28.1s，max_wait=30s）≫ 3s 入场预算 ⇒ 单飞槽被占 ⇒ 排序其后 10 票每轮 busy、全天饥饿（11/19 零评估）。
+- 磁盘缓存 `fetched_at=1796160644`＝12-01 16:30:44 ET（收盘后 EOD）⇒ session 期间缺位、每轮 live 打；CPRT 盘中 1M 仅 21:35:56 失败 1 次后靠 push ring 供数 ⇒ **从未进 `_kline_ok_symbols`**（push 返回不加 ok）。放大器全在阻塞等待（SDK 本身 ~0.04s 快返，配额拿到→失败日志仅 ~2.09s 含 2s 退避）。
+
+### 14.2 设计（`app/data/futu_lv3_provider.py`，5 处）
+1. **独立日K nodata 状态**：新增 `_daily_kline_ok_symbols:set` / `_daily_kline_nodata_strikes:dict` / `_daily_kline_nodata_until:dict`（init）。**不共享分钟 `_kline_ok_symbols`**——日K与分钟K是 OpenD 上不同数据面（CPRT 实测分钟 push 有价、日K恒 ret=-1），共享会让分钟成功掩盖日K缺口、或日K成功反向污染分钟断线判据 ⇒ 分键。
+2. **冷却检查**置于相位缓存检查后、配额前：`until > time.time()` → 快返 `cache[-count:]`/None（**零配额、零 SDK**）。
+3. **从未成功者**连续 3 次 `ret=-1` → 冷却 300s + INFO 日志；**成功即清**（ok.add + strikes.pop + until.pop，不受 publication 门控）；**重连即清**（`force_reconnect` 与分钟族一并 clear）。
+4. **已知坏标的（strikes≥3）冷却过期复测改非阻塞** `_wait_kline_quota`：30s 有界等待是为健康 EOD 标的设计的（2026-08-27），对永久失败标的纯烧入场预算；复测仅在配额即时可用时触发（SDK ~0.04s + 2s 退避 ≈ 2.1s < 3s），否则快降级。**健康标的（strikes<3）阻塞有界等待逐字不变**（既有 warning 降级文案保留）。
+5. **不触发 `force_reconnect`、不动 `_kline_fail_count`**：断线判据仍由分钟K路径独掌，这里只冷却数据面缺口（避免重连风暴）。
+
+### 14.3 门输入等价论证（无 fail-open、无门语义变更）
+- 冷却快返 cache/None → Router **TwelveData fallback**（§13 探针实证：与今日逐字相同 60 bars）⇒ 日K供 MA/MACD/RSI/Boll 的输入与现状降级路径一致。
+- `price`/`vwap_intraday`/`change_percent` 来自 **quote 路径，未触**；单飞契约/3s/排序/Futu 60次30s 配额上限（DEB-20261124）**均不动**；不调大 timeout、不按 symbol 放开并发、不增 worker、不放开迟到 worker 缓存发布（DEB-20261130）。
+- 数据缺失仍按既有降级语义（缓存→None→Router fallback），下游 SL 兜底不变 ⇒ **无 fail-open**。
+- **效果＝去掉 ~28s 空等、恢复被饥饿票的评估机会**（11/19 零评估 → 可在预算内取数评估），**非保证成交、非削弱任何门**。n=4 无策略结论；本修仅解样本抑制，KR1 功效待自然样本。
+
+### 14.4 验证（可复跑）
+- **目标回归（依赖安全序，bounded 置首）15 文件 ⇒ 400 passed**：`PYTHONPATH=. ./venv/bin/python -m pytest tests/playbook/test_entry_data_bounded_fetch.py tests/playbook/test_entry_context_cache_boundary.py tests/playbook/test_entry_quote_cache_boundary.py tests/test_futu_dailyk_quota.py tests/test_futu_kline_sick_gate.py tests/test_daily_bars_symbol_cache.py tests/test_daily_kline_shared_state.py tests/test_futu_kline_cache_caliber.py tests/test_market_data_caliber.py tests/test_market_data_prewarm.py tests/test_router_prev_close_injection.py tests/test_refresh_daily_bars_gate.py tests/test_playbook_private_router.py tests/test_ext_entry_quote_cache_batch.py tests/test_futu_quote_ready.py -q`（日志 `/tmp/c3_reordered.log`）。新增 `TestDailyKlineNodataCooldownDEB20261202` 9 例覆盖：3 strikes 冷却／冷却快返零配额零 SDK／已知坏窗满非阻塞拒／已知坏窗空复测 fires+重置冷却／成功清状态／曾成功不冷却／健康仍阻塞 acquire／日K分钟状态独立／重连清空。
+- **隔离子集**：bounded 单文件 148 green（`/tmp/c3_iso_bounded.log`）；core2+bounded 229 green；broader13 319 green（`/tmp/c3_broader13.log`）；bisect  halves 262/276 green。
+- **冒烟 7/7**：`PYTHONPATH=. ./venv/bin/python scripts/startup_smoke_check.py --wait 90`（12:01:26，启动段 11:59:33，0 Traceback/CRITICAL）。
+- **持仓身份逐字不变**（只读 `file:data/ftseek_us.db?mode=ro`）：BABA `id=1952` / `did=DA-20261127213415-US.BABA-f1e0` / `entry=2026-11-27T10:27:36.339647-05:00`；`exit_ledger.db` 0 intents/0 legs；`playbook_exits.db` 475 intents 全 BOOKED / 732 legs 全 TERMINAL。
+- **外部重启触发源查实**：`logs/deploy_freshness.log` 11:59:01「🚨 部署断层自愈: 代码比进程新 841s (最新 app/data/futu_lv3_provider.py) → systemctl restart 成功, 新代码已入进程 | ⚠️ 重启代价: trail_state/exit_cooldowns 内存态清零 (H-12) | G-02」＝ **G-02 deploy_freshness cron 自愈**（非另一 agent、非 HotReloader；journal 11:59:02 Stopping→11:59:28 Started 吻合）。MainPID=692016，启动 11:59:28。H-12 内存态清零，但 exit_ledger 0/0 + playbook_exits 全终态 ⇒ **无在途出场丢失**。运行代码＝HEAD(`16161d75b`)+本编辑（`git status --porcelain -- app/ scripts/` 仅本文件），正是 intended；**commit 仅记录同字节，无需再重启**（再重启只会重复 H-12 代价、无收益）。
+
+### 14.5 合跑顺序敏感性（诚实记录：既有 test-harness 脆弱性，**非本修复回归**）
+15 文件按「core2→12 broader→bounded」序合跑时，knife 契约例 `test_real_auto_execute_never_submits_after_entry_input_timeout_or_late_completion[query_error-knife]` 红（`block.entered.is_set()` False，line 602）。**实证为既有 0.04s worker 调度竞态，与 C3 无关**：
+1. **pristine HEAD 同序 ⇒ 391 全绿**（`git archive HEAD` 至 /tmp 隔离副本，旧 provider+旧测试，`/tmp/c3_pristine_full.log`）。
+2. **本修复同 400 例但 bounded 置首 ⇒ 400 全绿**（`/tmp/c3_reordered.log`）⇒ 顺序/负载依赖，非逻辑。
+3. **deselect 本人 9 新例仍红**（390 passed/9 deselected/1 failed，`/tmp/c3_deselect.log`）⇒ 非新例触发。
+4. **knife 路径零 provider 依赖**：`auto_execute_flow.py:854` 用 `scheduler.data_router`（测试 env 为 fake router SimpleNamespace），不 import futu_lv3_provider。
+5. **生产无此竞态**：生产 `DEFAULT_ENTRY_DATA_TIMEOUT_S=3.0`，测试 env 压至 0.04 模拟紧预算；负载下 worker 未在 0.04s 内被调度 ⇒ `entered` 未置位。3s 生产预算 ample。
+**结论**＝测试 harness 既有脆弱性（断言 `entered.is_set()` 紧随 0.04s 有界 fetch，未给 worker 调度容差），非交易逻辑回归。**本批不改该无关契约测试**（避免「挪门柱」观感 + 一次一变量），列为后续 test-harness 稳健性候选（如 `block.entered.wait(短容差)` 保语义不弱化安全契约）。
+
+### 14.6 未验证 / 自然窗验收 pending
+现休市（12-01 ~23:00 ET），**不可观测**。下一开盘 **12-02 22:30 CST（09:30 ET）** 验：①CPRT 类标的日志「无历史日K数据(ret=-1, 快照仍有价) — 冷却5min」生效；②入场取数 timeout/busy 消失（`grep "US.CPRT 入场取数暂不可用" logs/ftseek_us.log | grep -c timeout/busy` 应骤降，对照 12-01 的 117/1182）；③排序其后下游票恢复评估（`terminal_block_reason=deferred_entry_data_unavailable` 的 11 票不再全天 ×118）；④`D::US.CPRT 等待 ~28s` 配额行消失。**n<30 无策略结论**；C2（trigger 有界取数）若推进须影子先行 RFC（保 price+vwap_intraday+change_percent 门语义等价、禁裸 quote fail-open），本批不做。
+
+### 14.7 回滚
+`git revert` 本 commit（`app/data/futu_lv3_provider.py` + `tests/test_futu_dailyk_quota.py`）＋ `systemctl restart ftseek-us` ＋ 冒烟 7/7。纯进程内状态，**无数据迁移**。冻结清单重申：单飞契约/3s/排序/Futu 60次30s 配额上限、退出调参/W_WEEK 阈值/RFC-160 已杀门/skip_reason 字面/裸 quote swap 均不动。

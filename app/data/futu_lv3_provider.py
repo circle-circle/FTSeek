@@ -454,6 +454,14 @@ class FutuLV3Provider:
         self._kline_nodata_strikes: dict = {}    # symbol -> 连续失败次数(仅从未成功者累计)
         self._kline_nodata_until: dict = {}      # symbol -> 冷却截止(time)
 
+        # [DEB-20261202 C3] 日K nodata 冷却 — 镜像 get_kline 的 2026-10-29 机制, 但用
+        #   独立状态: 日K与分钟K是 OpenD 上不同数据面 (CPRT 实测: 分钟 push 有价、
+        #   日K session 内恒 ret=-1)。共享 ok_symbols 会让分钟成功掩盖日K缺口, 也会让
+        #   日K成功反向污染分钟断线判据 ⇒ 分键。重连时与分钟族一并清空 (见 force_reconnect)。
+        self._daily_kline_ok_symbols: set = set()      # 曾成功返回过日K的标的
+        self._daily_kline_nodata_strikes: dict = {}    # symbol -> 连续日K失败次数(仅从未成功者累计)
+        self._daily_kline_nodata_until: dict = {}      # symbol -> 日K冷却截止(time)
+
         # Daily K线磁盘快照: 进程内按文件路径共享 (2026-11-30)。
         # 字段由下方兼容属性委托到 DailyDiskState；同一 mtime 仅整读/水合一次，
         # 避免每个 provider 各持一份 743 只对象图。缓存内容仍按 fetched_at 防旧回写。
@@ -2075,11 +2083,28 @@ class FutuLV3Provider:
             logger.debug(f"[FutuLV3·DailyK] {symbol} 缓存相位过期 "
                          f"(latest={str(cached[-1].get('time',''))[:10]}), 重新查询")
 
+        # [DEB-20261202 C3] 日K nodata 冷却 (镜像 get_kline 2026-10-29, 独立日K状态):
+        #   从未成功标的连续 ret=-1 达阈值 → 冷却期内跳过 Futu 配额等待, 直接降级
+        #   (缓存→None 触发 Router TwelveData fallback, 数据结果与现状逐字相同, 仅去掉
+        #   ~30s 空等)。根因: CPRT 日K session 内恒 ret=-1, 每轮 _acquire_daily_kline_quota
+        #   阻塞等待 ~28s ≫ 3s 入场预算 → 单飞槽被占 → 排序其后 10 票全天饥饿 (118 轮)。
+        if self._daily_kline_nodata_until.get(futu_symbol, 0.0) > time.time():
+            cached = self._daily_kline_cache.get(futu_symbol)
+            return cached[-count:] if cached else None
+
         # 2026-08-27 ret=-1 根因修: DailyK 路径此前未接 K 线配额门闸 — EOD 批量恰在 24h 整点
         # 撞上日K缓存 TTL 集体过期, 45 symbol 在 6s 内连发打穿 OpenD 账户级频控 (60次/30s),
         # 其后全部 ret=-1 ("获取历史K线频率太高") → TwelveData fallback 风暴 → 429 熔断.
         # 现在有界等待配额窗口; 超时才降级 (缓存 → None 触发 Router fallback).
-        if not self._acquire_daily_kline_quota(f"D::{futu_symbol}"):
+        # [DEB-20261202 C3] 已知坏标的 (strikes≥3, 冷却过期复测) 改非阻塞配额: 30s 有界
+        #   等待是为健康 EOD 标的设计的 (2026-08-27), 对永久失败标的纯烧入场预算。复测仅
+        #   在配额即时可用时触发 (SDK 快 ret=-1 ~0.04s + 2s 退避 ≈ 2.1s < 3s), 否则快降级。
+        #   健康标的 (strikes<3) 仍走既有阻塞有界等待, 逐字不变。
+        if self._daily_kline_nodata_strikes.get(futu_symbol, 0) >= 3:
+            if not self._wait_kline_quota(f"D::{futu_symbol}"):
+                cached = self._daily_kline_cache.get(futu_symbol)
+                return cached[-count:] if cached else None
+        elif not self._acquire_daily_kline_quota(f"D::{futu_symbol}"):
             cached = self._daily_kline_cache.get(futu_symbol)
             logger.warning(
                 f"[FutuLV3·DailyK] {symbol} K线配额窗口满 (60次/30s) 等待超时, "
@@ -2169,6 +2194,12 @@ class FutuLV3Provider:
                 except Exception:
                     pass  # 日期解析失败不阻断
 
+                # [DEB-20261202 C3] 成功即清日K nodata 冷却 (镜像 get_kline), 重新纳入
+                #   断线判据。可靠性状态不受 publication 门控 (worker 成功也计数)。
+                self._daily_kline_ok_symbols.add(futu_symbol)
+                self._daily_kline_nodata_strikes.pop(futu_symbol, None)
+                self._daily_kline_nodata_until.pop(futu_symbol, None)
+
                 # 写入缓存 (只在数据新鲜时写入)
                 if DATA_CACHE_PUBLICATION_ALLOWED.get():
                     with self._daily_disk_lock:
@@ -2181,6 +2212,18 @@ class FutuLV3Provider:
             else:
                 # 2026-08-27: 透出 OpenD retMsg (此前 `_` 吞掉 → 频控/权限/无数据都只见 "ret=-1", 病灶查了10天)
                 logger.warning(f"[FutuLV3·DailyK] {symbol} 日K线获取失败: ret={ret} msg={_err}")
+                # [DEB-20261202 C3] 从未成功标的累计 strikes → 达阈值冷却 (镜像 get_kline
+                #   2026-10-29)。曾成功标的失败不在此计数: 日K路径不触发 force_reconnect
+                #   (避免重连风暴), 断线判据仍由分钟K路径独掌; 这里只冷却数据面缺口。
+                if futu_symbol not in self._daily_kline_ok_symbols:
+                    _n = self._daily_kline_nodata_strikes.get(futu_symbol, 0) + 1
+                    self._daily_kline_nodata_strikes[futu_symbol] = _n
+                    if _n >= 3:
+                        self._daily_kline_nodata_until[futu_symbol] = time.time() + 300
+                        logger.info(
+                            f"[FutuLV3·DailyK] {symbol} 无历史日K数据(ret=-1, 快照仍有价) "
+                            f"— 冷却5min, 降级TwelveData, 不计入断线判据"
+                        )
                 # 降级返回缓存
                 cached = self._daily_kline_cache.get(futu_symbol)
                 if cached:
@@ -2455,6 +2498,10 @@ class FutuLV3Provider:
         self._kline_nodata_strikes.clear()
         self._kline_nodata_until.clear()
         self._kline_ok_symbols.clear()
+        # [DEB-20261202 C3] 日K独立冷却状态一并清空 (连接状态可能已变, 允许复测)
+        self._daily_kline_nodata_strikes.clear()
+        self._daily_kline_nodata_until.clear()
+        self._daily_kline_ok_symbols.clear()
         return True
 
     def ensure_healthy(self) -> bool:
