@@ -150,6 +150,34 @@ grep "US.NTES" logs/ftseek_us.log | grep "规则3.3-死信号" | head -1
 
 ## 11. 下一步（需用户裁决）
 
-1. C1 报告层归因修复（修尺子白名单）：批准后单独一批实施 + 目标测试，零交易行为变更、不重启（推送脚本路径）。
+1. C1 报告层归因修复（修尺子白名单）：批准后单独一批实施 + 目标测试，零交易行为变更。~~不重启（推送脚本路径）~~ **【2026-12-02 更正：需重启】** `feishu_push.py` 是服务侧模块（盘后追踪推送在进程内 05:00 CST 跑），HotReloader 只热 reload `config/unified_config.yaml` 配置值、不重载 `playbook.*` 代码 ⇒ .py 改动必须 `systemctl restart` 才生效。原"推送脚本路径/不重启"判断错误，已在 §12 实施批重启并冒烟 7/7。
 2. C2/C3 是否立项 RFC：C2 影子先行设计（门输入等价性对比），C3 数据层只读排查先行。两者独立、一次一变量。
 3. 本 DEB + handoff 已落档；任何行为变更未经批准不实施。
+
+## 12. C1 实施补记（2026-12-02，用户「继续下一步」＝批准 C1）
+
+**范围**：仅报告/展示层修尺子（白名单先例：11-30 02:40 周日复盘 8 项修正批）。`app/playbook/feishu_push.py::_format_evening_message` 读 `metadata_json.terminal_block_reason(+counts)`（shadow_tracker 2026-10-17 已落库的真相），把未执行指令分列六桶；**不动 `skip_reason` 字面**（6+ 消费方按字面 SQL LIKE 解析：`no_trigger_counterfactual_replay` / `trigger_gate_report` / `deb20261007_funnel_breakdown` 等，已逐一核实它们读 DB 列而非推送文本）、不动 shadow_tracker、不动任何交易/闸门/单飞/3s/排序代码。零交易行为变更。
+
+**六桶口径**（per-row 标签 + 总结分列）：
+- 未触发四桶：①`starved` 数据饥饿（primary=`deferred_entry_data_unavailable`）→ `⚠️ 全天未评估(入场取数不可用×N) | 理论(参考·不可归因)`；②`protect` 保护性拒追（primary∈{extreme_gap,runaway_up,runaway_down}）→ `🛡 保护性拒追(...)`；③`gate` 评估后拦截（其他 primary≠after_cutoff）→ `🛡 评估后拦截(...)`，省略 EOD 通用兜底字面；④`no_trigger`（primary=after_cutoff 或无遥测）→ **保留旧 `⏸ 未触发(未满足触发条件)` 标签**（诚实"到截止都没触发"）。
+- 触发后两桶：⑤`trigger_gate` 保护闸（skip_reason startswith 保护前缀清单）→ `🛡 触发后保护闸拦截 | {skip_reason} | 反事实`；⑥`trigger_missed` 真实错失（资金/时段/执行失败/**未知原因保守归此**，fail-safe 不掩盖真实执行失败）→ `❌ 触发未执行 | 错失`。
+- 总结：`错失(触发未执行)` 只计⑥；新增 `保护闸拦截(反事实)` 计⑤；`理论参考(未触发)` 计①+②+③+④，其中①非零时追加 `[其中 $X 来自未评估票·不可归因]`；新增 `归因: ...` 计数行（仅非零桶）。**新桶为零时总结字面与旧版逐字一致**（向后兼容）。
+- 口径小修正：幻影行（outcome=already_held & execution_price≤0）从错失/理论求和中排除（旧版按 `not executed` 求和，幻影 executed=1 本已排除；仅 executed=0 的幻影边缘行新版正确剔除）。
+
+**12-01 真实数据只读渲染验证**（`file:data/ftseek_us.db?mode=ro`）：11 票零评估全部标 `⚠️ 全天未评估(×118)·不可归因`；BE/HUT → `🛡 保护性拒追(extreme_gap×80/78)`；ASX/MSFT → `🛡 触发后保护闸拦截 | chase_cap_enforced(...)`。总结：**真实错失由旧版 +$63 修正为 +$0**（ASX+63/MSFT-0 均为保护闸），`保护闸拦截(反事实): +$63`，`理论参考: +$1697 [其中 +$776 来自未评估票·不可归因]`，`归因: 未评估(数据) 11 | 保护性拒追 2 | 触发后保护闸 2`。$776(饥饿)+$921(BE517+HUT404)=$1697 逐条闭合，与 §4/§9 实证一致。
+
+- **凭据**：改动 = `app/playbook/feishu_push.py`（+import json、3 模块常量、3 helper、六桶分支、总结分列）＋ `tests/test_playbook_feishu_push.py`（+12 例 `TestEveningAttributionDEB20261202`）＋本 DEB §12＋handoff。起点 HEAD `818f08556`（只读复查批）。重启前 MainPID=575802（12-01 11:14 起，运行 857d22156 app 代码）→ 重启后 **MainPID=689386**；BABA 在仓身份逐字不变（id=1952 / did=`DA-20261127213415-US.BABA-f1e0` / entry=`2026-11-27T10:27:36.339647-05:00`）。他人 WIP（obsidian_vault 42 项＋DEB-20261129）未触碰、未 add。由本提交入库，`git show --stat HEAD` 可核；未 push。
+- **验证**：`PYTHONPATH=. ./venv/bin/python -m pytest tests/test_playbook_feishu_push.py tests/playbook/test_evening_push_dedup.py -q` ⇒ **34 passed**（22 既有＋12 新）；`... tests/test_terminal_block_reason.py tests/test_morning_push_generation_gate.py tests/playbook/test_be_pad_geometry_contract.py -q` ⇒ **27 passed**。重启前置核：`git status --porcelain -- app/ scripts/` 仅 feishu_push.py；`git log 857d22156..HEAD -- app/` 空；exit_ledger 0 intents/0 legs；playbook_exits 475 intents 全 BOOKED / 732 legs 全 TERMINAL；仅 BABA 在仓。`systemctl restart ftseek-us && PYTHONPATH=. ./venv/bin/python scripts/startup_smoke_check.py --wait 90` ⇒ **7/7**（启动段 11:36:42，0 Traceback/CRITICAL）。真实数据渲染命令见上（只读）。
+- **未验证/下一步**：①未跑全仓 pytest（只跑目标子集 61）；②新格式要到**下一自然盘后推送（12-03 05:00 CST）**才在生产推送里可见，本批仅只读渲染验证；③C2（trigger 路径有界取数，须保 price+vwap_intraday+change_percent 门语义等价、影子先行）/C3（CPRT 日 K ret=-1 底层＋配额耗尽来源）仍待用户裁决，本批不实施；④单飞契约/3s/排序、退出参数、W_WEEK 阈值、RFC-160 已杀门均不动。
+- **回滚**：`git revert` 本批 feishu_push.py 改动（或 checkout 818f08556 -- app/playbook/feishu_push.py）＋ `systemctl restart ftseek-us` ＋冒烟。已写 metadata_json 注记是纯只读消费，回滚报告层即恢复旧标签，无数据迁移。
+
+## 13. C3 有界只读探针补记（2026-12-02，证据-only，**未实施任何修复**）
+
+为给用户裁决 C3 提供实证，做了一轮只读探针（无 live SDK 调用、无代码/配置改动）。结论细化 §10.1：
+
+1. **CPRT 共享日K缓存不陈旧**：`data/cache/daily_kline_v1.json`（752 票）含 `US.CPRT`，275 bars，末根 `2026-12-01`（与 US.STX/US.NVDA 逐字同），`fetched_at=1796160644`（≈12-02）。⇒ "缓存陈旧导致重取"假设**被否**。
+2. **trigger 路径不读该共享缓存**：`app/data/market_data_router.py::get_daily_bars` 走 live Futu LV3（主）→ TwelveData（降级），自带 `cache_ttl_seconds=900` 内部缓存；grep 该文件**零** `daily_kline_v1`/`daily_kline_shared` 引用 ⇒ DEB-20261130 修复 B 的共享日K缓存按路径消费，**trigger/entry full-context 路径不在其消费面**，每轮仍 live 打 Futu。
+3. **CPRT Futu 日K 恒 `ret=-1 msg=None`**（`LLMStrategyLoop` 与 `playbook-entry-data` 两线程同症），Router 每轮 TwelveData fallback 成功（60 bars）；但入场 worker `DATA_CACHE_PUBLICATION_ALLOWED=False`（`entry_data_fetch.py:87`）⇒ fallback 结果**不发布进缓存** ⇒ 每轮重取（F1"not cached"实证）。
+4. **配额等待全是 CPRT 自身重试风暴**：12-01 session `K线配额…等待` 行 84 条**全部 `D::US.CPRT`**，等待 27.3–28.1s（60次/30s 窗，max_wait=30s）。⇒ 不是别的票挤占 CPRT，而是 CPRT 每轮（118 轮）对永久失败标的重复打 Futu，自陷配额窗。
+
+**C3 候选方向（仅供 RFC 裁决，本批不实施、不攒影子）**：(a) 对持续 `ret=-1` 标的做熔断/退避，停止每轮重打 Futu；(b) 让 trigger 路径消费共享日K缓存（新鲜 CPRT 已在）——**属 C2  territory，须保 price+vwap_intraday+change_percent 门语义等价、影子先行，禁裸 quote 致门 fail-open**；(c) 追 CPRT Futu `ret=-1 msg=None` 底层（订阅/权限/标的状态，msg=None 无细节，需 OpenD 侧只读诊断）。**单飞契约/3s/排序不动**（DEB-20261124/20261130 刻意不改清单）。

@@ -13,6 +13,7 @@ Usage:
   pusher.push_evening_tracking("2026-06-18")
 """
 import logging
+import json
 from typing import Dict, List, Optional
 from datetime import date
 
@@ -22,6 +23,69 @@ from app.playbook.db import PlaybookDB
 from app.playbook.shadow_tracker import is_trading_day
 
 logger = logging.getLogger(__name__)
+
+
+# ── DEB-20261202 C1: 盘后归因分列 (报告层修尺子, 零交易行为变更) ──────────────
+# 真相已在 metadata_json.terminal_block_reason (shadow_tracker 2026-10-17 机制),
+# 旧报告只读 EOD 兜底 skip_reason 字面 → 把"数据故障零评估"/"保护闸拦截"误标成
+# "未触发(价格未到)"或"错失"。本批只在展示层读真相分列人群, 不动 skip_reason 字面
+# (6+ 消费方按字面解析)、不动 shadow_tracker、不动任何交易/闸门代码。
+_DATA_STARVED_REASON = "deferred_entry_data_unavailable"
+_CHASE_PROTECT_REASONS = frozenset({"extreme_gap", "runaway_up", "runaway_down"})
+# 触发后保护闸 skip_reason 前缀 (startswith 匹配)。未知原因**保守留在"错失"桶**,
+# 宁可把保护闸误报成错失, 也不把真实执行失败掩盖成保护闸 (fail-safe 方向)。
+_PROTECTIVE_TRIGGER_SKIP_PREFIXES = (
+    "chase_cap_enforced", "knife_gate_blocked", "vwap_gate_blocked",
+    "falsification_slope_blocked", "stale_quote_gate", "thesis_drift_invalidate",
+    "entry_confirm_reversed", "admission:", "liquidity_gate", "borrow_pool_gate",
+    "low_atr_block", "streak_ban", "extreme_gap", "earnings_blackout",
+    "sl_crossed", "reanchored", "before_open_blackout", "runaway_up", "runaway_down",
+)
+# EOD 兜底通用字面 (无区分度), 展示时省略, 只留具体拒因。
+_GENERIC_SKIP_PREFIXES = ("未触发 (no_trigger", "已触发未执行 (trigger_no_execution")
+
+
+def _terminal_block_info(inst: Dict):
+    """读 metadata_json.terminal_block_reason(+counts), 防御解析 → (primary, counts)。
+
+    get_instructions_by_date 的 _row_to_dict 不解析 metadata_json ⇒ 它是原始 JSON
+    字符串; 也兼容已是 dict 的夹具。解析失败/缺键/非 dict → (None, {}), 调用方回退旧标签。
+    counts 只保留数值项, 防 sum/比较被脏值炸。
+    """
+    raw = inst.get("metadata_json")
+    if raw is None:
+        raw = inst.get("metadata")
+    meta = None
+    if isinstance(raw, dict):
+        meta = raw
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            meta = json.loads(raw)
+        except (ValueError, TypeError):
+            meta = None
+    if not isinstance(meta, dict):
+        return None, {}
+    primary = meta.get("terminal_block_reason")
+    if not isinstance(primary, str) or not primary:
+        primary = None
+    counts = meta.get("terminal_block_reasons")
+    if not isinstance(counts, dict):
+        counts = {}
+    counts = {k: v for k, v in counts.items() if isinstance(v, (int, float))}
+    return primary, counts
+
+
+def _is_protective_trigger_skip(reason) -> bool:
+    r = str(reason or "").strip()
+    return bool(r) and r.startswith(_PROTECTIVE_TRIGGER_SKIP_PREFIXES)
+
+
+def _specific_skip(reason) -> str:
+    """去掉 EOD 兜底通用字面, 只留具体拒因 (通用前缀/空 → "")。"""
+    r = str(reason or "").strip()
+    if not r or r.startswith(_GENERIC_SKIP_PREFIXES):
+        return ""
+    return r
 
 
 class PlaybookPusher:
@@ -316,6 +380,10 @@ class PlaybookPusher:
         closed_net_pnl = 0.0
         holding_pnl = 0.0
 
+        # DEB-20261202 C1: 六桶归因计数 (报告层), 供总结分列。phantom/真实成交不计入。
+        _attr = {k: {"n": 0, "pnl": 0.0} for k in (
+            "starved", "protect", "gate", "no_trigger", "trigger_gate", "trigger_missed")}
+
         for idx, inst in enumerate(instructions, 1):
             if inst.get("direction") == "SKIP":
                 continue
@@ -368,17 +436,63 @@ class PlaybookPusher:
                     # 也不是 "未触发"
                     lines.append("   ⏭ 已有持仓跳过(防重复下单) | 本系统未下单")
                 elif inst.get("triggered"):
-                    # 真正错失: 已触发入场条件但未执行 (资金/时段/执行失败)
-                    lines.append(f"   ❌ 触发未执行 | 错失: {_sign}${shadow:.0f}")
+                    _skip = inst.get("skip_reason") or ""
+                    if _is_protective_trigger_skip(_skip):
+                        # 触发后被保护闸拦截 (chase_cap/knife/vwap/falsification/stale/thesis…)
+                        # ≠ 执行失败; shadow 为反事实参考, 非真实错失 (DEB-20261202 C1)。
+                        _attr["trigger_gate"]["n"] += 1
+                        _attr["trigger_gate"]["pnl"] += shadow
+                        lines.append(
+                            f"   🛡 触发后保护闸拦截 | {_skip} | "
+                            f"反事实: {_sign}${shadow:.0f}")
+                    else:
+                        # 真正错失: 已触发但未执行 (资金/时段/执行失败/未知原因保守归此)
+                        _attr["trigger_missed"]["n"] += 1
+                        _attr["trigger_missed"]["pnl"] += shadow
+                        _spec = _specific_skip(_skip)
+                        _tail = f" | {_spec}" if _spec else ""
+                        lines.append(
+                            f"   ❌ 触发未执行 | 错失: {_sign}${shadow:.0f}{_tail}")
                 else:
-                    # 未触发: 价格从未达入场确认带, shadow_pnl 仅为"假设已入场"的参考值, 非真实错失
-                    untriggered_reason = (
-                        inst.get("skip_reason") or "未满足盘中触发条件"
-                    )
-                    lines.append(
-                        f"   ⏸ 未触发(未满足触发条件) | {untriggered_reason} | "
-                        f"理论(参考): {_sign}${shadow:.0f}"
-                    )
+                    # 未触发: 读 terminal_block_reason 分列四类人群 (DEB-20261202 C1)。
+                    _primary, _counts = _terminal_block_info(inst)
+                    _n = _counts.get(_primary, 0) if _primary else 0
+                    _total = sum(_counts.values()) if _counts else 0
+                    _spec = _specific_skip(inst.get("skip_reason"))
+                    if _primary == _DATA_STARVED_REASON:
+                        # 全天入场取数不可用 → 零评估, shadow 为未观测反事实, 不可归因。
+                        _attr["starved"]["n"] += 1
+                        _attr["starved"]["pnl"] += shadow
+                        _all = "全天" if (_n == _total and _total > 0) else ""
+                        lines.append(
+                            f"   ⚠️ {_all}未评估(入场取数不可用×{_n}) | "
+                            f"理论(参考·不可归因): {_sign}${shadow:.0f}")
+                    elif _primary in _CHASE_PROTECT_REASONS:
+                        # 保护性拒追 (极端跳空/runaway) — 设计内拦截, 非"价格未到"。
+                        _attr["protect"]["n"] += 1
+                        _attr["protect"]["pnl"] += shadow
+                        lines.append(
+                            f"   🛡 保护性拒追({_primary}×{_n}) | "
+                            f"理论(参考·反事实): {_sign}${shadow:.0f}")
+                    elif _primary and _primary != "after_cutoff":
+                        # 评估过且被门拦截 (vol/vwap/falsification/low_atr/streak…)。
+                        _attr["gate"]["n"] += 1
+                        _attr["gate"]["pnl"] += shadow
+                        _tail = f" | {_spec}" if _spec else ""
+                        lines.append(
+                            f"   🛡 评估后拦截({_primary}×{_n}){_tail} | "
+                            f"理论(参考): {_sign}${shadow:.0f}")
+                    else:
+                        # after_cutoff (到截止都没触发) 或无遥测 → 诚实"未触发", 保留旧标签。
+                        _attr["no_trigger"]["n"] += 1
+                        _attr["no_trigger"]["pnl"] += shadow
+                        untriggered_reason = (
+                            inst.get("skip_reason") or "未满足盘中触发条件"
+                        )
+                        lines.append(
+                            f"   ⏸ 未触发(未满足触发条件) | {untriggered_reason} | "
+                            f"理论(参考): {_sign}${shadow:.0f}"
+                        )
             lines.append("")
 
         # ── 退出质量段 (2026-07-18): 捕获率 = 落袋pnl / MFE, 评估退出是否及时 ──
@@ -501,21 +615,37 @@ class PlaybookPusher:
             )
             lines.append("   " + " | ".join(pnl_parts))
 
-        # 2026-07-21 语义修正: 未执行拆分为"真正错失(已触发)"与"未触发(仅假设参考)",
-        #   避免大额理论盈亏被误读为真实错失利润 (未触发单价格从未到入场带).
-        _missed_real = sum(
-            (i.get("shadow_pnl") or 0) for i in instructions
-            if i.get("direction") != "SKIP" and not i.get("executed") and i.get("triggered")
-        )
-        _missed_hypo = sum(
-            (i.get("shadow_pnl") or 0) for i in instructions
-            if i.get("direction") != "SKIP" and not i.get("executed") and not i.get("triggered")
-        )
-        if _missed_real or _missed_hypo:
-            lines.append(
+        # 2026-07-21 语义修正 + DEB-20261202 C1 归因分列: 未执行拆六桶, 避免把数据故障/
+        #   保护闸误读为真实错失。错失=触发后执行失败/未知; 保护闸拦截单列(反事实);
+        #   理论参考=未触发四桶之和, 其中零评估票标注"不可归因"。新桶为零时字面与旧版逐字一致。
+        _missed_real = _attr["trigger_missed"]["pnl"]
+        _missed_gate = _attr["trigger_gate"]["pnl"]
+        _missed_hypo = sum(_attr[k]["pnl"] for k in ("starved", "protect", "gate", "no_trigger"))
+        _starved_pnl = _attr["starved"]["pnl"]
+        if _missed_real or _missed_hypo or _missed_gate:
+            _line = (
                 f"   错失(触发未执行): {'+' if _missed_real >= 0 else ''}${_missed_real:.0f}"
+            )
+            if _missed_gate:
+                _line += (
+                    f" | 保护闸拦截(反事实): {'+' if _missed_gate >= 0 else ''}${_missed_gate:.0f}"
+                )
+            _line += (
                 f" | 理论参考(未触发,非真实错失): {'+' if _missed_hypo >= 0 else ''}${_missed_hypo:.0f}"
             )
+            if _starved_pnl:
+                _line += (
+                    f" [其中 {'+' if _starved_pnl >= 0 else ''}${_starved_pnl:.0f} 来自未评估票·不可归因]"
+                )
+            lines.append(_line)
+        # 归因计数行 (仅非零桶), 让读者一眼分清人群。
+        _attr_labels = (
+            ("starved", "未评估(数据)"), ("protect", "保护性拒追"), ("gate", "评估后拦截"),
+            ("no_trigger", "未触发"), ("trigger_gate", "触发后保护闸"), ("trigger_missed", "触发未执行"),
+        )
+        _attr_parts = [f"{lab} {_attr[k]['n']}" for k, lab in _attr_labels if _attr[k]["n"]]
+        if _attr_parts:
+            lines.append("   归因: " + " | ".join(_attr_parts))
 
         return "\n".join(lines)
 

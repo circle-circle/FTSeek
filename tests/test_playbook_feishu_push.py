@@ -1,6 +1,7 @@
 """Tests for app.playbook.feishu_push — 飞书推送"""
 import pytest
 import sqlite3
+import json
 from unittest.mock import patch, MagicMock
 
 from app.playbook.db import PlaybookDB
@@ -293,3 +294,149 @@ class TestHelpers:
     def test_parse_conditions_invalid(self):
         result = PlaybookPusher._parse_conditions("invalid")
         assert result == []
+
+
+class TestEveningAttributionDEB20261202:
+    """DEB-20261202 C1: 盘后归因分列 (报告层修尺子, 零交易行为变更)。
+
+    病根: 旧报告只读 EOD 兜底 skip_reason 字面, 把①数据故障零评估②保护闸拦截
+    误标成"未触发(价格未到)"或"错失"。真相已在 metadata_json.terminal_block_reason
+    (shadow_tracker 2026-10-17 机制), 本批只在展示层读它分列六桶。
+    判别式: 零评估票必须标"不可归因"且不计入真实错失; 保护闸单列反事实;
+    未知触发原因保守留"错失"(fail-safe); after_cutoff/无遥测保留旧⏸标签。
+    """
+
+    @staticmethod
+    def _inst(**kw):
+        base = {"symbol": "US.T", "direction": "BUY", "executed": 0,
+                "triggered": 0, "shadow_pnl": 0.0, "horizon": "short"}
+        base.update(kw)
+        return base
+
+    @staticmethod
+    def _meta(primary, counts):
+        return json.dumps({"terminal_block_reason": primary,
+                           "terminal_block_reasons": counts})
+
+    def test_starved_label_and_summary(self, pusher):
+        inst = self._inst(symbol="US.BE", shadow_pnl=517.0,
+                          metadata_json=self._meta("deferred_entry_data_unavailable",
+                                                   {"deferred_entry_data_unavailable": 118}))
+        msg = pusher._format_evening_message("2026-12-01", [inst])
+        assert "⚠️ 全天未评估(入场取数不可用×118)" in msg
+        assert "理论(参考·不可归因): +$517" in msg
+        assert "[其中 +$517 来自未评估票·不可归因]" in msg
+        assert "归因: 未评估(数据) 1" in msg
+        assert "⏸ 未触发" not in msg
+
+    def test_extreme_gap_protective(self, pusher):
+        inst = self._inst(symbol="US.HUT", shadow_pnl=404.0,
+                          metadata_json=self._meta("extreme_gap",
+                                                   {"extreme_gap": 5, "after_cutoff": 3}))
+        msg = pusher._format_evening_message("2026-12-01", [inst])
+        assert "🛡 保护性拒追(extreme_gap×5)" in msg
+        assert "理论(参考·反事实): +$404" in msg
+        assert "归因: 保护性拒追 1" in msg
+        assert "全天未评估" not in msg
+
+    def test_gate_block_omits_generic_skip(self, pusher):
+        inst = self._inst(symbol="US.ASX", shadow_pnl=63.0,
+                          skip_reason="未触发 (no_trigger: 盘中价格未突破入场确认条件)",
+                          metadata_json=self._meta("vol_gate_block", {"vol_gate_block": 10}))
+        msg = pusher._format_evening_message("2026-12-01", [inst])
+        assert "🛡 评估后拦截(vol_gate_block×10)" in msg
+        assert "no_trigger" not in msg  # 通用兜底字面省略
+        assert "理论(参考): +$63" in msg
+
+    def test_after_cutoff_keeps_old_label(self, pusher):
+        inst = self._inst(metadata_json=self._meta("after_cutoff", {"after_cutoff": 37}))
+        msg = pusher._format_evening_message("2026-12-01", [inst])
+        assert "⏸ 未触发(未满足触发条件)" in msg
+        assert "未满足盘中触发条件" in msg
+        assert "归因: 未触发 1" in msg
+
+    def test_malformed_metadata_fallback_no_crash(self, pusher):
+        inst = self._inst(metadata_json="not-json{{{")
+        msg = pusher._format_evening_message("2026-12-01", [inst])
+        assert "⏸ 未触发(未满足触发条件)" in msg
+        assert "未满足盘中触发条件" in msg
+
+    def test_dict_metadata_accepted(self, pusher):
+        inst = self._inst(shadow_pnl=10.0,
+                          metadata_json={"terminal_block_reason": "deferred_entry_data_unavailable",
+                                         "terminal_block_reasons": {"deferred_entry_data_unavailable": 118}})
+        msg = pusher._format_evening_message("2026-12-01", [inst])
+        assert "全天未评估(入场取数不可用×118)" in msg
+
+    def test_chase_cap_triggered_protective_and_summary(self, pusher):
+        inst = self._inst(symbol="US.ASX", triggered=1, shadow_pnl=63.0,
+                          skip_reason="chase_cap_enforced(reprice=34.78,cap=34.2,gen=33.6)")
+        msg = pusher._format_evening_message("2026-12-01", [inst])
+        assert "🛡 触发后保护闸拦截" in msg
+        assert "chase_cap_enforced(reprice=34.78" in msg
+        assert "反事实: +$63" in msg
+        assert "错失(触发未执行): +$0" in msg
+        assert "保护闸拦截(反事实): +$63" in msg
+        assert "❌ 触发未执行" not in msg
+
+    def test_unknown_triggered_reason_stays_missed(self, pusher):
+        inst = self._inst(triggered=1, shadow_pnl=50.0, skip_reason="broker_reject_xyz")
+        msg = pusher._format_evening_message("2026-12-01", [inst])
+        assert "❌ 触发未执行" in msg
+        assert "错失: +$50" in msg
+        assert "broker_reject_xyz" in msg
+        assert "🛡" not in msg
+
+    def test_generic_triggered_fallback_stays_missed(self, pusher):
+        inst = self._inst(triggered=1, shadow_pnl=20.0,
+                          skip_reason="已触发未执行 (trigger_no_execution: 资金护栏/时段/执行失败, 详见当日auto_execute日志)")
+        msg = pusher._format_evening_message("2026-12-01", [inst])
+        assert "❌ 触发未执行" in msg
+        assert "错失: +$20" in msg
+        assert "trigger_no_execution" not in msg  # 通用兜底字面省略
+
+    def test_mixed_day_attribution_counts(self, pusher):
+        insts = [
+            self._inst(symbol="US.S1", shadow_pnl=100.0,
+                       metadata_json=self._meta("deferred_entry_data_unavailable",
+                                                {"deferred_entry_data_unavailable": 118})),
+            self._inst(symbol="US.S2", shadow_pnl=200.0,
+                       metadata_json=self._meta("extreme_gap", {"extreme_gap": 5})),
+            self._inst(symbol="US.S3", shadow_pnl=50.0,
+                       metadata_json=self._meta("vol_gate_block", {"vol_gate_block": 10})),
+            self._inst(symbol="US.S4", shadow_pnl=10.0,
+                       metadata_json=self._meta("after_cutoff", {"after_cutoff": 37})),
+            self._inst(symbol="US.S5", triggered=1, shadow_pnl=63.0,
+                       skip_reason="chase_cap_enforced(reprice=1,cap=1,gen=1)"),
+            self._inst(symbol="US.S6", triggered=1, shadow_pnl=5.0,
+                       skip_reason="broker_reject_xyz"),
+        ]
+        msg = pusher._format_evening_message("2026-12-01", insts)
+        assert ("归因: 未评估(数据) 1 | 保护性拒追 1 | 评估后拦截 1 | 未触发 1 | "
+                "触发后保护闸 1 | 触发未执行 1") in msg
+        assert "错失(触发未执行): +$5" in msg
+        assert "保护闸拦截(反事实): +$63" in msg
+        assert "理论参考(未触发,非真实错失): +$360" in msg
+        assert "[其中 +$100 来自未评估票·不可归因]" in msg
+
+    def test_phantom_excluded_from_missed(self, pusher):
+        inst = self._inst(symbol="US.PH", executed=1, triggered=1, shadow_pnl=100.0,
+                          outcome="already_held", execution_price=0)
+        msg = pusher._format_evening_message("2026-12-01", [inst])
+        assert "⏭ 已有持仓跳过(防重复下单)" in msg
+        assert "错失" not in msg
+        assert "归因:" not in msg
+        assert "执行 0/0" in msg
+
+    def test_starved_via_db_metadata_merge(self, pusher, db):
+        """端到端: 真实 DB 路径 (metadata_json 为原始 JSON 字符串) 也能读出归因。"""
+        inst_id = _save_inst(db, symbol="US.BE")
+        db.merge_instruction_metadata(inst_id, {
+            "terminal_block_reason": "deferred_entry_data_unavailable",
+            "terminal_block_reasons": {"deferred_entry_data_unavailable": 118},
+        })
+        db.update_instruction_tracking(inst_id, {"shadow_pnl": 517.0, "outcome": "missed"})
+        instructions = db.get_instructions_by_date("2026-06-18")
+        msg = pusher._format_evening_message("2026-06-18", instructions)
+        assert "全天未评估(入场取数不可用×118)" in msg
+        assert "不可归因" in msg
