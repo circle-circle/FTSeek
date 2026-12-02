@@ -153,3 +153,56 @@ Traceback 仍被扫描（段界放宽不削弱崩栈守卫）。
   12-03 04:00–08:00 CST（16:00–20:00 ET）核验 AFTER_HOURS 过 open-floor 后的执行边界。
 - C2 守卫的自然 full/light 样本、冒烟逆序竞态的自然触发（本次启动 entry 先于 exit，未自然复现逆序）待观察。
 - 经济预期诚实口径不变：RFC-188 §10 ≈ −5~−20bps/笔，本批是测量/证伪基建，不构成盈利证据。
+
+### 8.5 R3 完整性复核轮（2026-12-02 18:48 CST，用户「你觉得分析完整了吗」→ 只读收口＋纯文档落档）
+
+把 R2 遗留的 4 个可低成本收口的缺口全部核完。零代码/配置改动、未重启、未下单；服务仍
+MainPID=727866 / NRestarts=0 / active。
+
+**A. C2 守卫的预算假设（核毕；披露潜在耦合，非当前缺陷）**：
+`get_full_and_entry_trigger_context` 唯一生产调用点 `trigger_flow.py:310-312`（C2 分支）
+不传 `timeout_s=` 覆盖，scheduler_core 亦无 ⇒ 守卫按 DEFAULT_ENTRY_DATA_TIMEOUT_S=3.0
+算剩余预算的假设**当前成立**。潜在耦合：守卫硬编码默认预算而非接收有效预算——未来若出现
+`timeout_s=2.0` 的调用方，会按 3.0 过度放行 light。0.2/1.5 两常数为工程判断，
+待自然 full/light 样本校准（R2 已披露，不变）。
+
+**B. 冒烟段界会否被运行期日志污染（核毕；假红风险排除）**：三个段界标记均进程内一次性——
+entry 标记只在 `_playbook_entry_execution_loop` 顶部（scheduler_core.py:3110）、rollback 只在
+启动配置分支（:2077）、exit 只在快循环顶部（:3149）；线程仅启动时拉起一次（:2069-2075）；
+watchdog 只 register/ping，**无线程重生/heal 重打标记路径**；watchdog `_self_heal` =
+`systemctl restart ftseek-us` 整服重启（watchdog.py:147-148，盘中抑制）⇒ 新进程新
+`[StartupMode]` 段，`rfind` 天然隔离。Fix 2 取更晚标记的逻辑不存在「段界被后续标记拉长
+→ 纳入运行期 Traceback → 假红」路径。
+
+**C. 消费方测试面补扫（核毕；18 红全存量，与热修/R2 均无关）**：R2 只跑 26 文件 shadow
+引用面；本轮把引用 `market_data_router / trigger_flow / fetch_entry_data / exit_staging_shadow /
+DEFAULT_ENTRY_DATA_TIMEOUT_S` 的**全部 37 个测试文件**一次合跑：**1149 passed / 18 failed**
+（82.7s，venv pytest）。甄别：
+- 17 红（low_atr_screening_basis 10 / entry_archetype_routing 4 / capital_flow_shadow 2 /
+  pullback_telemetry 1）隔离跑仍红（排除合跑顺序污染）；在 **99be3a4e2（热修前）/
+  53ce4dbbe（热修）/ 325b6b366（R2）三层基线失败清单逐字节相同**
+  （`/tmp/r3_fails_head.txt` vs `/tmp/r3_fails_prehotfix.txt`，diff 空，各 17 行）。
+  失败性质 = 测试夹具漂移 vs 演进后的生产契约：`trigger_context: busy`（旧 MagicMock
+  不适配有界取数单飞）、`account_lock_not_held`（sim_entry_budget 锁夹具未持有）——
+  **存量测试基建债，非生产 bug**；归属各自批次（顺手改夹具可能动守卫语义，本轮禁改）。
+- 1 红（test_phase1_signal_quality 量曲线单调性）R2 已甄别为数据基座既有红。
+- 全仓 pytest（tests/ 585 文件）仍未跑；本轮 37 文件 = 改动 import 面的完整消费方集合，
+  其余为无关模块。此结论不覆盖「全仓无红」。
+
+**D. §7.2-3 盘后边界由「未知」收敛为「已定性定量」（核毕；SIM-only；处置待用户裁）**：
+- **LIVE 臂无边界差异**：`live_arm_gate.py:266` 硬闸 `market_phase != TRADING ⇒
+  LIVE_MARKET_PHASE_REJECTED` ⇒ 真钱单盘后不可能下，与宿主无关。
+- **SIM 臂差异真实存在且有历史载荷**：新循环在 AFTER_HOURS（16:00-20:00 ET）过 open-floor
+  后，RTH 遗留 `triggered=1 ∧ executed=0` 非 MOM 指令每 180s 复评；执行链无时段上界闸
+  （`after_entry_cutoff`/`in_entry_window` 仅 MOM 政策），C4 cutoff（config 未覆盖 ⇒ 默认
+  enabled/1400）只拦新触发。盘后美股仍交易 ⇒ 报价新鲜 ⇒ RFC-185 30s 陈旧门放行；
+  OVERNIGHT 20:00-24:00 报价冻结 ⇒ 陈旧门拦（age 不可得则 fail-open）；00:00-09:45 被
+  open-floor 下界拦。旧宿主 16:00 即停止复评（TRADING 分支 :2440→:2446）。
+  **历史载荷**（ftseek_us.db 只读）：11-25 遗留 6（vwap_gate_blocked，可复评）、11-30 遗留 3、
+  12-01 遗留 2（chase_cap_enforced，可复评）——若盘后价格运动使 chase cap/VWAP 门解除，
+  新宿主会在盘后价位成交，旧宿主则当日过期不成交。当前暴露 = 0（12-02 ET 盘前，今日指令 0 条）。
+- **测量完整性含义**：盘后 SIM 成交的微观结构（流动性/点差）与 RTH 不同，可能污染
+  RFC-188/TCA 滑点基线——恰是本批要测的量。处置选项（**行为变更须另批，本轮未改**）：
+  (a) 独立循环补显式 RTH 相位闸 = 恢复旧宿主语义（影子先行＋DEB＋用户裁）；
+  (b) 保持现状但给盘后成交打 telemetry 标签、基线统计剔除。
+  首个自然核验窗 12-03 04:00-08:00 CST（16:00-20:00 ET）。
