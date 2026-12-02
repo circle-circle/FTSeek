@@ -74,3 +74,46 @@ PYTHONPATH=. ./venv/bin/python -m pytest \
 - 当前没有有效 v2 前向样本，无任何经济改善结论。
 - censored 仓若要结算，必须另补真实平仓后的前向路径与完整规则状态机；不得用简单“持有到收盘”冒充现役其余规则。
 - 本批不改入场、SL/TP/BE/trailing/W_WEEK、仓位或 LIVE 开关。
+
+## 7. 独立复核轮次 R1（2026-12-02 16:41 CST，只读复现）
+
+**结论：仪器修复方向正确且必要（旧 352,500 行假 READY 已隔离）；但 v2 仍存在一处可复现的样本轴口径缺口，须在自然样本累积前预注册对齐。**
+
+### 7.1 独立重跑
+
+- settle v2 只读复跑：`INSTRUMENT_RESET`，identified_positions=0（`/tmp/rfc188_independent_audit_20261202.json`）。
+- 注册表 `staged_lock`：`min_n=120`，`count_mode=json_key:primary.paired_n`（`shadow_registry.py` L4185–4197）。
+- cron `39 6 * * 2-6` 在位（只读 DB+影子 JSON）；首个自然日结 12-03 06:39 待验。
+
+### 7.2 攻击点：sample_gate 与注册轴不同分母（已合成复现）
+
+- settle：`sample_gate = len(closed) >= 120 or elapsed_days >= 14`，`closed`=全退出原因有 delta 的仓；经济判据与注册轴却只算主桶（真实 `SL_BREAKEVEN` ∧ DB `mfe_pct∈[0.3,0.8)`）`paired_n`。
+- 合成复现（`/tmp/rfc188_sample_axis_repro_20261202.py`，只写 /tmp）：130 个仪器完整的 closed 仓（120 个 TP + 10 个主桶）⇒ **verdict=`READY_TO_ADJUDICATE`、mechanical_result=`PASS`，而 `primary.paired_n=10`**（注册轴 10/120）。即全样本够数即可毕业，主桶小样本均值/集中度可被少数票主导；「或 2 周」分支同理。
+- 定性：RFC §5「n≥120 笔独立仓」字面未钉死分母，v2 把样本门放在全 closed、把经济判据放在主桶 ⇒ 口径/预注册缺口，不是可静默改的阈值。
+- 建议（须用户裁/另批）：转正前预注册主桶最小 n（或样本门改主桶轴并同步注册表），报告并列披露 `closed_n` 与 `paired_n`；统计侧补按日聚类 CI/MDE（现仅点估计+机械门）。
+- 其余边界维持 §6：censored 不得伪记零、新 trade_id/MAE 自然行未验、旧数据不混算。
+
+## 8. 修复实施轮 R2（2026-12-02 17:07 CST，用户「按照建议做修复优化」批准）
+
+§7.2 样本轴缺口已按「只收紧、不放宽、经济阈值不动」落地（方案与逐字处置见 RFC-188 §13）：
+
+- **代码**：`scripts/exit_staging_shadow_settle.py`（n 分支 `closed→primary`、`criteria.sample=sample_gate`、
+  `_day_clustered_delta_stats` CR0+k/(k−1) 描述统计、`underpowered_n_lt_30`+`statistical_note`、
+  `criteria_definition.sample_axis`、控制台披露行）；`app/playbook/shadow_registry.py`（staged_lock
+  graduation_criteria/notes 轴澄清，保留 censored 纪律原文）；`app/playbook/exit_staging_shadow.py`
+  （docstring + `GRADUATION_CRITERIA.sample_axis/window`）。
+- **测试**：`tests/test_exit_staging_shadow_settle.py` +4（130closed/10主桶⇒KEEP_SAMPLING、
+  日聚类已知值 se=20/3 t=3、fail-close 六态、跨日集成 se=15）+注册表轴断言；
+  `tests/test_exit_staging_shadow.py` +1（机器可读判据轴）。
+- **凭据**：原合成复现翻转 `READY+PASS → KEEP_SAMPLING`（`/tmp/rfc188_sample_axis_repro_after_fix_20261202.log`）；
+  真实影子 dry-run `INSTRUMENT_RESET` 不变、新键齐全（`/tmp/rfc188_settle_after_fix_20261202.json`）；
+  目标 7 文件 **311 passed**；注册表相关 15 文件 **122 passed**；py_compile + check_undefined_names 通过。
+- **治理债补登记**：本批 cron（`39 6 * * 2-6`）入 `docs/CONTROL-LOOP-LEDGER.md` §9。
+  守卫测余下两未入账载体（us_adr_context_collector / da_event_inject_report）属其他批次 WIP，不代登记。
+- **未验证**：自然主桶行未出现（今晚 22:30 CST RTH 起）；cron 12-03 06:39 首结待验；
+  日聚类真实多日读数待验。**零经济阈值变更、零交易行为变更**；小 n 时间分支 PASS 不构成转正证据（披露纪律）。
+- **既有失败甄别（非本轮引入）**：广域回归 3 红在干净 HEAD worktree 复现同红——
+  ①cron 台账守卫（3 未入账脚本，本批已补自己的 1 个）；②except_pass 棘轮 897→901
+  （+4 全在 11-28/11-29 其他批一次性分析脚本：deb20261128_structural_trail_feasibility_replay /
+  deb20261129_a3_independence_history_join / deb20261129_a3_truth_table / deb20261129_entry_confirm_patch_review，
+  HEAD~1 已 901，需另立卫生批逐处 R5 留痕）；③US_AAPL 量曲线单调性（数据基座问题，HEAD 同红）。

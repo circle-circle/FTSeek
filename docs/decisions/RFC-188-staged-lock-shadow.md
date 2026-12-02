@@ -179,3 +179,36 @@ MFE∈[0.4,0.8) 已平仓 n=271（有出场后 bar 269 笔），方向调整后�
 严格主桶、净 bps/净美元、MAE 和单标的集中度缺一不得 READY。旧 352,500 行只隔离留证，不计入新 cohort。
 注册项=`staged_lock`；完整证据见 `docs/debates/DEB-20261202-staged-lock-measurement-integrity.md`。
 真实出场规则与 §6 真开步骤均未执行。
+## 13. 2026-12-02 样本轴澄清与日聚类披露（追加，不改 §5 经济阈值；用户批准复核建议）
+
+独立复核（host DEB §7.2-4 / measurement DEB §7.2）合成复现：settle v2 的 `sample_gate`
+n 分支用**全退出原因** `closed≥120`，而经济判据与注册表计数轴（`staged_lock.count_mode=
+json_key:primary.paired_n`）只算**主桶**。130 个仪器完整 closed 仓（120 TP + 10 主桶）
+⇒ 旧版 `READY_TO_ADJUDICATE`+`PASS`，注册轴却仅 10/120 —— 全样本够数即可毕业，
+主桶小样本均值/集中度可被少数票主导。§5「n≥120 笔独立仓」字面未钉死分母，属预注册口径缺口。
+
+**本轮处置（只收紧，不放宽；经济阈值 8/5bps、10pp、50% 逐字不动）：**
+
+1. **n 分支对齐主桶轴**：`sample_gate = len(primary) >= 120 or elapsed_days >= 14`。
+   `primary` = 真实 `SL_BREAKEVEN` ∧ DB `mfe_pct∈[0.3,0.8)` ∧ 严格 trade_id 配对 ∧
+   净额可算（`cf_net_bps` 非缺）。与注册表 `count_mode` 同分母。全 closed 够数不再放行。
+2. **时间分支保留 §5 预注册原文**（「或 2 周，先到为准」不改），但加显式披露：
+   `primary.underpowered_n_lt_30`（主桶 n<30 恒 True）+ `statistical_note`：
+   **小 n 走时间分支的 PASS 不得读作转正证据**；转正须另裁（§6 第 3 步用户签字不变）。
+   不给 `instrument_complete` 加 MIN_PRIMARY_N 地板（那会静默改预注册仪器门）。
+3. **日聚类描述统计（非门）**：`primary.delta_bps_day_clustered_{n_days,se,ci80,mde80,t}`。
+   同一交易日多仓共享行情/制度状态，逐仓 iid 的 se 低估不确定性。按入场日聚类，
+   CR0 方差 + k/(k−1) 有限样本修正：`score_g=Σ_i(x_i−mean)`，`var=k/(k−1)·Σ_g score_g²/n²`；
+   CI80=mean±1.2816·se，MDE80=2.8016·se（z_.975+z_.80，仓库既有口径，先例
+   `scripts/_tmp_adf_check.py`）。缺 day/值、n<2、跨日 k<2、se≤0 ⇒ None（fail-close 不编造）。
+   **只披露不确定性，不参与机械判分**——毕业门仍是 §5 五关 + 仪器前置。
+4. **同步面**：`GRADUATION_CRITERIA`（`sample_axis="primary.paired_n"` + window 文案）、
+   注册表 `staged_lock.graduation_criteria`/notes、settle 头部 docstring、
+   `criteria_definition.sample_axis`、控制台输出并列披露 underpowered/CI80/MDE80。
+   台账补登记见 `docs/CONTROL-LOOP-LEDGER.md` §9（cron 治理债）。
+
+**验证**：原合成复现翻转为 `KEEP_SAMPLING`（`/tmp/rfc188_sample_axis_repro_after_fix_20261202.log`）；
+新增 5 测试（主桶轴门、日聚类已知值/fail-close/跨日集成、机器可读判据轴）；
+目标 7 文件 311 passed；真实影子 dry-run 仍 `INSTRUMENT_RESET`（新 cohort 尚无自然行）。
+**未验证**：自然主桶样本未出现（今晚 22:30 CST RTH 起攒样）；日聚类统计在真实多日样本上的
+读数待 cron 12-03 06:39 首结。本轮零交易行为变更、零经济阈值变更；§6 真开步骤仍未执行。

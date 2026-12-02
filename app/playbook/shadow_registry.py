@@ -4194,11 +4194,13 @@ REGISTRY: list[ShadowItem] = [
         config_key="playbook.exit_staging_shadow.enabled",
         min_n=120,
         count_mode="json_key:primary.paired_n",
-        graduation_criteria="RFC-188 §5 逐字经济门: 独立仓 n≥120 或前向满2周；主桶反事实净 bps "
+        graduation_criteria="RFC-188 §5 经济门 (2026-12-02 样本轴澄清, 见 RFC §13): "
+                            "主桶严格配对 primary.paired_n≥120 或前向满2周；主桶反事实净 bps "
                             "均值≥+8 且相对真实同批≥+5bps；全样本 MAE≥2% 占比升幅≤10pp；"
                             "反事实净额≤真实或 top1 标的贡献>50% 总差 ⇒ KILLED。"
                             "仪器前置: 全部主桶严格 trade_id 配对、零 censored/身份冲突、"
-                            "净值及 MAE 护栏完整；缺一=INSTRUMENT_INCOMPLETE，不得毕业。",
+                            "净值及 MAE 护栏完整；缺一=INSTRUMENT_INCOMPLETE，不得毕业。"
+                            "小 n 走时间分支的 PASS 须披露 underpowered_n_lt_30，不构成转正证据。",
         eval_script="scripts/exit_staging_shadow_settle.py",
         eval_on_demand=False,
         stale_expected=False,
@@ -4207,6 +4209,9 @@ REGISTRY: list[ShadowItem] = [
         notes="2026-12-02 仪器修复并重开有效 cohort：旧 352500 行中 346684 空 symbol/坏行 + "
               "5816 无 trade_id 行全部隔离，只留审计不删除、不计 n。旧版把 censored 当 Δ=0、"
               "按 symbol+近似价+日拆仓且混全退出原因，曾误报 READY；v2 明确禁止。"
+              "2026-12-02 样本轴修复（用户批准复核建议）：settle n 分支由全 closed 改主桶 "
+              "primary.paired_n（与本条目 count_mode 同分母，只收紧不放宽）；补日聚类 "
+              "CI80/MDE80/t 描述统计（非门）+ underpowered_n_lt_30 披露。经济阈值 8/5/10pp/50% 不动。"
               "cron 39 6 * * 2-6（用户 2026-12-02 明确授权每日只读结算）；"
               "回滚=删本条目+cron+配置 enabled=false；真实退出参数不动。",
     ),

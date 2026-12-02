@@ -83,6 +83,32 @@ def test_full_budget_guard_skips_light_instead_of_extending_critical_wait(monkey
     router.get_entry_trigger_context.assert_not_called()
 
 
+def test_full_budget_guard_skips_light_when_remaining_budget_is_too_small(monkeypatch):
+    """full=1.9s 时旧经验守卫会放行 light；新守卫按剩余预算跳过，保住 full。"""
+    router = MarketDataRouter.__new__(MarketDataRouter)
+    router.get_full_market_context = Mock(return_value={"price": 101.0})
+    router.get_entry_trigger_context = Mock(return_value={"price": 101.0})
+    monkeypatch.setattr(market_data_router.time, "monotonic",
+                        Mock(side_effect=[0.0, 1.9, 1.9, 1.9]))
+    result = router.get_full_and_entry_trigger_context("US.A")
+    assert result["full"]["price"] == 101.0 and result["light"] is None
+    assert result["light_error"] == "skipped_full_budget_guard"
+    router.get_entry_trigger_context.assert_not_called()
+
+
+def test_full_budget_guard_allows_light_when_budget_is_ample(monkeypatch):
+    router = MarketDataRouter.__new__(MarketDataRouter)
+    router.get_full_market_context = Mock(return_value={"price": 101.0})
+    light = {"price": 101.0, "vwap_intraday": 100.0}
+    router.get_entry_trigger_context = Mock(return_value=light)
+    monkeypatch.setattr(market_data_router.time, "monotonic",
+                        Mock(side_effect=[0.0, 0.5, 0.5, 0.6]))
+    result = router.get_full_and_entry_trigger_context("US.A")
+    assert result["full"]["price"] == 101.0 and result["light"] is light
+    assert result["light_error"] is None
+    router.get_entry_trigger_context.assert_called_once_with("US.A")
+
+
 def test_compare_gate_decisions_not_just_numeric_field_differences():
     full = {"price": 101.0, "vwap_intraday": 100.0, "change_percent": 1.0}
     light = {"price": 101.0, "vwap_intraday": 100.0, "change_percent": 1.0}

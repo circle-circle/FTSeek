@@ -16,7 +16,9 @@
   ③ 本模块只算线、只落盘, 绝不参与真实出场判定 (record-only)。
 
 ## 预注册判据 (graduation_criteria, 落地前不改)
-    n_required: 120 笔独立仓 (或 2 周, 以先到为准)
+    n_required: 主桶严格配对 120 笔 (primary.paired_n; 或前向满 2 周, 以先到为准)
+                2026-12-02 样本轴澄清: n 分支与注册表计数轴同分母, 只收紧不放宽;
+                小 n 走时间分支的 PASS 须披露 underpowered, 不构成转正证据 (RFC §13)
     primary:    该桶 (live 以 SL_BREAKEVEN 出场且 mfe ∈ [dd_min, arm_hi)) 的反事实净 bps
                 均值 ≥ +8bps 且 ≥ live 同批 +5bps (paired)
     guardrail:  全样本 MAE≥2% 的笔占比不得上升 >10pp
@@ -52,7 +54,8 @@ SHADOW_PATH = "data/shadow/exit_staging_shadow.jsonl"
 
 GRADUATION_CRITERIA: Dict[str, Any] = {
     "n_required": 120,
-    "window": "2 周 或 n≥120 (先到为准)",
+    "sample_axis": "primary.paired_n",
+    "window": "主桶 primary.paired_n≥120 或前向满 2 周 (先到为准)",
     "primary": "该桶反事实净 bps 均值 ≥ +8 且 ≥ live +5bps (paired)",
     "guardrail": "全样本 MAE≥2% 笔占比升幅 ≤ 10pp",
     "kill": "反事实净额 ≤ live, 或 top1 标的 >50% 总差",

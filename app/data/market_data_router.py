@@ -47,6 +47,11 @@ from app.data.quote_cache_policy import DATA_CACHE_PUBLICATION_ALLOWED
 
 logger = logging.getLogger(__name__)
 
+# C2 record-only light 不得把本可成功的 full 拖过既有 3s 单飞预算。
+# light 底层 SDK 调用不可中断，故这里只做保守准入：剩余预算不足时跳过 light。
+_C2_PAIR_SAFETY_MARGIN_S = 0.2
+_C2_LIGHT_MIN_RESERVE_S = 1.5
+
 
 def _intraday_vwap_from_klines(klines, et_date: str | None = None) -> float:
     """当日 1m cum((H+L+C)/3×volume)/cum(volume)；不足 5 根返回 0。
@@ -405,8 +410,11 @@ class MarketDataRouter:
         light_started = time.monotonic()
         light = None
         light_error = None
-        if full_seconds >= 2.0:
-            # 给既有 3s 调用方保留余量；影子不得把临界成功 full 拖成 timeout。
+        from app.playbook.entry_data_fetch import DEFAULT_ENTRY_DATA_TIMEOUT_S
+        remaining_budget = (DEFAULT_ENTRY_DATA_TIMEOUT_S - full_seconds
+                            - _C2_PAIR_SAFETY_MARGIN_S)
+        if remaining_budget < _C2_LIGHT_MIN_RESERVE_S:
+            # 保守准入，不是可中断硬截止：light 仍可能拖尾，但只在预留足够时启动。
             light_error = "skipped_full_budget_guard"
         else:
             try:

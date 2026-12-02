@@ -385,3 +385,13 @@ cohort 窗 — 全窗已不可逆有 4 个哈希, 按全窗字面判必 BROKEN; 
 | `crontab-ext-event-risk-live-shadow` → `scripts/ext_event_risk_live_shadow.py` | 快环·EXT 持仓事件复核 | 每 15 分钟只读评估，输出 NO_CHANGE/REVIEW/INVALIDATE 候选；`production_write=false`、零订单/零自动动作，未经证实消息不得触发 INVALIDATE。 |
 
 注：`da_event_preexecute_shadow.py` 当前**未安装 cron**，仍为按需只读影子，未授权自动 REVISE/INVALIDATE；不冒充常驻生产环。
+
+---
+
+## 9. 2026-12-02 RFC-188 staged_lock 日结载体补登记（只补台账，不改调度）
+
+| 载体 | 层级/角色 | 给定值与失效模式 |
+|---|---|---|
+| `crontab-rfc188-staged-lock-settle` → `scripts/exit_staging_shadow_settle.py` | 中环·RFC-188 分段落袋线影子日结（record-only 测量） | 系统 crontab `39 6 * * 2-6`（CST；2026-12-02 `53ce4dbbe` 安装，用户明确授权每日只读结算；本行=该 cron 的 §6.1 治理债补登记）。只读 SQLite（mode=ro）+ 影子 JSONL → 原子写 `data/shadow/exit_staging_shadow_settle.json`；零订单/零交易行为/零配置写。样本轴=主桶严格配对 `primary.paired_n`（与注册表 `staged_lock.count_mode` 同分母；2026-12-02 澄清只收紧不放宽，见 RFC-188 §13）；经济阈值 8/5bps、10pp、50% 逐字不动；仪器缺（censored/身份冲突/MAE 缺）⇒ INSTRUMENT_INCOMPLETE 不得毕业；小 n 时间分支 PASS 须披露 `underpowered_n_lt_30`，不构成转正证据。失效模式：①影子文件缺失 → exit 2 留痕不伪造产物；②DB 只读连接失败 → 非零退出，cron 日志可见；③无 trade_id 旧行隔离计数不计 n（旧 352500 行只留证）；④日聚类描述统计缺 day/跨日<2 ⇒ None fail-close 不编造。回滚=删本 cron 行 + 注册表条目 + `playbook.exit_staging_shadow.enabled=false`（真实退出参数不动）。证据：DEB-20261202-staged-lock-measurement-integrity §7/§8、RFC-188 §13。 |
+
+注：守卫测 `test_crontab_loops_are_ledgered_or_baselined` 余下两个未入账载体（`us_adr_context_collector.py`、`da_event_inject_report.py`）属其他批次 WIP（后者=2026-11-29 ask10 canary 批），本批不触碰、不代登记，已在 handoff 显式披露待其归属批补账。

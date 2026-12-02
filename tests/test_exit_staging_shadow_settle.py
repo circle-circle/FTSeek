@@ -192,3 +192,86 @@ def test_staged_lock_is_registered_on_the_same_primary_sample_axis():
     assert item.min_n == 120 and not item.eval_on_demand
     assert not item.stale_expected
     assert "censored" in item.graduation_criteria
+    assert "primary.paired_n" in item.graduation_criteria
+
+
+def test_sample_gate_counts_primary_bucket_not_all_closed(tmp_path, monkeypatch):
+    """样本轴修复：130 closed 但主桶仅 10 ⇒ 不得 READY（注册轴 primary.paired_n）。"""
+    path, conn = _db(tmp_path)
+    rows = []
+    for i in range(130):
+        tid = 90001 + i
+        if i < 10:
+            _trade(conn, trade_id=tid, symbol=f"AX{i:03d}", net=10.0,
+                   exit_price=100.1, reason="SL_BREAKEVEN", mfe=0.5)
+            rows.append(_row(trade_id=tid, symbol=f"AX{i:03d}", cur=100.3,
+                             peak=0.5, staged=100.4))
+        else:
+            _trade(conn, trade_id=tid, symbol=f"OT{i:03d}", net=100.0,
+                   exit_price=101.0, reason="TP_TARGET", mfe=1.2)
+            rows.append(_row(trade_id=tid, symbol=f"OT{i:03d}", cur=100.3,
+                             peak=1.2, staged=100.4))
+    report = _report_from_file(conn, tmp_path / "s.jsonl", rows, monkeypatch,
+                               n_target=120)
+    assert report["summary"]["n_closed"] == 130
+    assert report["primary"]["paired_n"] == 10
+    assert report["summary"]["sample_gate"] is False
+    assert report["criteria_results"]["sample"] is False
+    assert report["summary"]["verdict"] == "KEEP_SAMPLING"
+    assert report["summary"]["mechanical_result"] is None
+    assert report["primary"]["underpowered_n_lt_30"] is True
+    # 全部同日 ⇒ 聚类数 k=1 ⇒ 描述统计 fail-close None，不编造。
+    assert report["primary"]["delta_bps_day_clustered_ci80"] is None
+    assert report["criteria"]["sample_axis"] == "primary.paired_n"
+
+
+def test_day_clustered_delta_stats_known_value():
+    rows = [{"day": "2026-12-01", "delta_bps": 10.0},
+            {"day": "2026-12-01", "delta_bps": 20.0},
+            {"day": "2026-12-02", "delta_bps": 30.0}]
+    stats = settle._day_clustered_delta_stats(rows)
+    # mean=20；score_day1=-10、score_day2=+10；var=(2/1)*(100+100)/9=400/9。
+    se = 20.0 / 3.0
+    assert stats["n_days"] == 2
+    assert stats["se"] == pytest.approx(se)
+    assert stats["t"] == pytest.approx(3.0)
+    assert stats["ci80"][0] == pytest.approx(20.0 - 1.2816 * se)
+    assert stats["ci80"][1] == pytest.approx(20.0 + 1.2816 * se)
+    assert stats["mde80"] == pytest.approx(2.8016 * se)
+
+
+def test_day_clustered_delta_stats_fail_closed():
+    one_day = [{"day": "2026-12-01", "delta_bps": 10.0},
+               {"day": "2026-12-01", "delta_bps": 20.0}]
+    assert settle._day_clustered_delta_stats(one_day) is None      # k=1
+    assert settle._day_clustered_delta_stats(one_day[:1]) is None  # n=1
+    assert settle._day_clustered_delta_stats([]) is None
+    assert settle._day_clustered_delta_stats(
+        [{"delta_bps": 10.0}, {"day": "2026-12-02", "delta_bps": 20.0}]) is None
+    assert settle._day_clustered_delta_stats(
+        [{"day": "2026-12-01", "delta_bps": None},
+         {"day": "2026-12-02", "delta_bps": 20.0}]) is None
+    assert settle._day_clustered_delta_stats(
+        [{"day": "2026-12-01", "delta_bps": 10.0},
+         {"day": "2026-12-02", "delta_bps": 10.0}]) is None        # se=0
+
+
+def test_primary_summary_reports_day_clustered_stats_across_days(tmp_path, monkeypatch):
+    path, conn = _db(tmp_path)
+    _trade(conn, trade_id=1, symbol="US.A", net=0.5,
+           entry_time="2026-11-30T09:45:00-05:00",
+           exit_time="2026-11-30T11:00:00-05:00")
+    _trade(conn, trade_id=2, symbol="US.B", net=0.5)
+    rows = [_row(trade_id=1, ts="2026-11-30T10:00:00-05:00", staged=100.4),
+            _row(trade_id=2, symbol="US.B", staged=100.1)]
+    report = _report_from_file(conn, tmp_path / "s.jsonl", rows, monkeypatch,
+                               n_target=2)
+    primary = report["primary"]
+    # Δ=35/5，跨 2 日：mean=20、score=±15、var=(2/1)*450/4=225 ⇒ se=15。
+    assert primary["delta_bps_day_clustered_n_days"] == 2
+    assert primary["delta_bps_day_clustered_se"] == pytest.approx(15.0)
+    assert primary["delta_bps_day_clustered_t"] == pytest.approx(20.0 / 15.0, abs=1e-3)
+    assert primary["delta_bps_day_clustered_ci80"] is not None
+    assert primary["delta_bps_day_clustered_mde80"] == pytest.approx(2.8016 * 15.0, abs=1e-2)
+    assert primary["underpowered_n_lt_30"] is True
+    assert report["summary"]["verdict"] == "READY_TO_ADJUDICATE"

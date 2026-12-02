@@ -55,7 +55,7 @@ def _load():
 
 def _boot_lines(*, mode_line=SIM_MODE, route_line=SIM_ROUTE,
                 marker="[PreFlight] OpenD 连通性检查通过 (127.0.0.1:11111)",
-                extra="", when=None, entry_loop=True):
+                extra="", when=None, entry_loop=True, exit_before_entry=False):
     """合成启动段的行列表. 关键: `[StartupMode]` 行**排在** `[PreFlight]` 之前 (照抄实测顺序)。"""
     stamp = (when or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
     parts = []
@@ -74,14 +74,23 @@ def _boot_lines(*, mode_line=SIM_MODE, route_line=SIM_ROUTE,
         parts.append(route_line)
     if extra:
         parts.append(extra)
+    entry_line = None
     if entry_loop is True:
-        parts.append(f"{stamp} [PlaybookEntryExecutionLoop] [app.core.scheduler_core] INFO: "
-                     "[PlaybookEntry] 独立执行循环已启动 (interval=180s, event_tick=1s)")
+        entry_line = (f"{stamp} [PlaybookEntryExecutionLoop] [app.core.scheduler_core] INFO: "
+                      "[PlaybookEntry] 独立执行循环已启动 (interval=180s, event_tick=1s)")
     elif entry_loop == "rollback":
-        parts.append(f"{stamp} [MainThread] [app.core.scheduler_core] INFO: "
-                     "[PlaybookEntry] 独立执行循环停用，使用主循环宿主 (rollback)")
-    parts.append(f"{stamp} [PlaybookExitFastLoop] [app.core.scheduler_core] INFO: "
+        entry_line = (f"{stamp} [MainThread] [app.core.scheduler_core] INFO: "
+                      "[PlaybookEntry] 独立执行循环停用，使用主循环宿主 (rollback)")
+    exit_line = (f"{stamp} [PlaybookExitFastLoop] [app.core.scheduler_core] INFO: "
                  "[PlaybookExit] 快循环已启动 (interval=10s)")
+    if exit_before_entry:
+        parts.append(exit_line)
+        if entry_line:
+            parts.append(entry_line)
+    else:
+        if entry_line:
+            parts.append(entry_line)
+        parts.append(exit_line)
     return parts
 
 
@@ -116,6 +125,33 @@ def test_missing_dedicated_entry_loop_fails_startup(tmp_path):
 def test_explicit_entry_loop_rollback_is_a_valid_startup_state(tmp_path):
     _ssc, (code, failed, _boot_time) = _run(tmp_path, entry_loop="rollback")
     assert code == 0, failed
+
+
+def test_exit_marker_before_entry_marker_does_not_truncate_entry_assertion(tmp_path):
+    """entry/exit 线程日志顺序竞态：exit 先落日志时仍须吃到 entry 行。"""
+    _ssc, (code, failed, _boot_time) = _run(tmp_path, exit_before_entry=True)
+    assert code == 0, failed
+    assert failed == []
+
+
+def test_exit_marker_before_rollback_marker_does_not_truncate_rollback(tmp_path):
+    _ssc, (code, failed, _boot_time) = _run(
+        tmp_path, entry_loop="rollback", exit_before_entry=True)
+    assert code == 0, failed
+
+
+def test_traceback_between_exit_and_entry_markers_still_fails(tmp_path):
+    """段界取更晚标记不得削弱 Traceback 扫描：两标记之间的崩栈仍须咬住。"""
+    ssc = _load()
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    lines = _boot_lines(exit_before_entry=True)
+    exit_idx = next(i for i, line in enumerate(lines) if "[PlaybookExit]" in line)
+    lines.insert(exit_idx + 1, f"{stamp} [MainThread] ERROR: Traceback (most recent call last):")
+    ssc.LOG = tmp_path / "ftseek_us.log"
+    ssc.LOG.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    code, failed, _bt = ssc.run_once()
+    assert code == 1
+    assert "零 Traceback/CRITICAL" in failed
 
 
 def test_authorized_live_probe_keeps_global_sim_route(tmp_path):

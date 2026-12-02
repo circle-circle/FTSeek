@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """RFC-188 分段落袋线影子结算器（record-only，严格配对）。
 
-预注册经济判据不改：独立仓 n>=120 或前向满 2 周；主桶为真实
-SL_BREAKEVEN 且 DB mfe_pct∈[0.3,0.8)（百分比）；反事实净 bps 均值>=8、
-相对真实同批 delta>=5bps；全样本 MAE>=2% 占比升幅<=10pp；反事实净额
-<=真实或 top1 标的贡献>50% 则 KILL。
+预注册经济判据不改：主桶严格配对 primary.paired_n>=120 或前向满 2 周
+（2026-12-02 样本轴澄清：n 分支与注册表 count_mode 同分母，只收紧不放宽；
+小样本走时间分支的 PASS 不构成转正证据，见 underpowered_n_lt_30 披露）；
+主桶为真实 SL_BREAKEVEN 且 DB mfe_pct∈[0.3,0.8)（百分比）；反事实净 bps
+均值>=8、相对真实同批 delta>=5bps；全样本 MAE>=2% 占比升幅<=10pp；
+反事实净额<=真实或 top1 标的贡献>50% 则 KILL。
 
 仪器纪律（2026-12-02 修复）：
   * 只有带正整数 trade_id 的行可进入裁决；旧行、空 symbol、坏行只计数隔离。
@@ -18,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sqlite3
 import sys
 from collections import defaultdict
@@ -72,6 +75,43 @@ def _net_usd(row):
     gross = _number(row.get("realized_pnl"))
     fees = _number(row.get("fees_est"))
     return gross - fees if gross is not None and fees is not None else None
+
+
+def _day_clustered_delta_stats(primary_rows):
+    """主桶 Δbps 的日聚类描述统计（只披露不确定性，不参与机械门）。
+
+    同一交易日多仓共享行情/制度状态，逐仓 iid 的 se 会低估不确定性。
+    按入场日聚类，CR0 方差 + k/(k-1) 有限样本修正：
+        score_g = Σ_i(x_i − mean)；var = k/(k−1) · Σ_g score_g² / n²
+    CI80 = mean ± 1.2816·se；MDE80 = 2.8016·se（z_.975+z_.80，仓库既有口径）。
+    缺 day/值、n<2、聚类数 k<2 或 se<=0 ⇒ None（fail-close，不编造）。
+    """
+    values = []
+    for row in primary_rows:
+        day = row.get("day")
+        delta = _number(row.get("delta_bps"))
+        if not day or delta is None:
+            return None
+        values.append((str(day), delta))
+    n = len(values)
+    if n < 2:
+        return None
+    clusters = defaultdict(list)
+    for day, delta in values:
+        clusters[day].append(delta)
+    k = len(clusters)
+    if k < 2:
+        return None
+    mu = sum(delta for _, delta in values) / n
+    score_sq = sum((sum(deltas) - len(deltas) * mu) ** 2
+                   for deltas in clusters.values())
+    var = (k / (k - 1)) * score_sq / (n * n)
+    if var <= 0:
+        return None
+    se = math.sqrt(var)
+    return {"n_days": k, "se": se, "t": mu / se,
+            "ci80": [mu - 1.2816 * se, mu + 1.2816 * se],
+            "mde80": 2.8016 * se}
 
 
 def load_positions(path: Path):
@@ -283,7 +323,9 @@ def build_report(conn, positions, intake, now=None):
 
     first_ts = min((rows[0]["_parsed_ts"] for rows in positions.values()), default=None)
     elapsed_days = (now.astimezone(ET).date() - first_ts.date()).days if first_ts else 0
-    sample_gate = len(closed) >= N_TARGET or elapsed_days >= TWO_WEEKS_DAYS
+    # 样本轴与注册表 count_mode=json_key:primary.paired_n 同分母（只收紧）：
+    # 全 closed 够数不再放行；时间分支保留 RFC §5 预注册原文，小 n 须披露。
+    sample_gate = len(primary) >= N_TARGET or elapsed_days >= TWO_WEEKS_DAYS
     target_censored = sum(row["delta_bps"] is None for row in target)
     all_censored = sum(row["cf_status"] == "censored" for row in details)
     instrument_complete = (
@@ -301,7 +343,7 @@ def build_report(conn, positions, intake, now=None):
         verdict = "READY_TO_ADJUDICATE"
 
     criteria = {
-        "sample": len(closed) >= N_TARGET or elapsed_days >= TWO_WEEKS_DAYS,
+        "sample": sample_gate,
         "primary_cf_net_bps_mean>=8": bool(primary_cf_net) and mean(primary_cf_net) >= MIN_PRIMARY_BPS,
         "paired_delta_bps_mean>=5": bool(primary_deltas) and mean(primary_deltas) >= MIN_EDGE_BPS,
         "cf_net_usd>actual": bool(primary) and primary_cf_net_usd > primary_actual_net_usd,
@@ -336,6 +378,7 @@ def build_report(conn, positions, intake, now=None):
         "top1_symbol": top1_symbol, "verdict": verdict,
         "mechanical_result": mechanical_result,
     }
+    cluster = _day_clustered_delta_stats(primary)
     primary_summary = {
         "target_n": len(target), "paired_n": len(primary),
         "censored_n": target_censored,
@@ -346,6 +389,16 @@ def build_report(conn, positions, intake, now=None):
         "actual_net_usd": round(primary_actual_net_usd, 4) if primary else None,
         "cf_net_usd": round(primary_cf_net_usd, 4) if primary else None,
         "delta_net_usd": round(total_delta_usd, 4) if primary else None,
+        "delta_bps_day_clustered_n_days": cluster["n_days"] if cluster else None,
+        "delta_bps_day_clustered_se": round(cluster["se"], 4) if cluster else None,
+        "delta_bps_day_clustered_ci80": ([round(cluster["ci80"][0], 4),
+                                          round(cluster["ci80"][1], 4)]
+                                         if cluster else None),
+        "delta_bps_day_clustered_mde80": round(cluster["mde80"], 4) if cluster else None,
+        "delta_bps_day_clustered_t": round(cluster["t"], 4) if cluster else None,
+        "underpowered_n_lt_30": len(primary) < 30,
+        "statistical_note": "日聚类统计仅描述不确定性，不是毕业门；n<30 或跨日<2 时"
+                            "时间分支 PASS 不得读作转正证据（CI/MDE 见上，缺值=None）。",
     }
     guardrail = {
         "evaluable_n": len(mae_pairs), "closed_n": len(closed),
@@ -356,6 +409,9 @@ def build_report(conn, positions, intake, now=None):
     }
     criteria_definition = {
         "n_target": N_TARGET, "two_weeks_days": TWO_WEEKS_DAYS,
+        "sample_axis": "primary.paired_n",
+        "sample": "primary.paired_n>=n_target 或前向>=two_weeks_days（先到为准）；"
+                  "n 分支与注册表计数轴同分母（2026-12-02 澄清，只收紧）",
         "primary_min_bps": MIN_PRIMARY_BPS, "edge_min_bps": MIN_EDGE_BPS,
         "target": "actual SL_BREAKEVEN and DB mfe_pct in [0.3,0.8) percent",
         "mae_max_increase_pp": MAX_MAE_INCREASE_PP,
@@ -401,6 +457,9 @@ def main(shadow=SHADOW, db=DB, out=OUT) -> int:
           f"开放 {summary['n_open']} / censored {summary['censored_n']}）")
     print(f"主桶 target={primary['target_n']} paired={primary['paired_n']}；"
           f"cf净均值={primary['cf_net_bps_mean']}bps；Δ均值={primary['delta_bps_mean']}bps")
+    print(f"样本轴=primary.paired_n；underpowered(<30)={primary['underpowered_n_lt_30']}；"
+          f"日聚类CI80={primary['delta_bps_day_clustered_ci80']} "
+          f"MDE80={primary['delta_bps_day_clustered_mde80']}")
     print(f"样本门={summary['sample_gate']} 仪器完整={summary['instrument_complete']} "
           f"state={summary['verdict']} result={summary['mechanical_result']}")
     print(f"产物: {args.out}")

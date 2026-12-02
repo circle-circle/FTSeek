@@ -243,3 +243,17 @@ cohort 自 2026-12-02 起：≥10 ET 日且≥300 个双侧有价评估；band/V
 
 ### 15.4 验证与未验证
 目标 C2+RFC188+router/cache 回归 **245 passed**（命令见 handoff）。尚无自然 full/light 样本、未证明延迟改善、未改变任何订单/门/交易参数。C3 自然窗与 C2 对照均待 12-02 开盘后验收。回滚=`entry_trigger_light_context_shadow_enabled=false` + 重启；纯 record-only，无数据迁移。
+
+### 15.5 独立复核补记（2026-12-02 16:41 CST，只读）
+
+C2「light 故障不得改变 full 生产结果」在**超时维度不成立**：full=1.9s（<2.0 守卫）+ light=1.3s ⇒ pair 3.2s > 3s ⇒ `trigger_context: timeout` ⇒ full 本可成功却被拖成 defer（复现 `/tmp/rfc188_review_repro_20261202.py` R1；详见 `DEB-20261202-entry-execution-host-and-cutoff.md` §7.2-1）。建议 light 启动前按剩余预算硬截止，或修复前暂停 C2 采集；三门等价面窄与 warm-cache 局限见 host DEB §7.2-5。未切 light-only、无生产开关，正确。
+
+### 15.6 修复实施补记（2026-12-02 17:07 CST，用户批准复核建议）
+
+§15.5 的 C2 超时维度缺陷已修：`get_full_and_entry_trigger_context` 的 light 准入由
+「full≥2.0s 经验守卫」改为「剩余预算守卫」（3.0 − full − 0.2 安全垫 < 1.5 预留 ⇒ skip）。
+真实 Router 复现：full=1.9+light=1.3 场景由 timeout 3.003s ⇒ SUCCESS 1.901s（light skip），
+full=0.5 对照 light 正常采集。诚实边界：light SDK 不可中断，保守准入非绝对硬截止。
+三门等价面窄 / warm-cache 局限（host DEB §7.2-5）不变，未切 light-only。
+已随 17:06:58 CST 重启加载（MainPID=727866，冒烟 8/8）；自然 full/light 样本待今晚 22:30 CST RTH。
+详见 host DEB §8.1；测试 +2，目标 7 文件 311 passed。

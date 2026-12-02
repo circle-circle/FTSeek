@@ -178,6 +178,10 @@ CHECKS = [
 BOOT_MARKER = "[StartupMode]"         # 每次启动最早的稳定标记 (模式判定三分支都会打)
 BOOT_MARKER_FALLBACK = "[PreFlight]"  # 回退: 上游再改名时, OpenD 预检仍在启动路径上
 BOOT_END_MARKER = "[PlaybookExit] 快循环已启动"
+BOOT_END_MARKER_ENTRY = "[PlaybookEntry] 独立执行循环已启动"
+BOOT_END_MARKER_ENTRY_ROLLBACK = "[PlaybookEntry] 独立执行循环停用，使用主循环宿主"
+_BOOT_END_MARKERS = (BOOT_END_MARKER, BOOT_END_MARKER_ENTRY,
+                     BOOT_END_MARKER_ENTRY_ROLLBACK)
 MAX_BOOT_AGE_HOURS = 6               # 启动段太旧 = 本次重启没产生新段, 判定无效
 
 
@@ -189,10 +193,16 @@ def _extract_boot_segment(text: str):
     if idx < 0:
         return None, None
     seg = text[idx:]
-    end = seg.find(BOOT_END_MARKER)
-    if end >= 0:
-        end_of_line = seg.find("\n", end)
-        seg = seg[: end_of_line + 1] if end_of_line >= 0 else seg[: end + len(BOOT_END_MARKER)]
+    # entry/exit 两线程日志顺序不确定：取所有启动结束标记中更晚者，避免截掉另一条。
+    end_positions = []
+    for marker in _BOOT_END_MARKERS:
+        end = seg.find(marker)
+        if end >= 0:
+            end_of_line = seg.find("\n", end)
+            end_positions.append(end_of_line + 1 if end_of_line >= 0
+                                 else end + len(marker))
+    if end_positions:
+        seg = seg[:max(end_positions)]
     m = re.match(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", text[text.rfind("\n", 0, idx) + 1:idx + 30].strip())
     boot_time = None
     if m:

@@ -161,3 +161,10 @@ def test_blank_symbol_is_rejected_before_shadow_write(cfg_on, tmp_path):
     assert stg.record("LONG", "", ENTRY, 100.5, 0.6, INIT_LONG, INIT_LONG, 12,
                       meta={"_trade_id": 1}, path=str(p)) is None
     assert not p.exists()
+
+
+def test_graduation_criteria_sample_axis_matches_registry():
+    """样本轴澄清（2026-12-02）：机器可读判据与注册表 count_mode 同分母。"""
+    assert stg.GRADUATION_CRITERIA["sample_axis"] == "primary.paired_n"
+    assert "primary.paired_n" in stg.GRADUATION_CRITERIA["window"]
+    assert stg.GRADUATION_CRITERIA["n_required"] == 120
