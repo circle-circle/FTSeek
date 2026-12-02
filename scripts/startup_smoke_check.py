@@ -5,7 +5,7 @@
 (漂移检测/热重载/审计未启动), 但 980 测试全绿 + 人工重启验证 grep "服务已启动"
 都没拦住, 靠用户读日志才发现。教训: 启动判据必须固化成机器断言, 不能靠临场记忆。
 
-七条断言 (对最近一次启动段, 以最后一个 [StartupMode] 为界, 缺失时回退 [PreFlight]):
+八条断言 (对最近一次启动段, 以最后一个 [StartupMode] 为界, 缺失时回退 [PreFlight]):
   1. ConfigValidator 校验结果 ✅ 全部通过
   2. [ConfigGov] ✅ 漂移检测已启动
   3. [ConfigGov] ✅ 热重载已启动
@@ -14,7 +14,8 @@
      · `[StartupMode] 模式一致: broker=… db=… ALLOW_REAL_TRADING=…` (main.py)
      · `[交易环境] 账户路由 AUTO_TRADE_ACCOUNT=… | ALLOW_REAL_TRADING=…` (scheduler_core)
   6. [PlaybookExit] 快循环已启动
-  7. 启动段零 Traceback / ImportError / ModuleNotFoundError / CRITICAL
+  7. [PlaybookEntry] 独立执行循环已启动（scheduler.playbook_entry_execution_loop_enabled=true）
+  8. 启动段零 Traceback / ImportError / ModuleNotFoundError / CRITICAL
 
 用法 (重启 SOP, 见 AGENT.md 军规):
   systemctl restart ftseek-us && PYTHONPATH=. ./venv/bin/python scripts/startup_smoke_check.py --wait 90
@@ -168,6 +169,8 @@ CHECKS = [
     ("SSOT 审计 0 BLOCKING",     lambda s: "[ConfigAudit] ✅ SSOT 配置一致性审计通过" in s),
     ("双臂安全确认",             _is_safe_arm_mode),
     ("退出快循环已启动",         lambda s: "[PlaybookExit] 快循环已启动" in s),
+    ("入场执行独立循环已启动",   lambda s: ("[PlaybookEntry] 独立执行循环已启动" in s
+                                      or "[PlaybookEntry] 独立执行循环停用，使用主循环宿主" in s)),
     ("零 Traceback/CRITICAL",    lambda s: not re.search(
         r"Traceback|ImportError|ModuleNotFoundError| CRITICAL", s)),
 ]

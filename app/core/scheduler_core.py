@@ -289,6 +289,8 @@ class TradingScheduler:
     # 2026-07-21: playbook 退出监控独立快循环默认值 (实例值由 _sb_get 覆盖; 配置加载失败时类属性兜底)
     PLAYBOOK_EXIT_FAST_LOOP_ENABLED = True
     PLAYBOOK_EXIT_FAST_LOOP_INTERVAL_SEC = 20
+    # 2026-12-02: 入场执行独立宿主。类默认关，YAML 显式开启；回滚=false+重启。
+    PLAYBOOK_ENTRY_EXECUTION_LOOP_ENABLED = False
     # 2026-09-15: 盘中自动执行轮询间隔 (原 2290 行硬编码 300 → 参数化; 用户裁"执行"落 180s).
     #   实测 (9/14 日志): 单轮耗时 p50=1s/p90=9s, 间隔 p50=310s; 入场价漂移中位 0.15% (~费用线量级),
     #   缩短间隔主要省"门禁解除→进场"的响应延迟. 回滚: YAML 键改回 300.
@@ -1262,13 +1264,19 @@ class TradingScheduler:
         except Exception:
             return True
 
-    def _maybe_auto_execute(self, now) -> bool:
+    def _maybe_auto_execute(self, now, _dedicated=False) -> bool:
         """盘中自动执行 (含 interval 门 + 异常隔离)。原内联块抽出入方法: 现在两处调用
         (执行优先 / 老顺序), 抽方法避免复制产生漂移。返回本轮是否真的调用了执行。
 
-        RFC-204: entry_confirm 确认通过后可提前一轮执行，但仍只在主线程走原完整
+        2026-12-02: PLAYBOOK_ENTRY_EXECUTION_LOOP_ENABLED 时仅独立入场线程可执行；
+        housekeeping 主循环调用立即返回，防双宿主。独立线程传 _dedicated=True，
+        仍复用下方同一套 interval/entry-confirm/open-floor/完整执行守卫。
+
+        RFC-204: entry_confirm 确认通过后可提前一轮执行，但仍只在唯一入场执行线程走原完整
         执行链。代际计数防止执行期间的新确认被覆盖；普通 interval 语义不变。
         """
+        if not _dedicated and getattr(self, "PLAYBOOK_ENTRY_EXECUTION_LOOP_ENABLED", False):
+            return False
         if not hasattr(self, '_playbook_auto_execute_last_run'):
             self._playbook_auto_execute_last_run = None
         if not hasattr(self, '_entry_confirm_ready_generation'):
@@ -1381,6 +1389,10 @@ class TradingScheduler:
             ))
             self.PLAYBOOK_AUTO_EXECUTE_INTERVAL_SEC = int(_sb_get(
                 "scheduler.playbook_auto_execute_interval_sec", self.PLAYBOOK_AUTO_EXECUTE_INTERVAL_SEC
+            ))
+            self.PLAYBOOK_ENTRY_EXECUTION_LOOP_ENABLED = bool(_sb_get(
+                "scheduler.playbook_entry_execution_loop_enabled",
+                self.PLAYBOOK_ENTRY_EXECUTION_LOOP_ENABLED
             ))
             self.MAX_POSITIONS = cfg.get_dotted(
                 "scheduler.max_positions", self.MAX_POSITIONS
@@ -2050,6 +2062,19 @@ class TradingScheduler:
         )
         self._insider_scan_thread.start()
         logger.info("[InsiderScan] 每日内部人集群扫描线程已启动")
+
+        # Playbook 入场执行独立线程 (2026-12-02)
+        #   单宿主: enabled 时 llm_strategy_loop 的 _maybe_auto_execute 调用点让位；
+        #   入场确认代际/180s 间隔/全部资金门仍在同一 _maybe_auto_execute 内。
+        if self.PLAYBOOK_ENTRY_EXECUTION_LOOP_ENABLED:
+            self._playbook_entry_thread = threading.Thread(
+                target=self._playbook_entry_execution_loop,
+                name="PlaybookEntryExecutionLoop", daemon=True,
+            )
+            self._playbook_entry_thread.start()
+            logger.info("[PlaybookEntry] 独立执行线程已拉起")
+        else:
+            logger.info("[PlaybookEntry] 独立执行循环停用，使用主循环宿主 (rollback)")
 
         # Playbook 退出监控独立快循环线程 (2026-07-21)
         #   单宿主: enabled 时 llm_strategy_loop 内旧调用点自动跳过 (防并发重复平仓)
@@ -3057,6 +3082,61 @@ class TradingScheduler:
 
         logger.info("[VIX Monitor] 监控循环已停止")
 
+    def _sweep_entry_confirmations(self):
+        """10s 入场确认 sweep；只改确认状态/代际，绝不下单。"""
+        from app.playbook.entry_confirm_gate import (
+            sweep_entry_confirmations as sweep, pending_count,
+        )
+        if pending_count() <= 0:
+            return None
+        from app.playbook.db import route_playbook_db
+        from app.utils.timezone import now_et
+        result = sweep(self, route_playbook_db("sim"), now_et())
+        if any(result.get(key) for key in ("confirmed", "abandoned", "expired")):
+            logger.info(f"[EntryConfirm] sweep: {result}")
+        if result.get("confirmed"):
+            self._entry_confirm_ready_generation = (
+                getattr(self, "_entry_confirm_ready_generation", 0) + 1)
+        return result
+
+    def _playbook_entry_execution_loop(self):
+        """入场执行独立宿主：housekeeping 慢/卡不再阻塞下一次入场评估。
+
+        不另写执行策略：每秒只驱动既有 _maybe_auto_execute(_dedicated=True)，
+        由其决定 180s 常规间隔、确认/开盘边界提前派发及完整门链。异常不更新
+        last_run（沿用原语义），watchdog 对持续卡死留证。回滚=配置 false+重启。
+        """
+        logger.info(
+            f"[PlaybookEntry] 独立执行循环已启动 "
+            f"(interval={self.PLAYBOOK_AUTO_EXECUTE_INTERVAL_SEC}s, event_tick=1s)"
+        )
+        try:
+            from app.observability.watchdog import get_watchdog
+            get_watchdog().register("playbook_entry_loop", stale_threshold_sec=120)
+        except Exception as error:
+            logger.warning(f"[PlaybookEntry] watchdog 注册失败: {error}", exc_info=True)
+        last_confirmation_sweep = 0.0
+        while self.running:
+            try:
+                try:
+                    from app.observability.watchdog import get_watchdog
+                    get_watchdog().ping("playbook_entry_loop")
+                except Exception as error:
+                    logger.warning(f"[PlaybookEntry] watchdog ping 失败: {error}", exc_info=True)
+                from app.core.scheduler_triggers import sleep_if_market_closed
+                if sleep_if_market_closed(1, lambda: self.running):
+                    continue
+                now_monotonic = time.monotonic()
+                if now_monotonic - last_confirmation_sweep >= 10.0:
+                    last_confirmation_sweep = now_monotonic
+                    self._sweep_entry_confirmations()
+                self._maybe_auto_execute(datetime.now(ET), _dedicated=True)
+            except Exception as error:
+                logger.warning(f"[PlaybookEntry] 独立循环异常 (已隔离): {error}", exc_info=True)
+            if self.running:
+                time.sleep(1)
+        logger.info("[PlaybookEntry] 独立执行循环已停止")
+
     def _playbook_exit_fast_loop(self):
         """Playbook 退出监控独立快循环 (2026-07-21).
 
@@ -3097,28 +3177,12 @@ class TradingScheduler:
                 from app.playbook.pipeline import monitor_playbook_exits
                 monitor_playbook_exits(self)
 
-                # ── [RFC-141] 入场延迟确认门 sweep (D2' forward) ──
-                #   挂这里而非 180s 主循环: 影子只裁过 2min/5min 两条腿
-                #   (DELAYS_MIN=(2,5)), 主循环 180s ⇒ 挂主循环 = 静默落地一个
-                #   3-5min 的未预注册变体。本循环 interval=10s ⇒ 确认时点 =
-                #   arm+delay_sec 后首次 sweep, 误差 ≤10s。
-                #   门关闭时 _PENDING 恒空 ⇒ 立即 return, 零开销零行为变更。
-                try:
-                    from app.playbook.entry_confirm_gate import (
-                        sweep_entry_confirmations as _ec_sweep, pending_count as _ec_n)
-                    if _ec_n() > 0:
-                        from app.playbook.db import route_playbook_db as _ec_route
-                        from app.utils.timezone import now_et as _ec_now
-                        _ec_r = _ec_sweep(self, _ec_route("sim"), _ec_now())
-                        if any(_ec_r.get(k) for k in ("confirmed", "abandoned", "expired")):
-                            logger.info(f"[EntryConfirm] sweep: {_ec_r}")
-                        if _ec_r.get("confirmed"):
-                            # RFC-204: 主线程下一轮 auto_execute 提前执行；不在这里下单，
-                            # 以保全部执行守卫与单宿主语义。代际只增不减，防新确认被吞。
-                            self._entry_confirm_ready_generation = (
-                                getattr(self, "_entry_confirm_ready_generation", 0) + 1)
-                except Exception as _ec_sweep_err:
-                    logger.warning(f"[EntryConfirm] sweep 异常 (已隔离): {_ec_sweep_err}", exc_info=True)
+                # [RFC-141/RFC-204] 确认 sweep 的回滚宿主：独立入场循环关闭时才由
+                # 本退出快环执行；正常生产由 PlaybookEntryExecutionLoop 每10s调用。
+                # 2026-12-02: 独立入场宿主开启时，确认 sweep 同宿主演进；
+                # rollback=false 时保留原退出快环宿主，10s 节奏不变。
+                if not self.PLAYBOOK_ENTRY_EXECUTION_LOOP_ENABLED:
+                    self._sweep_entry_confirmations()
 
             except Exception as _e:
                 logger.warning(f"[PlaybookExit] 快循环异常 (已隔离): {_e}")

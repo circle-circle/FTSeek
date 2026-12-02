@@ -196,6 +196,23 @@ def check_intraday_trigger(
                 "micro": _micro,
                 "features": _feat,
             }
+            # C2: 轻量上下文只写入既有 entry_timing_shadow 的嵌套比较块。
+            # full 仍驱动本函数全部真实判定；比较失败必须可见，不得静默丢样本。
+            if isinstance(_c.get("_entry_trigger_pair_timing"), dict):
+                _row["trigger_context_timing"] = _c["_entry_trigger_pair_timing"]
+            if _c.get("_entry_trigger_light_error"):
+                _row["trigger_context_light_error"] = _c["_entry_trigger_light_error"]
+            _light_ctx = _c.get("_entry_trigger_light_shadow")
+            if isinstance(_light_ctx, dict):
+                try:
+                    from app.playbook.trigger_context_equivalence import compare_trigger_contexts
+                    _row["trigger_context_equivalence"] = compare_trigger_contexts(
+                        _c, _light_ctx, is_short=is_short, entry_price=entry_price,
+                        vwap_tolerance=float(pb_cfg.get("entry_vwap_gate_tolerance", 0.003)),
+                        knife_floor=_knife_floor, chase_zone=_chase_zone,
+                        near_miss_tolerance=_near_miss_tolerance, vol_ok=_vol_ok)
+                except Exception as _c2_err:
+                    logger.warning(f"[C2影子] {symbol} full/light比较失败: {_c2_err}", exc_info=True)
             # ── [RFC-123 阶段0] 双锚影子块 (DEB-20261007 F1, 用户裁「按建议执行」) ──
             #   record-only: 同轮双记 生成锚(planned_entry/band沿/missing) vs 执行锚
             #   (DB entry_price, 被 reprice 逐轮覆盖) + 生成锚反事实触发几何。
@@ -258,9 +275,53 @@ def check_intraday_trigger(
             "skip_reason": f"temporary_entry_data_unavailable({error})"})
         return False
 
+    from app.playbook.config import get_playbook_config
+    pb_cfg = get_playbook_config()
+    _light_context_shadow = bool(pb_cfg.get("entry_trigger_light_context_shadow_enabled", False))
+
+    # C4 (2026-12-02): cutoff 先于任何 full/light 取数。原分支已提前 return，
+    # 不会产生后续 entry-shadow；after_cutoff 遥测仍原字面、原频率落盘。
     try:
-        ctx = fetch_entry_data(
-            scheduler, "trigger_context", data_router, "get_full_market_context", symbol)
+        _cutoff_enabled = bool(pb_cfg.get("entry_time_cutoff_enabled", True))
+        _cutoff_hhmm = int(pb_cfg.get("entry_time_cutoff_hhmm", 1400))
+    except Exception:
+        _cutoff_enabled, _cutoff_hhmm = True, 1400
+    if _cutoff_enabled:
+        try:
+            from datetime import datetime as _dt
+            _now_gate = _dt.now(_now_et())
+            if _now_gate.hour * 100 + _now_gate.minute >= _cutoff_hhmm:
+                _cut_key = f"{symbol}:{_now_gate.strftime('%Y-%m-%d')}"
+                if _cut_key not in _CUTOFF_LOGGED:
+                    _CUTOFF_LOGGED.add(_cut_key)
+                    logger.info(
+                        f"[playbook] #2 触发窗截止: {symbol} ET={_now_gate.strftime('%H:%M')} "
+                        f">= {_cutoff_hhmm // 100:02d}:{_cutoff_hhmm % 100:02d}, 不再新触发 (今日仅提示一次)"
+                    )
+                _emit_trigger_miss("after_cutoff", None)
+                return False
+        except Exception:
+            pass  # 时间获取异常 → fail-open (与既有异常处理一致, 不拦)
+
+    try:
+        if _light_context_shadow:
+            # C2: full+light 共用同一个 3s/单飞 worker；full 仍是唯一生产输入。
+            # 不在超时后另起查询，不接纳迟到结果，不增加并发槽。
+            pair = fetch_entry_data(
+                scheduler, "trigger_context", data_router,
+                "get_full_and_entry_trigger_context", symbol)
+            full_ctx = pair.get("full") if isinstance(pair, dict) else None
+            light_ctx = pair.get("light") if isinstance(pair, dict) else None
+            ctx = dict(full_ctx) if isinstance(full_ctx, dict) else {}
+            if isinstance(light_ctx, dict):
+                ctx["_entry_trigger_light_shadow"] = light_ctx
+            if pair.get("light_error"):
+                ctx["_entry_trigger_light_error"] = str(pair["light_error"])
+            if isinstance(pair.get("timing"), dict):
+                ctx["_entry_trigger_pair_timing"] = pair["timing"]
+        else:
+            ctx = fetch_entry_data(
+                scheduler, "trigger_context", data_router, "get_full_market_context", symbol)
         if ctx and isinstance(ctx, dict):
             current_price = float(ctx.get("price", 0) or 0)
             day_high = float(ctx.get("day_high", 0) or ctx.get("high_price", 0) or 0)
@@ -292,35 +353,7 @@ def check_intraday_trigger(
     if day_low is None or day_low <= 0:
         day_low = entry_price
 
-    # pb_cfg 提前加载 (下方 #2 三道门 + 触发带共用)
-    from app.playbook.config import get_playbook_config
-    pb_cfg = get_playbook_config()
-
-    # ── 2026-07-19 (DEB-round3 #2): 触发时间窗收紧 — ET≥14:00 不再新触发 ──
-    #   根因: bridge ~9:00 ET 写入方向, 盘中数小时后 thesis 衰减; TIME_EXIT 11笔0%WR
-    #   全部为午盘后方向未兑现单. 14:00 后触发=高噪音入场, 直接拒.
-    try:
-        _cutoff_enabled = bool(pb_cfg.get("entry_time_cutoff_enabled", True))
-        _cutoff_hhmm = int(pb_cfg.get("entry_time_cutoff_hhmm", 1400))
-    except Exception:
-        _cutoff_enabled, _cutoff_hhmm = True, 1400
-    if _cutoff_enabled:
-        try:
-            from datetime import datetime as _dt
-            _now_gate = _dt.now(_now_et())
-            if _now_gate.hour * 100 + _now_gate.minute >= _cutoff_hhmm:
-                # 2026-07-28 降噪: 每标的每天只 INFO 一次 (此前每轮扫描都打, 日志 35+ 条/日)
-                _cut_key = f"{symbol}:{_now_gate.strftime('%Y-%m-%d')}"
-                if _cut_key not in _CUTOFF_LOGGED:
-                    _CUTOFF_LOGGED.add(_cut_key)
-                    logger.info(
-                        f"[playbook] #2 触发窗截止: {symbol} ET={_now_gate.strftime('%H:%M')} "
-                        f">= {_cutoff_hhmm // 100:02d}:{_cutoff_hhmm % 100:02d}, 不再新触发 (今日仅提示一次)"
-                    )
-                _emit_trigger_miss("after_cutoff", None)
-                return False
-        except Exception:
-            pass  # 时间获取异常 → fail-open (与既有异常处理一致, 不拦)
+    # pb_cfg 已在取数前加载；cutoff 判定也在取数前完成（C4，2026-12-02）。
 
     # ── 2026-08-08 (DEB-20260807 复盘): 开盘禁触窗 ──
     #   2026-11-12: 与 auto_execute 外层早退闸共用 open_blackout 的解析/边界/兜底，

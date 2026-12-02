@@ -306,15 +306,19 @@ def test_arm_is_wired_after_budget_guardrails_before_execute():
 
 
 def test_sweep_is_wired_into_fast_loop_not_main_loop():
-    """载体节奏契约: sweep 必须挂 10s 快循环。挂 180s 主循环 = 静默落地
-    3–5min 未预注册变体 (影子只裁过 2/5min 腿)。"""
+    """载体节奏契约: sweep 由独立入场循环每10s调用；退出快环仅是回滚宿主。
+    挂 180s housekeeping 主循环 = 静默落地 3–5min 未预注册变体。"""
     src = _SRC_SCHED.read_text(encoding="utf-8")
-    assert "sweep_entry_confirmations" in src
-    i_sweep = src.index("sweep_entry_confirmations")
-    i_fastloop = src.index("def _playbook_exit_fast_loop")
-    # sweep 必须在快循环函数体内 (其后、下一个 def 之前)
-    i_next_def = src.index("\n    def ", i_sweep)
-    assert i_fastloop < i_sweep < i_next_def, "sweep 不在 _playbook_exit_fast_loop 内"
+    helper = src.index("def _sweep_entry_confirmations")
+    entry_loop = src.index("def _playbook_entry_execution_loop")
+    assert helper < entry_loop
+    entry_body = src[entry_loop:src.index("\n    def ", entry_loop)]
+    assert "now_monotonic - last_confirmation_sweep >= 10.0" in entry_body
+    assert "self._sweep_entry_confirmations()" in entry_body
+    exit_loop = src.index("def _playbook_exit_fast_loop")
+    exit_body = src[exit_loop:src.index("\n    def ", exit_loop)]
+    assert "if not self.PLAYBOOK_ENTRY_EXECUTION_LOOP_ENABLED" in exit_body
+    assert "self._sweep_entry_confirmations()" in exit_body
 
 
 # ══════════════════════════════════════════════════════════════

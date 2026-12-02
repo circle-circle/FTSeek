@@ -55,7 +55,7 @@ def _load():
 
 def _boot_lines(*, mode_line=SIM_MODE, route_line=SIM_ROUTE,
                 marker="[PreFlight] OpenD 连通性检查通过 (127.0.0.1:11111)",
-                extra="", when=None):
+                extra="", when=None, entry_loop=True):
     """合成启动段的行列表. 关键: `[StartupMode]` 行**排在** `[PreFlight]` 之前 (照抄实测顺序)。"""
     stamp = (when or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")
     parts = []
@@ -74,6 +74,12 @@ def _boot_lines(*, mode_line=SIM_MODE, route_line=SIM_ROUTE,
         parts.append(route_line)
     if extra:
         parts.append(extra)
+    if entry_loop is True:
+        parts.append(f"{stamp} [PlaybookEntryExecutionLoop] [app.core.scheduler_core] INFO: "
+                     "[PlaybookEntry] 独立执行循环已启动 (interval=180s, event_tick=1s)")
+    elif entry_loop == "rollback":
+        parts.append(f"{stamp} [MainThread] [app.core.scheduler_core] INFO: "
+                     "[PlaybookEntry] 独立执行循环停用，使用主循环宿主 (rollback)")
     parts.append(f"{stamp} [PlaybookExitFastLoop] [app.core.scheduler_core] INFO: "
                  "[PlaybookExit] 快循环已启动 (interval=10s)")
     return parts
@@ -98,6 +104,18 @@ def test_healthy_boot_passes_all_seven(tmp_path):
     assert code == 0, failed
     assert failed == []
     assert boot_time is not None
+
+
+def test_missing_dedicated_entry_loop_fails_startup(tmp_path):
+    """第8条不是纸面开关：入场线程没启动就必须报红。"""
+    _ssc, (code, failed, _boot_time) = _run(tmp_path, entry_loop=False)
+    assert code == 1
+    assert "入场执行独立循环已启动" in failed
+
+
+def test_explicit_entry_loop_rollback_is_a_valid_startup_state(tmp_path):
+    _ssc, (code, failed, _boot_time) = _run(tmp_path, entry_loop="rollback")
+    assert code == 0, failed
 
 
 def test_authorized_live_probe_keeps_global_sim_route(tmp_path):

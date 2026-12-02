@@ -33,6 +33,7 @@ LV3 降级策略：
 """
 import logging
 import threading
+import time
 from typing import Dict, Any, Optional, List
 from datetime import datetime, timedelta
 
@@ -45,6 +46,34 @@ from app.data.alphavantage_provider import AlphaVantageProvider
 from app.data.quote_cache_policy import DATA_CACHE_PUBLICATION_ALLOWED
 
 logger = logging.getLogger(__name__)
+
+
+def _intraday_vwap_from_klines(klines, et_date: str | None = None) -> float:
+    """当日 1m cum((H+L+C)/3×volume)/cum(volume)；不足 5 根返回 0。
+
+    full context 与 C2 轻量候选共用此函数，禁止两份 VWAP 公式漂移。
+    et_date 为 ET YYYY-MM-DD；返回值为 USD/股，0 表示数据不足而非真实零价。
+    """
+    if not et_date:
+        import pytz
+        et_date = datetime.now(pytz.timezone("US/Eastern")).strftime("%Y-%m-%d")
+    cum_tpv = 0.0
+    cum_volume = 0.0
+    n_today = 0
+    for bar in klines or []:
+        time_key = str(bar.get("time_key") or bar.get("time") or "")
+        if time_key[:10] != et_date:
+            continue
+        high = float(bar.get("high", 0) or 0)
+        low = float(bar.get("low", 0) or 0)
+        close = float(bar.get("close", 0) or 0)
+        volume = float(bar.get("volume", 0) or 0)
+        if high <= 0 or low <= 0 or close <= 0 or volume <= 0:
+            continue
+        cum_tpv += (high + low + close) / 3.0 * volume
+        cum_volume += volume
+        n_today += 1
+    return round(cum_tpv / cum_volume, 4) if n_today >= 5 and cum_volume > 0 else 0.0
 
 
 class MarketDataRouterError(Exception):
@@ -339,6 +368,58 @@ class MarketDataRouter:
         logger.error(error_msg)
         return None
 
+    def get_entry_trigger_context(self, symbol: str) -> Optional[Dict[str, Any]]:
+        """C2 轻量候选：quote + 当日 1m VWAP，不取日 K/技术指标。
+
+        仅供 record-only 等价比较；trigger_flow 默认仍消费 full context。
+        price/change_percent/vwap_intraday 单位分别为 USD/股、百分比、USD/股。
+        缺少 1m K 时 vwap_intraday=0，明确表达“不足”，不得拿 60 日 VWAP 冒充。
+        """
+        quote = self.get_quote(symbol)
+        if not isinstance(quote, dict) or float(quote.get("price", 0) or 0) <= 0:
+            return None
+        price = float(quote["price"])
+        context = {
+            "price": price,
+            "day_high": float(quote.get("high", 0) or 0),
+            "day_low": float(quote.get("low", 0) or 0),
+            "prev_close": float(quote.get("prev_close", 0) or 0),
+            "change_percent": float(quote.get("change_percent", 0) or 0),
+            "volume": float(quote.get("volume", 0) or 0),
+            "vwap_intraday": 0.0,
+            "data_source": f"entry_trigger_light:{quote.get('data_source', 'unknown')}",
+        }
+        if self.futu:
+            klines = self.futu.get_kline(symbol, ktype="K_1M", count=800)
+            vwap = _intraday_vwap_from_klines(klines)
+            if vwap > 0:
+                context["vwap_intraday"] = vwap
+                context["vwap"] = vwap
+        return context
+
+    def get_full_and_entry_trigger_context(self, symbol: str) -> Dict[str, Any]:
+        """同一有界 worker 内生成 full+light；light 故障不得改变 full 生产结果。"""
+        started = time.monotonic()
+        full = self.get_full_market_context(symbol)
+        full_seconds = time.monotonic() - started
+        light_started = time.monotonic()
+        light = None
+        light_error = None
+        if full_seconds >= 2.0:
+            # 给既有 3s 调用方保留余量；影子不得把临界成功 full 拖成 timeout。
+            light_error = "skipped_full_budget_guard"
+        else:
+            try:
+                light = self.get_entry_trigger_context(symbol)
+            except Exception as error:
+                light_error = f"{type(error).__name__}: {error}"
+        return {
+            "full": full, "light": light, "light_error": light_error,
+            "timing": {"full_s": round(full_seconds, 6),
+                       "light_s": round(time.monotonic() - light_started, 6),
+                       "light_after_warm_full_cache": True},
+        }
+
     def get_batch_quotes(self, symbols: List[str]) -> Dict[str, Dict[str, Any]]:
         """
         批量报价：Futu LV3 快照 → Finnhub → TwelveData → Alpha Vantage
@@ -582,30 +663,10 @@ class MarketDataRouter:
                             #   今日 bar<5 (盘前/开盘头几分钟) → vwap_intraday=0, 门侧视缺失 fail-open.
                             ts_ctx["vwap_intraday"] = 0.0
                             try:
-                                if klines:
-                                    import pytz as _pz_vw
-                                    from datetime import datetime as _dt_vw
-                                    _today_vw = _dt_vw.now(_pz_vw.timezone('US/Eastern')).strftime("%Y-%m-%d")
-                                    _cum_tpv = 0.0
-                                    _cum_v = 0.0
-                                    _n_today = 0
-                                    for _k in klines:
-                                        _tk = str(_k.get("time_key") or _k.get("time") or "")
-                                        if _tk[:10] != _today_vw:
-                                            continue
-                                        _kh = float(_k.get("high", 0) or 0)
-                                        _kl = float(_k.get("low", 0) or 0)
-                                        _kc = float(_k.get("close", 0) or 0)
-                                        _kv = float(_k.get("volume", 0) or 0)
-                                        if _kh <= 0 or _kl <= 0 or _kc <= 0 or _kv <= 0:
-                                            continue
-                                        _cum_tpv += (_kh + _kl + _kc) / 3.0 * _kv
-                                        _cum_v += _kv
-                                        _n_today += 1
-                                    if _n_today >= 5 and _cum_v > 0:
-                                        _vwap_id = round(_cum_tpv / _cum_v, 4)
-                                        ts_ctx["vwap_intraday"] = _vwap_id
-                                        ts_ctx["vwap"] = _vwap_id
+                                _vwap_id = _intraday_vwap_from_klines(klines)
+                                if _vwap_id > 0:
+                                    ts_ctx["vwap_intraday"] = _vwap_id
+                                    ts_ctx["vwap"] = _vwap_id
                             except Exception as _vw_err:
                                 logger.debug(f"[Router] {symbol} 当日VWAP计算跳过: {_vw_err}")
 

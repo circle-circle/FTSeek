@@ -1785,6 +1785,10 @@ playbook:
     confidence_sizing_enabled: false
     entry_vwap_gate_enabled: true
     entry_vwap_gate_tolerance: 0.003
+    # DEB-20261202 C2: full+light 在同一个3s单飞worker内计算；full仍唯一驱动交易。
+    # light仅写入既有entry_timing_shadow.trigger_context_equivalence，不新增影子管线。
+    # 本键没有light-only生产模式；切换须另批证明入场带/VWAP/extreme-gap判定等价。
+    entry_trigger_light_context_shadow_enabled: true
     entry_reanchor_enabled: false
     entry_reanchor_max_drift_pct: 4.0
   technical_arbitration:
@@ -2432,6 +2436,10 @@ scheduler:
   # 2026-09-15 (用户裁"执行"): 盘中自动执行轮询间隔 300→180s. 原为 scheduler_core 硬编码,
   #   本次参数化. 缩短"门禁解除→进场"响应延迟; 入场价漂移实测中位 0.15%. 回滚: 改回 300.
   playbook_auto_execute_interval_sec: 180
+  # 2026-12-02 根因修复: 入场执行从 housekeeping 主循环剥离，独立线程每秒驱动
+  # 既有 _maybe_auto_execute；180s间隔/确认提前派发/完整门链不变，主循环单宿主让位。
+  # 回滚=false+systemctl restart ftseek-us（恢复旧主循环宿主）。
+  playbook_entry_execution_loop_enabled: true
   playbook_exit_fast_loop_enabled: true
   playbook_exit_fast_loop_interval_sec: 10
   scan_interval_minutes: 5

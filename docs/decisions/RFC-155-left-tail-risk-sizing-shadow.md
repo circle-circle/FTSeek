@@ -160,3 +160,13 @@ PYTHONPATH=. ./venv/bin/python scripts/risk_size_tier_forward_eval.py \
 
 - 2026-11-11 生产库只读复跑：R2 `affected=0/30、days=0/10、resolved=0/0、verdict=TOO_EARLY`；
   旧 64 笔/14 日未混入新窗。无 cron/推送新增，无服务重启，无券商调用。
+
+## 7. R2 到期收口（2026-12-02 复跑）
+
+按 §6 预注册到期执行只读复跑，产物 `/tmp/risk_size_tier_forward_20261202.json`：
+
+- 冻结窗 R2 受影响已结算 **2/30**、11 ET 日、结局覆盖 30/31=96.77%；
+- 净 Δ **−$17.15**，剔最佳日仍 −$17.15；日聚类 mean=−1.5591bps、CI80=[−3.5571,0.4390]、MDE80=3.3102；
+- 样本、经济、左尾、半窗和统计门均未过。汇总字符串虽因样本门优先显示 `TOO_EARLY`，但到期不通过即关闭的条款优先，**不自动续期**。
+
+处置：R2 `open15` 转生产路径关闭；真实 size 从未改变。其他臂当前读数只作描述，不因本收口转正。注册表 `risk_size_tier_forward.verdict_history` 已追加 `R2_EXPIRED_NO_DEPLOY`。

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import importlib.util
 import inspect
 import io
+import json
 import os
 from pathlib import Path
 import socket
@@ -1106,3 +1107,56 @@ def test_broker_factory_does_not_accept_arbitrary_sources_or_query_arguments(env
         env.fetch.fetch_entry_data(env.scheduler, "bad", None, method, target_env="real")
     env.broker_factory.assert_not_called()
     assert env.workers == []
+
+
+def test_c2_shadow_uses_one_pair_worker_and_full_remains_production_input(env):
+    env.cfg.update(entry_trigger_light_context_shadow_enabled=True,
+                   entry_time_cutoff_enabled=False, entry_open_blackout_enabled=False,
+                   falsification_gates_enabled=False)
+    full = {"price": 101.0, "vwap_intraday": 100.0, "change_percent": 1.0,
+            "day_high": 102.0, "day_low": 99.0, "data_source": "full-test"}
+    # light 有微小报价差但门判定相同：生产只能消费 full 的 101。
+    light = {"price": 101.0001, "vwap_intraday": 100.0, "change_percent": 1.0,
+             "data_source": "light-test"}
+    pair = Mock(return_value={"full": full, "light": light,
+                              "timing": {"full_s": 0.2, "light_s": 0.01,
+                                         "light_after_warm_full_cache": True}})
+    env.router.get_full_and_entry_trigger_context = pair
+    env.router.get_full_market_context.side_effect = AssertionError(
+        "shadow mode must use the combined read, not a second full-context worker")
+    kwargs = env.trigger_kwargs()
+    kwargs.update(_fetch_l1_micro=lambda *a, **k: None,
+                  _calc_intraday_vol_ratio=lambda *a, **k: 2.0,
+                  _check_liquidity_gate=lambda *a, **k: (True, "ok"),
+                  _check_borrow_pool_gate=lambda *a, **k: (True, "ok"),
+                  _symbol_streak_banned=lambda *a, **k: False)
+    triggered = env.trigger.check_intraday_trigger(env.scheduler, env.row, **kwargs)
+    assert triggered is True
+    pair.assert_called_once_with("US.AAPL")
+    env.router.get_full_market_context.assert_not_called()
+    path = env.tmp_path / "data" / "entry_timing_shadow.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["current_price"] == 101.0
+    equivalence = row["trigger_context_equivalence"]
+    assert equivalence["schema"] == "c2_trigger_context_equiv_v1"
+    assert equivalence["all_gate_decisions_equal"] is True
+    assert equivalence["full"]["data_source"] == "full-test"
+    assert equivalence["light"]["data_source"] == "light-test"
+    assert row["trigger_context_timing"]["light_s"] == 0.01
+
+
+def test_after_cutoff_returns_before_any_full_or_light_context_fetch(env):
+    env.cfg.update(entry_trigger_light_context_shadow_enabled=True,
+                   entry_time_cutoff_enabled=True, entry_time_cutoff_hhmm=0)
+    pair = Mock()
+    env.router.get_full_and_entry_trigger_context = pair
+    result = env.trigger.check_intraday_trigger(env.scheduler, env.row, **env.trigger_kwargs())
+    assert result is False
+    pair.assert_not_called()
+    env.router.get_full_market_context.assert_not_called()
+    env.router.get_quote.assert_not_called()
+    path = env.tmp_path / "data" / "trigger_miss_telemetry.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    assert [row["reason"] for row in rows] == ["after_cutoff"]

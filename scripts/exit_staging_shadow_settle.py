@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""RFC-188 分段落袋线影子结算器 (record-only 仪器的收卷器)。
+"""RFC-188 分段落袋线影子结算器（record-only，严格配对）。
 
-输入  data/shadow/exit_staging_shadow.jsonl   (退出快循环 5min 粒度快照)
-输入  data/ftseek_us.db                        (trade_records 里同仓的真实出场)
-输出  data/shadow/exit_staging_shadow_settle.json
+预注册经济判据不改：独立仓 n>=120 或前向满 2 周；主桶为真实
+SL_BREAKEVEN 且 DB mfe_pct∈[0.3,0.8)（百分比）；反事实净 bps 均值>=8、
+相对真实同批 delta>=5bps；全样本 MAE>=2% 占比升幅<=10pp；反事实净额
+<=真实或 top1 标的贡献>50% 则 KILL。
 
-口径纪律:
-  · 一行 ≠ 一个样本: 同一仓会按 stage 变化 / 300s 节流写多行 ⇒ 先按 (symbol, entry, ET日期) 折叠成"一个仓位序列"。
-  · staged 线是 ratchet 的: LONG 取历史最大、SHORT 取历史最小, 不得用后出现的更松的线去"预知"前面的价格。
-  · 反事实出场只在"线已被抬到优于初始 SL"之后才允许触发 (S0 阶段 staged==initial, 触发等于原本的 SL)。
-  · 粒度是快照 (5min/事件), 不是逐 tick ⇒ 同一根 5min 内先破线后反弹的样本会被高估/低估, 报告里单列 frac_on_snapshot。
-  · 费用两侧几乎相同 (同股数同价位), 因此判据用 gross bps 差值; 净额差按 fees 实算补一行。
+仪器纪律（2026-12-02 修复）：
+  * 只有带正整数 trade_id 的行可进入裁决；旧行、空 symbol、坏行只计数隔离。
+  * 同一 trade_id 跨日仍是一仓；DB 以 id 精确连接并核 symbol/entry/source。
+  * 影子在真实出场前未破线且真实价也未越最终线 => CENSORED，禁止伪记 Δ=0。
+  * MAE 护栏只消费有完整影子观测的已平仓配对；缺 MAE/净额/后续路径不会毕业。
+
+本脚本只读 SQLite mode=ro，仅写指定 JSON 产物；不下单、不改交易行为。
 """
 from __future__ import annotations
 
@@ -30,176 +32,378 @@ if str(REPO) not in sys.path:
 SHADOW = REPO / "data/shadow/exit_staging_shadow.jsonl"
 DB = REPO / "data/ftseek_us.db"
 OUT = REPO / "data/shadow/exit_staging_shadow_settle.json"
-
 ET = ZoneInfo("America/New_York")
-N_TARGET = 120          # 预注册: n≥120 独立仓或 2 周, 先到为准
-MIN_PRIMARY_BPS = 8.0   # 预注册: 该桶反事实净 bps 均值 ≥ +8
-MIN_EDGE_BPS = 5.0      # 预注册: 且 ≥ live 同批 +5bps (paired)
+N_TARGET = 120
+TWO_WEEKS_DAYS = 14
+MIN_PRIMARY_BPS = 8.0
+MIN_EDGE_BPS = 5.0
+MAX_MAE_INCREASE_PP = 10.0
+TARGET_MFE_MIN_PCT = 0.3
+TARGET_MFE_MAX_PCT = 0.8
 
 
-def _et_date(ts: str) -> str:
-    return datetime.fromisoformat(ts).astimezone(ET).date().isoformat()
+def _timestamp(value):
+    return datetime.fromisoformat(str(value)).astimezone(ET)
 
 
-def load_positions(path: Path) -> dict:
-    """→ {(symbol, entry, et_date): [row, ...]} 按时间升序。"""
-    buckets = defaultdict(list)
-    for line in path.read_text().splitlines():
-        if not line.strip():
-            continue
-        r = json.loads(line)
-        key = (r["symbol"], round(float(r["entry"]), 2), _et_date(r["ts"]))
-        buckets[key].append(r)
-    for k in buckets:
-        buckets[k].sort(key=lambda x: x["ts"])
-    return dict(buckets)
+def _trade_id(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return parsed if parsed > 0 else None
 
 
-def counterfactual(rows: list[dict]) -> dict | None:
-    """按 ratchet 线找"首次破线"的快照 → 反事实出场。"""
+def _number(value):
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return result if result == result and abs(result) != float("inf") else None
+
+
+def _net_usd(row):
+    """净值 SSOT: pnl_net 优先；旧行才回退 realized_pnl-fees_est。"""
+    net = _number(row.get("pnl_net"))
+    if net is not None:
+        return net
+    gross = _number(row.get("realized_pnl"))
+    fees = _number(row.get("fees_est"))
+    return gross - fees if gross is not None and fees is not None else None
+
+
+def load_positions(path: Path):
+    """流式读取；返回 ({trade_id: rows}, intake)。无身份行绝不冒充独立仓。"""
+    positions = defaultdict(list)
+    intake = defaultdict(int)
+    legacy_keys = set()
+    with path.open(encoding="utf-8") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            intake["rows_total"] += 1
+            try:
+                row = json.loads(line)
+                symbol = str(row.get("symbol") or "").strip()
+                entry = _number(row.get("entry"))
+                initial = _number(row.get("initial_sl"))
+                current = _number(row.get("cur"))
+                direction = str(row.get("direction") or "").upper()
+                ts = _timestamp(row.get("ts"))
+                if (not symbol or entry is None or entry <= 0 or initial is None
+                        or initial <= 0 or current is None or current < 0
+                        or direction not in ("LONG", "SHORT")):
+                    raise ValueError("invalid symbol/price/direction")
+            except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+                intake["rows_invalid"] += 1
+                continue
+            trade_id = _trade_id(row.get("trade_id"))
+            if trade_id is None:
+                intake["rows_legacy_no_trade_id"] += 1
+                legacy_keys.add((symbol, round(entry, 4), ts.date().isoformat()))
+                continue
+            row["_parsed_ts"] = ts
+            row["trade_id"] = trade_id
+            positions[trade_id].append(row)
+            intake["rows_identified"] += 1
+    for rows in positions.values():
+        rows.sort(key=lambda item: item["_parsed_ts"])
+    intake["legacy_position_keys_diagnostic_only"] = len(legacy_keys)
+    intake["identified_positions"] = len(positions)
+    return dict(positions), dict(intake)
+
+
+def match_actual(conn, trade_id: int, symbol: str, entry: float):
+    """身份精确配对；身份冲突显式排除，不退回模糊价格匹配。"""
+    row = conn.execute(
+        """SELECT id,symbol,direction,source_type,quantity,entry_price,exit_price,
+                  exit_reason,realized_pnl,pnl_net,fees_est,entry_time,exit_time,mfe_pct,mae_pct
+           FROM trade_records WHERE id=?""", (trade_id,)).fetchone()
+    if row is None:
+        return None, "trade_id_not_found"
+    actual = dict(row)
+    actual_entry = _number(actual.get("entry_price"))
+    if actual["symbol"] != symbol:
+        return None, "identity_symbol_mismatch"
+    if actual_entry is None or actual_entry <= 0 or abs(actual_entry - entry) / actual_entry > 0.0001:
+        return None, "identity_entry_mismatch"
+    if actual.get("source_type") not in ("PLAYBOOK_SIM", "PLAYBOOK_LIVE"):
+        return None, "unexpected_source_type"
+    return actual, None
+
+
+def bps(direction: str, entry: float, exit_price: float) -> float:
+    move = exit_price - entry if direction == "LONG" else entry - exit_price
+    return move / entry * 10000.0
+
+
+def counterfactual(rows: list[dict], actual=None):
+    """ratchet 后找首次破线；真实出场后路径不可得时返回 censored。"""
     direction = rows[0]["direction"]
     entry = float(rows[0]["entry"])
     initial = float(rows[0]["initial_sl"])
+    exit_ts = None
+    if actual and actual.get("exit_time"):
+        try:
+            exit_ts = _timestamp(actual["exit_time"])
+        except (TypeError, ValueError):
+            exit_ts = None
     line = initial
     armed = False
-    for r in rows:
-        sl = float(r["staged_sl"])
-        if direction == "LONG":
-            line = max(line, sl)
-        else:
-            line = min(line, sl)
-        # 线是否已优于初始 SL (即真的被抬过)
+    peak = 0.0
+    observed_rows = []
+    for row in rows:
+        if exit_ts is not None and row["_parsed_ts"] > exit_ts:
+            continue
+        observed_rows.append(row)
+        peak = max(peak, float(row.get("peak_pct") or 0.0))
+        staged = float(row["staged_sl"])
+        line = max(line, staged) if direction == "LONG" else min(line, staged)
         better = line > initial + 1e-9 if direction == "LONG" else line < initial - 1e-9
         armed = armed or better
         if not armed:
             continue
-        cur = float(r["cur"])
-        hit = cur <= line + 1e-9 if direction == "LONG" else cur >= line - 1e-9
+        current = float(row["cur"])
+        hit = current <= line + 1e-9 if direction == "LONG" else current >= line - 1e-9
         if hit:
-            return {"cf_exit": line, "cf_ts": r["ts"], "cf_stage": r["stage"],
-                    "price_at_hit": cur, "snapshot_gap_pct": abs((cur - line) / line) * 100,
-                    "peak_pct": float(r["peak_pct"])}
-    # 未在快照上破线 → 交调用方用"实际出场价是否已越过最终线"补判 (无 bar 时的最小假设)
-    return {"cf_exit": None, "cf_ts": None, "cf_stage": rows[-1]["stage"],
-            "price_at_hit": None, "snapshot_gap_pct": None, "armed": armed,
-            "final_line": line, "final_stage": rows[-1]["stage"],
-            "peak_pct": max(float(r["peak_pct"]) for r in rows)}
+            return {"status": "fired", "cf_exit": line, "cf_ts": row["ts"],
+                    "cf_stage": row["stage"], "price_at_hit": current,
+                    "snapshot_gap_pct": abs((current - line) / line) * 100.0,
+                    "peak_pct": peak, "cf_mae_pct": _number(row.get("mae_pct"))}
+    result = {"status": "open" if actual is None or not actual.get("exit_price") else "censored",
+              "cf_exit": None, "cf_ts": None,
+              "cf_stage": observed_rows[-1]["stage"] if observed_rows else rows[-1]["stage"],
+              "armed": armed, "final_line": line, "peak_pct": peak,
+              "cf_mae_pct": None}
+    # 最小假设仅在真实出场价已经越过最终 ratchet 线时成立：反事实最迟
+    # 也会在真实出场时刻按该线退出；否则真实 BE 后的路径被截断，必须 censored。
+    if actual and actual.get("exit_price") and armed and line:
+        actual_exit = float(actual["exit_price"])
+        beyond = actual_exit <= line + 1e-9 if direction == "LONG" else actual_exit >= line - 1e-9
+        if beyond:
+            result.update(status="actual_crossing", cf_exit=line,
+                          cf_ts=actual.get("exit_time"), cf_source="actual_crossing",
+                          cf_mae_pct=_number(actual.get("mae_pct")))
+    return result
 
 
-def match_actual(conn, symbol: str, entry: float, day: str) -> dict | None:
-    """在 trade_records 里找同仓真实出场 (价差 ≤1% + 同日)。"""
-    for r in conn.execute(
-        """select symbol,direction,quantity,entry_price,exit_price,exit_reason,realized_pnl,
-                  pnl_net,entry_time,exit_time
-           from trade_records where symbol=? and substr(trade_date,1,7)=?""",
-        (symbol, day[:7]),
-    ):
-        if r["exit_price"] is None:
-            continue
-        if abs(float(r["entry_price"]) - entry) / entry > 0.01:
-            continue
-        if _et_date(r["entry_time"]) != day:
-            continue
-        return dict(r)
-    return None
-
-
-def bps(direction: str, entry: float, exit_px: float) -> float:
-    d = (exit_px - entry) if direction == "LONG" else (entry - exit_px)
-    return d / entry * 10000
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--json", action="store_true")
-    args = ap.parse_args()
-    if not SHADOW.exists():
-        print(f"影子文件不存在: {SHADOW}", file=sys.stderr)
-        return 2
-
-    pos = load_positions(SHADOW)
-    conn = sqlite3.connect(DB)
-    conn.row_factory = sqlite3.Row
-
-    detail, skipped, on_snapshot = [], 0, 0
-    for (symbol, entry, day), rows in sorted(pos.items()):
+def build_report(conn, positions, intake, now=None):
+    now = now or datetime.now(ET)
+    details = []
+    identity_errors = defaultdict(int)
+    for trade_id, rows in sorted(positions.items()):
+        symbol = rows[0]["symbol"]
         direction = rows[0]["direction"]
-        act = match_actual(conn, symbol, entry, day)
-        cf = counterfactual(rows)
-        rec = {"symbol": symbol, "direction": direction, "day": day,
-               "n_rows": len(rows), "max_stage": max(r["stage"] for r in rows),
-               "peak_pct": cf["peak_pct"], "cf_stage": cf["cf_stage"],
-               "cf_exit": cf["cf_exit"], "cf_bps": None, "actual_exit": None, "actual_bps": None,
-               "delta_bps": None, "actual_reason": None}
-        if act is None:
-            skipped += 1
-            rec["open"] = True
-            detail.append(rec)
-            continue
-        rec["actual_exit"] = act["exit_price"]
-        rec["actual_reason"] = act["exit_reason"]
-        rec["actual_bps"] = round(bps(direction, entry, float(act["exit_price"])), 2)
-        cf_exit = cf["cf_exit"]
-        if cf_exit is None:
-            # 快照粒度漏掉了破线: 若实际出场价已越过最终线 ⇒ 线必然被执行过, 用线价保守估值。
-            line = float(cf.get("final_line") or 0.0)
-            beyond = (float(act["exit_price"]) <= line + 1e-9 if direction == "LONG"
-                      else float(act["exit_price"]) >= line - 1e-9)
-            if cf.get("armed") and line and beyond:
-                cf_exit = line
-                rec["cf_source"] = "actual_crossing"
-        if cf_exit is None:
-            cf_exit = float(act["exit_price"])
-        rec["cf_bps"] = round(bps(direction, entry, cf_exit), 2)
-        rec["delta_bps"] = round(rec["cf_bps"] - rec["actual_bps"], 2)
-        if cf["cf_exit"] is not None:
-            rec["cf_fired"] = True
-            on_snapshot += 1
-            rec["snapshot_gap_pct"] = round(cf["snapshot_gap_pct"] or 0.0, 3)
-        detail.append(rec)
-
-    closed = [d for d in detail if d.get("delta_bps") is not None]
-    deltas = [d["delta_bps"] for d in closed]
-    summary = {"n_positions": len(detail), "n_closed": len(closed), "n_open": skipped,
-               "n_rows": sum(len(v) for v in pos.values()),
-               "cf_fired": on_snapshot,
-               "delta_mean_bps": round(mean(deltas), 2) if deltas else None,
-               "delta_median_bps": round(median(deltas), 2) if deltas else None,
-               "delta_total_bps": round(sum(deltas), 2) if deltas else 0.0,
-               "top1_share": (round(max(deltas, key=abs) / sum(deltas), 3)
-                              if deltas and sum(deltas) else None)}
-    if deltas:
-        best = max(closed, key=lambda d: abs(d["delta_bps"]))
-        summary["top1_symbol"] = best["symbol"]
-        summary["verdict"] = ("READY_TO_ADJUDICATE" if len(closed) >= N_TARGET else "KEEP_SAMPLING")
-    else:
-        summary["verdict"] = "NO_SAMPLE"
-
-    out = {"generated_at": datetime.now(ET).isoformat(), "criteria": {
-        "n_target": N_TARGET, "primary_min_bps": MIN_PRIMARY_BPS, "edge_min_bps": MIN_EDGE_BPS,
-        "note": "主判据只对 live 以 BE 出场且 peak∈[0.3,0.8) 的桶生效; kill = 净额≤live 或 top1>50% 总差"},
-        "summary": summary, "positions": detail}
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(json.dumps(out, ensure_ascii=False, indent=2))
-
-    if args.json:
-        print(json.dumps(out, ensure_ascii=False, indent=2))
-        return 0
-    s = summary
-    print("== RFC-188 分段落袋线影子结算 ==")
-    print(f"行 {s['n_rows']} → 独立仓 {s['n_positions']} (已平 {s['n_closed']} / 持仓中 {s['n_open']}) | 反事实在快照上触发 {s['cf_fired']}")
-    if s["n_closed"]:
-        print(f"Δ 均值 {s['delta_mean_bps']:+.2f}bps 中位 {s['delta_median_bps']:+.2f} 合计 {s['delta_total_bps']:+.1f}bps "
-              f"top1 贡献 {s['top1_share']} ({s.get('top1_symbol')})")
-    print(f"判据 n≥{N_TARGET}: state={s['verdict']}")
-    for d in detail:
-        if d.get("delta_bps") is None:
-            print(f"  {d['symbol']:7} {d['direction']:5} 持仓中 peak={d['peak_pct']:.2f}% stage={d['max_stage']}")
+        entry = float(rows[0]["entry"])
+        identities = {(str(row.get("symbol") or ""), str(row.get("direction") or ""),
+                       round(float(row["entry"]), 4)) for row in rows}
+        if len(identities) != 1:
+            actual, identity_error = None, "intra_position_identity_conflict"
         else:
-            print(f"  {d['symbol']:7} {d['direction']:5} peak={d['peak_pct']:>5.2f}% {d['max_stage']} "
-                  f"live {d['actual_bps']:+6.1f}bps({d['actual_reason']}) vs cf {d['cf_bps']:+6.1f}bps "
-                  f"Δ{d['delta_bps']:+6.1f}")
-    print(f"产物: {OUT.relative_to(REPO)}")
+            actual, identity_error = match_actual(conn, trade_id, symbol, entry)
+        if identity_error:
+            identity_errors[identity_error] += 1
+        cf = counterfactual(rows, actual)
+        record = {
+            "trade_id": trade_id, "decision_id": rows[-1].get("decision_id"),
+            "symbol": symbol, "direction": direction, "entry": entry,
+            "day": rows[0]["_parsed_ts"].date().isoformat(), "n_rows": len(rows),
+            "max_stage": max(row["stage"] for row in rows),
+            "peak_pct": round(cf["peak_pct"], 4), "cf_status": cf["status"],
+            "cf_stage": cf["cf_stage"], "cf_exit": cf["cf_exit"],
+            "cf_bps": None, "actual_exit": None, "actual_bps": None,
+            "actual_net_usd": None, "actual_net_bps": None,
+            "cf_net_usd": None, "cf_net_bps": None,
+            "delta_bps": None, "delta_net_usd": None, "actual_reason": None,
+            "actual_mfe_pct": None, "actual_mae_pct": None,
+            "cf_mae_pct": cf.get("cf_mae_pct"), "identity_error": identity_error,
+        }
+        if actual is None:
+            details.append(record)
+            continue
+        record["actual_reason"] = actual.get("exit_reason")
+        record["actual_mfe_pct"] = _number(actual.get("mfe_pct"))
+        record["actual_mae_pct"] = _number(actual.get("mae_pct"))
+        if not actual.get("exit_price"):
+            details.append(record)
+            continue
+        actual_exit = float(actual["exit_price"])
+        quantity = _number(actual.get("quantity")) or 0.0
+        actual_net = _net_usd(actual)
+        actual_notional = entry * quantity
+        record.update(actual_exit=actual_exit,
+                      actual_bps=round(bps(direction, entry, actual_exit), 4),
+                      actual_net_usd=actual_net)
+        if actual_net is not None and actual_notional > 0:
+            record["actual_net_bps"] = round(actual_net / actual_notional * 10000.0, 4)
+        if cf["cf_exit"] is not None:
+            cf_exit = float(cf["cf_exit"])
+            delta_bps = bps(direction, entry, cf_exit) - record["actual_bps"]
+            record.update(cf_bps=round(bps(direction, entry, cf_exit), 4),
+                          delta_bps=round(delta_bps, 4))
+            if actual_net is not None and quantity > 0:
+                sign = 1.0 if direction == "LONG" else -1.0
+                delta_net = sign * quantity * (cf_exit - actual_exit)
+                cf_net = actual_net + delta_net
+                record.update(delta_net_usd=round(delta_net, 4),
+                              cf_net_usd=round(cf_net, 4),
+                              cf_net_bps=round(record["actual_net_bps"] + delta_bps, 4))
+        details.append(record)
+
+    closed = [row for row in details if row["delta_bps"] is not None]
+    all_net = [row for row in closed if row["delta_net_usd"] is not None]
+    target = [row for row in details
+              if row["actual_reason"] == "SL_BREAKEVEN"
+              and row["actual_mfe_pct"] is not None
+              and TARGET_MFE_MIN_PCT <= row["actual_mfe_pct"] < TARGET_MFE_MAX_PCT]
+    primary = [row for row in target if row["cf_net_bps"] is not None]
+    primary_deltas = [row["delta_bps"] for row in primary]
+    primary_cf_net = [row["cf_net_bps"] for row in primary]
+    primary_actual_net_usd = sum(row["actual_net_usd"] for row in primary)
+    primary_cf_net_usd = sum(row["cf_net_usd"] for row in primary)
+
+    by_symbol = defaultdict(float)
+    for row in primary:
+        by_symbol[row["symbol"]] += row["delta_net_usd"]
+    total_delta_usd = sum(by_symbol.values())
+    top1_symbol = max(by_symbol, key=by_symbol.get) if by_symbol else None
+    top1_share = (by_symbol[top1_symbol] / total_delta_usd
+                  if top1_symbol is not None and total_delta_usd > 0 else None)
+
+    mae_pairs = [row for row in closed
+                 if row["actual_mae_pct"] is not None and row["cf_mae_pct"] is not None]
+    actual_mae_share = (sum(row["actual_mae_pct"] >= 2.0 for row in mae_pairs) / len(mae_pairs)
+                        if mae_pairs else None)
+    cf_mae_share = (sum(row["cf_mae_pct"] >= 2.0 for row in mae_pairs) / len(mae_pairs)
+                    if mae_pairs else None)
+    mae_increase_pp = ((cf_mae_share - actual_mae_share) * 100.0
+                       if mae_pairs else None)
+
+    first_ts = min((rows[0]["_parsed_ts"] for rows in positions.values()), default=None)
+    elapsed_days = (now.astimezone(ET).date() - first_ts.date()).days if first_ts else 0
+    sample_gate = len(closed) >= N_TARGET or elapsed_days >= TWO_WEEKS_DAYS
+    target_censored = sum(row["delta_bps"] is None for row in target)
+    all_censored = sum(row["cf_status"] == "censored" for row in details)
+    instrument_complete = (
+        bool(closed) and bool(target) and not identity_errors and target_censored == 0
+        and len(primary) == len(target) and len(mae_pairs) == len(closed)
+        and all_censored == 0
+    )
+    if not details:
+        verdict = "INSTRUMENT_RESET"
+    elif not sample_gate:
+        verdict = "KEEP_SAMPLING"
+    elif not instrument_complete:
+        verdict = "INSTRUMENT_INCOMPLETE"
+    else:
+        verdict = "READY_TO_ADJUDICATE"
+
+    criteria = {
+        "sample": len(closed) >= N_TARGET or elapsed_days >= TWO_WEEKS_DAYS,
+        "primary_cf_net_bps_mean>=8": bool(primary_cf_net) and mean(primary_cf_net) >= MIN_PRIMARY_BPS,
+        "paired_delta_bps_mean>=5": bool(primary_deltas) and mean(primary_deltas) >= MIN_EDGE_BPS,
+        "cf_net_usd>actual": bool(primary) and primary_cf_net_usd > primary_actual_net_usd,
+        "top1_share<=50%": top1_share is not None and top1_share <= 0.5,
+        "mae_increase<=10pp": mae_increase_pp is not None and mae_increase_pp <= MAX_MAE_INCREASE_PP,
+        "instrument_complete": instrument_complete,
+    }
+    mechanical_result = None
+    if verdict == "READY_TO_ADJUDICATE":
+        if primary and (primary_cf_net_usd <= primary_actual_net_usd
+                        or (top1_share is not None and top1_share > 0.5)):
+            mechanical_result = "KILLED"
+        elif all(criteria[key] for key in (
+                "primary_cf_net_bps_mean>=8", "paired_delta_bps_mean>=5",
+                "cf_net_usd>actual", "top1_share<=50%", "mae_increase<=10pp")):
+            mechanical_result = "PASS"
+        else:
+            mechanical_result = "NOT_MET"
+
+    summary = {
+        "n_positions": len(details), "n_closed": len(closed), "n_open": sum(
+            row["cf_status"] == "open" for row in details),
+        "n_rows": intake.get("rows_identified", 0), "cf_fired": sum(
+            row["cf_status"] == "fired" for row in details),
+        "censored_n": all_censored, "identity_errors": dict(identity_errors),
+        "elapsed_calendar_days": elapsed_days, "sample_gate": sample_gate,
+        "instrument_complete": instrument_complete,
+        "delta_mean_bps": round(mean([row["delta_bps"] for row in closed]), 4) if closed else None,
+        "delta_median_bps": round(median([row["delta_bps"] for row in closed]), 4) if closed else None,
+        "delta_net_usd": round(sum(row["delta_net_usd"] for row in all_net), 4) if all_net else None,
+        "top1_share": round(top1_share, 4) if top1_share is not None else None,
+        "top1_symbol": top1_symbol, "verdict": verdict,
+        "mechanical_result": mechanical_result,
+    }
+    primary_summary = {
+        "target_n": len(target), "paired_n": len(primary),
+        "censored_n": target_censored,
+        "net_missing_n": sum(row["cf_net_bps"] is None and row["delta_bps"] is not None for row in target),
+        "actual_net_bps_mean": round(mean([row["actual_net_bps"] for row in primary]), 4) if primary else None,
+        "cf_net_bps_mean": round(mean(primary_cf_net), 4) if primary else None,
+        "delta_bps_mean": round(mean(primary_deltas), 4) if primary else None,
+        "actual_net_usd": round(primary_actual_net_usd, 4) if primary else None,
+        "cf_net_usd": round(primary_cf_net_usd, 4) if primary else None,
+        "delta_net_usd": round(total_delta_usd, 4) if primary else None,
+    }
+    guardrail = {
+        "evaluable_n": len(mae_pairs), "closed_n": len(closed),
+        "actual_mae_ge_2_pct_share": actual_mae_share,
+        "cf_mae_ge_2_pct_share": cf_mae_share,
+        "increase_pp": mae_increase_pp,
+        "note": "cf_mae 来自 record-only 快照的累计观察值；缺值不补 0，不完整不得毕业。",
+    }
+    criteria_definition = {
+        "n_target": N_TARGET, "two_weeks_days": TWO_WEEKS_DAYS,
+        "primary_min_bps": MIN_PRIMARY_BPS, "edge_min_bps": MIN_EDGE_BPS,
+        "target": "actual SL_BREAKEVEN and DB mfe_pct in [0.3,0.8) percent",
+        "mae_max_increase_pp": MAX_MAE_INCREASE_PP,
+        "kill": "primary cf net USD <= actual or top1 symbol share >50%",
+    }
+    return {"schema": "rfc188_staged_lock_settle_v2",
+            "generated_at": now.astimezone(ET).isoformat(), "criteria": criteria_definition,
+            "intake": intake, "summary": summary, "primary": primary_summary,
+            "mae_guardrail": guardrail, "criteria_results": criteria,
+            "positions": details}
+
+
+def main(shadow=SHADOW, db=DB, out=OUT) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--shadow", type=Path, default=shadow)
+    parser.add_argument("--db", type=Path, default=db)
+    parser.add_argument("--out", type=Path, default=out)
+    args = parser.parse_args()
+    if not args.shadow.exists():
+        print(f"影子文件不存在: {args.shadow}", file=sys.stderr)
+        return 2
+    positions, intake = load_positions(args.shadow)
+    conn = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        report = build_report(conn, positions, intake)
+    finally:
+        conn.close()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    temporary = args.out.with_suffix(args.out.suffix + ".tmp")
+    temporary.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(args.out)
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
+    summary = report["summary"]
+    primary = report["primary"]
+    print("== RFC-188 分段落袋线影子结算 v2 ==")
+    print(f"原始行 {intake.get('rows_total', 0)}；隔离坏行 {intake.get('rows_invalid', 0)}、"
+          f"无身份旧行 {intake.get('rows_legacy_no_trade_id', 0)}")
+    print(f"有效独立仓 {summary['n_positions']}（可结算 {summary['n_closed']} / "
+          f"开放 {summary['n_open']} / censored {summary['censored_n']}）")
+    print(f"主桶 target={primary['target_n']} paired={primary['paired_n']}；"
+          f"cf净均值={primary['cf_net_bps_mean']}bps；Δ均值={primary['delta_bps_mean']}bps")
+    print(f"样本门={summary['sample_gate']} 仪器完整={summary['instrument_complete']} "
+          f"state={summary['verdict']} result={summary['mechanical_result']}")
+    print(f"产物: {args.out}")
     return 0
 
 

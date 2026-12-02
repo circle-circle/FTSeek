@@ -117,6 +117,9 @@ def record(direction: str, symbol: str, entry: float, cur: float, peak_pct: floa
     if path is None and os.environ.get("PYTEST_CURRENT_TEST"):
         return None
     try:
+        # 2026-12-02: 空 symbol 的异常/测试行曾占满生产影子，直接拒写。
+        if not str(symbol or "").strip():
+            return None
         stage_price, stage = staged_sl(
             direction, entry, initial_sl, peak_pct,
             arm_hi_pct=float(cfg["arm_hi_pct"]), lock_pct=float(cfg["lock_pct"]),
@@ -132,14 +135,45 @@ def record(direction: str, symbol: str, entry: float, cur: float, peak_pct: floa
             meta["_stg_shadow_ts"] = now_ts
             meta["_stg_shadow_stage"] = stage
 
+        # 2026-12-02 仪器修复: 身份与 MAE 是结算契约的一部分。
+        # trade_id/decision_id 为标识符; mae_pct 单位为百分比 (1.0 = 1%),
+        # 表示本仓截至当前快照、按本影子实际观察价累计的最大不利 excursion。
+        # 旧行无这些键 => 结算器只作 legacy 诊断, 不得进入毕业判据。
+        trade_id = None
+        decision_id = None
+        observed_mae_pct = None
+        if isinstance(meta, dict):
+            raw_trade_id = meta.get("_trade_id")
+            try:
+                if isinstance(raw_trade_id, bool):
+                    raise ValueError("bool is not a trade id")
+                parsed_trade_id = int(raw_trade_id)
+                if parsed_trade_id > 0:
+                    trade_id = parsed_trade_id
+            except (TypeError, ValueError, OverflowError):
+                trade_id = None
+            raw_decision_id = str(meta.get("decision_id") or "").strip()
+            decision_id = raw_decision_id or None
+            sign = 1.0 if str(direction or "").upper() in ("LONG", "BUY") else -1.0
+            current_profit_pct = (float(cur) - float(entry)) / float(entry) * 100.0 * sign
+            previous_mae = max(
+                float(meta.get("_stg_shadow_mae_pct") or 0.0),
+                float(meta.get("mae_pct") or 0.0),
+            )
+            observed_mae_pct = round(max(0.0, previous_mae, -current_profit_pct), 4)
+            meta["_stg_shadow_mae_pct"] = observed_mae_pct
+
         row = {
             "ts": datetime.now().astimezone().isoformat(),
+            "trade_id": trade_id,
+            "decision_id": decision_id,
             "symbol": symbol or "",
             "direction": (direction or "").upper(),
             "held_minutes": round(float(held_minutes or 0), 1),
             "entry": round(float(entry), 4),
             "cur": round(float(cur), 4),
             "peak_pct": round(float(peak_pct), 4),
+            "mae_pct": observed_mae_pct,
             "initial_sl": round(float(initial_sl or 0), 4),
             "live_sl": round(float(live_sl or 0), 4),
             "stage": stage,

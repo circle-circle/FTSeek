@@ -225,3 +225,21 @@ grep "US.NTES" logs/ftseek_us.log | grep "规则3.3-死信号" | head -1
 
 ### 14.7 回滚
 `git revert` 本 commit（`app/data/futu_lv3_provider.py` + `tests/test_futu_dailyk_quota.py`）＋ `systemctl restart ftseek-us` ＋ 冒烟 7/7。纯进程内状态，**无数据迁移**。冻结清单重申：单飞契约/3s/排序/Futu 60次30s 配额上限、退出调参/W_WEEK 阈值/RFC-160 已杀门/skip_reason 字面/裸 quote swap 均不动。
+
+## 15. C2 影子实施补记（2026-12-02，用户「按照建议…完成落地完善」＝批准 record-only 完善；未批准 light-only 切换）
+
+### 15.1 口径勘误
+§3.4 把 `change_percent` 列为生产活门输入不准确：其实际消费点 `short_chase_ban_shadow_enabled=false`，当前是关闭影子/遥测字段；现役生产关键输入为 `price` 与 `vwap_intraday`。本批仍保留并比较 `change_percent`，但门等价判据钉在真实消费的入场带、VWAP 方向与 extreme-gap，不夸大门面。
+
+### 15.2 实现
+- `market_data_router._intraday_vwap_from_klines` 成为 full/light 共用 VWAP SSOT，公式/5根下限不变。
+- `get_entry_trigger_context` 仅 quote + K_1M，不取日 K/技术指标；缺 VWAP 显式 0，不拿 60 日值冒充。
+- `get_full_and_entry_trigger_context` 在同一个既有 3s/单飞 worker 内顺序执行；不新增 worker/并发、不释放超时槽、不接纳迟到结果。light 异常被隔离记录，不得让成功 full 变成 defer。
+- `trigger_flow` 默认 full；`entry_trigger_light_context_shadow_enabled=true` 时也仅 full 驱动交易。比较块嵌入既有 `entry_timing_shadow.trigger_context_equivalence`，不新建第二套采集管线。
+- 新报告器 `scripts/trigger_context_equivalence_report.py`，只读现有 JSONL；**没有 light-only 生产开关**。
+
+### 15.3 切换前预注册（在任何自然比较样本前写定）
+cohort 自 2026-12-02 起：≥10 ET 日且≥300 个双侧有价评估；band/VWAP/extreme-gap 分歧=0；light 错误=0；light VWAP 缺失率相对 full 增幅≤1pp；light warm-cache p95<3s。数值 price/VWAP 差只披露，不做事后调门。满样本但有分歧/超延迟 ⇒ `NOT_EQUIVALENT_DO_NOT_SWITCH`。即使全过也只=`EQUIVALENT_FOR_REVIEW`，切换仍须另批。
+
+### 15.4 验证与未验证
+目标 C2+RFC188+router/cache 回归 **245 passed**（命令见 handoff）。尚无自然 full/light 样本、未证明延迟改善、未改变任何订单/门/交易参数。C3 自然窗与 C2 对照均待 12-02 开盘后验收。回滚=`entry_trigger_light_context_shadow_enabled=false` + 重启；纯 record-only，无数据迁移。

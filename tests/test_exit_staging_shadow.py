@@ -124,3 +124,40 @@ def test_survives_bad_input(cfg_on, tmp_path):
     # 非法参数不得抛 (影子失败不能影响退出链)
     assert stg.record("LONG", "US.X", None, None, None, None, None, 0,
                       meta={}, path=str(p)) is None
+
+
+def test_identity_and_mae_contract_for_paired_settlement(cfg_on, tmp_path):
+    """trade_id 为标识符；mae_pct 为百分比且跨快照只增不减。"""
+    p = tmp_path / "s.jsonl"
+    meta = {"_trade_id": 1966, "decision_id": "DA-20261201-US.X", "mae_pct": 0.25}
+    row = stg.record("LONG", "US.X", ENTRY, 99.8, 0.6, INIT_LONG, INIT_LONG, 12,
+                     meta=meta, path=str(p))
+    assert row["trade_id"] == 1966
+    assert row["decision_id"] == "DA-20261201-US.X"
+    assert row["mae_pct"] == pytest.approx(0.25)
+    assert meta["_stg_shadow_mae_pct"] == pytest.approx(0.25)
+    saved = json.loads(p.read_text(encoding="utf-8").strip())
+    assert saved["trade_id"] == 1966 and saved["mae_pct"] == pytest.approx(0.25)
+
+
+def test_short_mae_uses_adverse_up_move_not_signed_profit(cfg_on, tmp_path):
+    p = tmp_path / "s.jsonl"
+    meta = {"_trade_id": "42", "decision_id": "DA-short"}
+    row = stg.record("SHORT", "US.X", ENTRY, 101.25, 0.6, INIT_SHORT, INIT_SHORT, 12,
+                     meta=meta, path=str(p))
+    assert row["trade_id"] == 42
+    assert row["mae_pct"] == pytest.approx(1.25)
+
+
+def test_bool_trade_id_is_not_an_identity(cfg_on, tmp_path):
+    p = tmp_path / "s.jsonl"
+    row = stg.record("LONG", "US.X", ENTRY, 100.5, 0.6, INIT_LONG, INIT_LONG, 12,
+                     meta={"_trade_id": True}, path=str(p))
+    assert row["trade_id"] is None
+
+
+def test_blank_symbol_is_rejected_before_shadow_write(cfg_on, tmp_path):
+    p = tmp_path / "s.jsonl"
+    assert stg.record("LONG", "", ENTRY, 100.5, 0.6, INIT_LONG, INIT_LONG, 12,
+                      meta={"_trade_id": 1}, path=str(p)) is None
+    assert not p.exists()

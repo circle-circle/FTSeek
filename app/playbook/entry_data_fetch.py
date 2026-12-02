@@ -11,7 +11,10 @@ from app.data.quote_cache_policy import DATA_CACHE_PUBLICATION_ALLOWED
 
 DEFAULT_ENTRY_DATA_TIMEOUT_S = 3.0
 _STATE_INIT_LOCK = threading.Lock()
-_READ_ONLY_METHODS = frozenset({"get_full_market_context", "get_quote", "query_positions"})
+_READ_ONLY_METHODS = frozenset({
+    "get_full_market_context", "get_full_and_entry_trigger_context",
+    "get_entry_trigger_context", "get_quote", "query_positions",
+})
 _REGIME_FACTORY_METHOD = "_market_regime_assess"
 _BROKER_POSITIONS_FACTORY_METHOD = "_broker_positions_query"
 _SIM_BUDGET_FACTORY_METHOD = "_sim_entry_budget_snapshot"

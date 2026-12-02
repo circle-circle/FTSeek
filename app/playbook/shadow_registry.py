@@ -2693,10 +2693,18 @@ REGISTRY: list[ShadowItem] = [
             {"date": "2026-10-20", "verdict": "COLLECTING_STARTED",
              "evidence": "用户确认实施前瞻记录影子; 只记录 would_multiplier, 不改实际 size。"
                          "历史反事实 R1 +$855.54 / R4 +$1,065.70 仅作方向证据。"},
+            {"date": "2026-12-02", "verdict": "R2_EXPIRED_NO_DEPLOY",
+             "evidence": "按 RFC-155 §6 到期只读复跑：R2 open15 冻结窗 2026-11-11→11-27，"
+                         "受影响已结算=2/30、11 ET 日、覆盖30/31=96.77%；Δ=-$17.15，"
+                         "日聚类 mean=-1.5591bps、CI80=[-3.5571,0.4390]、MDE80=3.3102；"
+                         "经济/稳健性/统计门均未过。机械汇总仍显示 TOO_EARLY 是因样本门优先，"
+                         "不得到期续观；按预注册关闭 R2 转生产路径。其余臂只作描述，不因此转正。"},
         ],
         notes="记录器在 execute 前构建、execute 后收口; 成功行清旧 skip_reason 到 "
               "prior_skip_reason。数据从下次重启后的执行尝试开始; 评估器只读 join "
-              "trade_records。回滚: risk_size_shadow_enabled=false + 重启, 数据保留。",
+              "trade_records。R2 open15 已于 2026-11-27 到期，2026-12-02 复跑未过且样本仅2，"
+              "按 RFC §6 关闭转生产路径、不自动续期；保留采集仅作其他臂描述性测量。"
+              "回滚: risk_size_shadow_enabled=false + 重启, 数据保留。",
     ),
 
     # ── 2026-09-11 断头传感器修复批 (用户裁「做」): 两个有写者无读者/无登记的影子补全判分侧 ──
@@ -4172,6 +4180,35 @@ REGISTRY: list[ShadowItem] = [
               "(n/summary_conservative/day_clustered_t_conservative/mean_excl_top3)。"
               "回滚: 删本条目 (采集随 breakeven 埋点存续, 另裁)。",
         cross_ref=("breakeven_aw_variants",),
+    ),
+    ShadowItem(
+        id="staged_lock",
+        name="RFC-188 分段比例保护前向影子 (严格配对 v2)",
+        status=ShadowStatus.OBSERVING,
+        description="record-only 比较现役 BE/adaptive trailing 与 S0/S1/S2 分段保护线。"
+                    "结算器按 trade_id 精确连接真实仓；跨日同一 trade_id 仅一仓；"
+                    "真实 BE 后路径未覆盖者标 censored，不得伪记 Δ=0。"
+                    "主桶=真实 SL_BREAKEVEN 且 DB mfe_pct∈[0.3,0.8)（百分比），"
+                    "净值=pnl_net 优先、旧行 realized_pnl-fees_est 兜底。",
+        data_path="data/shadow/exit_staging_shadow_settle.json",
+        config_key="playbook.exit_staging_shadow.enabled",
+        min_n=120,
+        count_mode="json_key:primary.paired_n",
+        graduation_criteria="RFC-188 §5 逐字经济门: 独立仓 n≥120 或前向满2周；主桶反事实净 bps "
+                            "均值≥+8 且相对真实同批≥+5bps；全样本 MAE≥2% 占比升幅≤10pp；"
+                            "反事实净额≤真实或 top1 标的贡献>50% 总差 ⇒ KILLED。"
+                            "仪器前置: 全部主桶严格 trade_id 配对、零 censored/身份冲突、"
+                            "净值及 MAE 护栏完整；缺一=INSTRUMENT_INCOMPLETE，不得毕业。",
+        eval_script="scripts/exit_staging_shadow_settle.py",
+        eval_on_demand=False,
+        stale_expected=False,
+        created="2026-12-02",
+        intent="staged_lock",
+        notes="2026-12-02 仪器修复并重开有效 cohort：旧 352500 行中 346684 空 symbol/坏行 + "
+              "5816 无 trade_id 行全部隔离，只留审计不删除、不计 n。旧版把 censored 当 Δ=0、"
+              "按 symbol+近似价+日拆仓且混全退出原因，曾误报 READY；v2 明确禁止。"
+              "cron 39 6 * * 2-6（用户 2026-12-02 明确授权每日只读结算）；"
+              "回滚=删本条目+cron+配置 enabled=false；真实退出参数不动。",
     ),
 
     # ── 2026-09-28 DEB-20260928① 用户裁决落地 (§二十 授权代理终裁) ──────────
