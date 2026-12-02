@@ -2,6 +2,18 @@
 
 > **写入约定（2026-11-11 起）**：每条交接必须带三件可核凭据 —— `**凭据**`（commit sha / 改动文件数，`git show --stat` 可核）、`**验证**`（可复跑命令 + 日志路径，不写“已通过”）、`**未验证**`（显式列出没验的部分，无则写“无”）。自述≠事实，这三行是给下一个人核的。
 
+## 2026-12-02 · 【只读复查】12-01 美股全链路复查（SIM）：成交 4 笔净 +$38.25 执行/退出/推送段干净，但 **11/19（58%）指令因 trigger_context 单飞饥饿全天零评估**（CPRT 日K ret=-1 + 配额等待 ~28s ≫ 3s → 全局单飞槽被占 → 排序其后 10 票每轮 busy，118 轮确定性复现）；盘后报告把数据故障误标"未触发(价格未到)"、把 chase_cap/extreme_gap 保护闸混入"错失"——真相已在 metadata_json.terminal_block_reason，feishu_push 未读；NTES 4.4h 持仓追证为 W_WEEK 水下豁免按裁运行（非延迟 bug，本笔挽回 ≈$26）；n=4 不构成策略结论，主杠杆=修样本抑制+修尺子，候选 C1–C4 待裁
+
+- **凭据**：新增 `docs/debates/DEB-20261202-trigger-context-starvation-and-postmarket-attribution.md`＋本 handoff（2 个 .md，由本提交入库，`git show --stat HEAD` 可核）；本轮零代码/配置改动（`git status --porcelain -- app/ scripts/` 空）、未重启、未下单；起点 HEAD `857d22156`（DEB-20261130 实施批）。DB 只读 `file:data/ftseek_us.db?mode=ro`。
+- **验证**：可复跑命令全列 DEB §9 —— 遥测聚合 11 票×118 仅 `deferred_entry_data_unavailable`；`grep -h "US.CPRT 入场取数暂不可用" logs/ftseek_us.log-20261202 logs/ftseek_us.log | grep -c timeout`=117、busy 合计 1182、警告合计 1300 逐条对账闭合；`D::US.CPRT 等待 27.3–28.1s` 配额日志；11/11 饥饿票 `terminal_block_reason=deferred_entry_data_unavailable` counts={…:118} 在库；NTES `W_WEEK豁免`@held=60min → `规则3.3-死信号`@held=264min（cur 转正 +0.1234%）日志自证；trade_records 12-01 仅 4 行 PLAYBOOK_SIM Σpnl_net=+38.25，META/TSLA 11-30 已平闭环。DEB-20261130 自然窗验收部分结算：shadow 段 PASS（09:30–09:45 零取数警告），trigger 段仍病（修复 A 范围外）。
+- **未验证/下一步**：①CPRT 日K ret=-1 底层原因与配额耗尽来源未追（C3）；②C2 有界化 quote 字段与 vwap_intraday/change_percent 门语义等价性未验（须影子对比，禁裸 quote 致门 fail-open）；③$776 零评估票理论参考=未观测反事实，不得读作真实错失；④n=4 无策略结论，KR1 功效待 C2/C3 落地后自然样本；⑤C1 报告层归因修复（修尺子白名单，读 terminal_block_reason 分列四类人群）待用户批准后单独一批；⑥STX mode='normal' 元数据小差异未追因。**任何行为变更未经批准不实施；单飞契约/3s/排序、退出参数、W_WEEK 阈值、RFC-160 已杀门均不动。**最后更新：2026-12-02。
+
+## 2026-12-01 09:57 CST · 【只读复查＋既有批准结算执行】11-30 周一美股全链路复查＝总体正常（SIM）：12 平净 −$178.51（当日 9 笔全盈 +$195.28 vs 两遗留隔夜空单跳空止损 −$396.57）；入场确认竞态修复后首个完整交易日干净（0 重复/0 孤儿，ARM/NTES 正确弃单）；COIN「账本差异」查实为 sync 显示层用限价非成交价（账本正确）；FLAT_ALL 按 DEB-20261125 已裁设计运行（空仓段去重生效）；官方结算已冻结 n159 净 −31.18bps KR1 NOT_MET/KR2 MET
+
+- **凭据**：官方结算产物 `data/reports/okr_2026_11_settlement_1130_official.json`；三件凭据 `run_at_cst=2026-12-01T09:57:02+08:00` `run_at_utc=2026-12-01T01:57:02+00:00` `n=159 Σ净=-2149.38USD(-31.1761bps)`；DEB-20261129 尾部追加执行记录（含窗口偏差 09:57 vs 批准槽 09:10–09:30，安全带内＋G2/G2b 客观过）；本轮零代码改动（`git status --porcelain -- app/ scripts/` 空）。
+- **验证**：可复跑 `PYTHONPATH=. ./venv/bin/python scripts/okr_2026_11_settlement_runner.py`（产物已存在 ⇒ rc4 不覆盖）；`trade_records` mode=ro `exit_time like '2026-11-30%'` 12 行 Σpnl_net=−178.51；`playbook_exits.db` intent `327f9866…` exit_legs `dealt_amount=3651.725/35=104.335`＝trade_records COIN exit_price（账本正确，sync 日志 107.28/+$4.38 为限价显示误差）；全时段日志 `/tmp/session_full.log`（14 条 blackout Traceback 均影子取数超时、零交易阻断；01:06 修复部署后 01–04h blackout=0）。
+- **未验证/下一步**：①SKHU 杠杆预过滤重启后尚无自然 tick（今晚 12-01 盘前首验，看 `data/da_checkpoint/2026-12-01/`）；②position_sync 外部平仓显示用限价非成交价＝显示层修复候选（未入账本、方向保守，未修）；③部署分支 857d22156 领先 main 95a411104 三个提交未合并（他人 WIP，本轮不 push，待治理裁决）；④capital pilot §44 全量分析仍 pending（另案）；⑤FLAT_ALL 结构性问题（账户级熔断看不到 Playbook 仓）仍归 DEB-20261122 F1 待裁，本轮仅核验按已裁设计运行。
+
 ## 2026-12-01 01:08 CST · 【用户授权执行】blackout/日 K/GC 根因修复已部署——569 相关回归全绿＋两次重启冒烟 7/7；下一自然黑窗待验
 
 - **结论**：A shadow 改单票有界 quote，保留 3s/单飞/迟到丢弃；B 日 K 按路径进程共享、同 mtime 单飞水合、自写同步 mtime、下游复制后归一、非法结构不覆盖原文件、陈旧检查改 ET；C 主 router 单实例预热，PRE_MARKET/TRADING 才取 SPY/VIX，SPY 历史 K 非阻塞配额，close 由线程 finally 幂等延迟释放。审查发现的配额等待/包装器/顶层 JSON/单源/测试自比较均已修。
