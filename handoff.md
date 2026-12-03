@@ -2,6 +2,13 @@
 
 > **写入约定（2026-11-11 起）**：每条交接必须带三件可核凭据 —— `**凭据**`（commit sha / 改动文件数，`git show --stat` 可核）、`**验证**`（可复跑命令 + 日志路径，不写“已通过”）、`**未验证**`（显式列出没验的部分，无则写“无”）。自述≠事实，这三行是给下一个人核的。
 
+## 2026-12-03 23:30 CST · 【用户「修复明确存在的异常」】FLAT_ALL/冲突平仓 SHORT 方向 bug 修复落地：4 处平空 BUY_BACK→BUY（富途只收 BUY/SELL），契约测试 4 绿+受控重启冒烟 8/8；FLAT_ALL 口径冲突与 NVDA 新仓识别时序边缘单列待裁未改
+
+- **结论**：开盘巡检抓到真实异常——09:51 ET FLAT_ALL 组合止损在账户回撤 3.10% 触发全平，NVDA SHORT 平仓被富途拒「下单方向仅支持 BUY/SELL」。根因=4 处 legacy/conflict 平空路径误用 `trd_side="BUY_BACK"`（富途只收 BUY/SELL，正常工作路径 broker_adapter:738 平空用 TrdSide.BUY）。修复=4 处平空 BUY_BACK→BUY（order_executor:1065/4895/5138 + position_monitor:216）。`_close_position` 本就有 playbook 护栏（is_playbook_open_position:4684，R-7b/c），playbook 仓由 dual_broker 自管，本修复不移除不削弱护栏。
+- **凭据**：生产 2 文件 `app/pipeline/order_executor.py`+`app/pipeline/position_monitor.py`；测试 `tests/test_flat_all_short_close_side.py`(新)；新 `docs/debates/DEB-20261203-flat-all-short-close-direction-fix.md`＋本 handoff。起点 HEAD=`7ff275108`→实施后新 commit。重启 MainPID 845914→914712。
+- **验证**：方向契约测试 **4 passed**（平空无 BUY_BACK/平多 SELL 平空 BUY/broker_adapter 映射/playbook 护栏仍在）；平仓回归面 114 passed/9 failed=**全存量夹具债**（干净基线已证 deferred:True/did 静态断言，与本改动无关）；py_compile OK；受控重启冒烟 **8/8 exit=0**；重启后**无 FLAT_ALL 误触发/无平仓失败**，持仓由 playbook 引擎正常管理（今日已平 SNOW+331/COIN+39/ARM+32/META+1/HOOD+0.5/NVDA-3.56/MRNA-128，净+$271，全走正常出场规则非误平）。
+- **未验证/下一步**：①**FLAT_ALL 语义冲突**（3% vs ACB 5%、账户级 vs managed 回撤、playbook 仓纳入）= deferred 设计裁决，本批未改，须另立 DEB+用户裁；②NVDA 平仓曾达 broker 说明 is_playbook_open_position 对刚入场新仓或有识别时序边缘（护栏本体在），独立观察项未改；③全仓 585 pytest 未跑；④盯盘 loop 持续（Monitor b51g7evgl 异常事件+25min 心跳）。回滚=revert 本 commit+重启冒烟（注意=恢复 bug），护栏未动无数据迁移。**最后更新：2026-12-03。**
+
 ## 2026-12-03 21:15 CST · 【用户「请复查做空和复用逻辑，如合理且有效可用则直接落地」】复查纠偏 Explore 过报缺口（借券=伪缺口已券商检查/TCA≈已覆盖），落地唯一真缺口=EXT 盘前报价龄 record-only 测量（RFC-222，12 绿+三重甄别零新增红）；做空逻辑复查合理不改
 
 - **结论**：复查发现 Explore 能力映射**过报缺口**——①EXT SHORT 借券检查=**伪缺口**（EXT 已有券商侧 `acctradinginfo_query.max_sell_short`+`get_margin_ratio.is_short_permit` 真实检查，executor:4404-4416，比 DA 静态 borrow_pool_gate 更权威，不落地）；③EXT TCA/追价 bps=**≈已覆盖**（`metadata.execution.slippage_bps`:4218-4225 已记 arrival-vs-fill，MRNA 实证 −10.44bps，M3 不被阻塞，仅缺 execution_tca 聚合低价值，不落地）；②EXT 报价新鲜度=**真缺口**（EXT 入场快照全文 0 命中 update_time，盘前价新鲜度零可见性）⇒ 落地 record-only 报价龄测量。**做空逻辑复查合理**：研究臂（calendar_missing 非财报动量）LONG-only=延续 thesis／严格臂（财报催化）≥3% fade SHORT=回归 thesis（RFC-099 r=-0.006），两人群互斥无同票冲突；fade-short 最佳腿 n9 WR100%+57.69bps 但小样本，方向过滤 C12/C15 已封不改；借券**成本/费率**未入 fees_est 才是 M3 测量缺口（归 M3 批）。

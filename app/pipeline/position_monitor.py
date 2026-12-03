@@ -213,7 +213,7 @@ def _partial_close_position(scheduler, position: Position, current_price: float,
         symbol=position.symbol,
         direction=Direction.SHORT if position.direction == Direction.LONG else Direction.LONG,
         order_type=OrderType.MARKET,
-        trd_side="SELL" if position.direction == Direction.LONG else "BUY_BACK",
+        trd_side="SELL" if position.direction == Direction.LONG else "BUY",
         quantity=close_qty,
         price=current_price,
     )

@@ -1062,7 +1062,7 @@ def _close_short_for_long(scheduler, symbol: str, qty: float, current_price: flo
             symbol=symbol,
             direction=Dir.LONG,  # 买入平空
             order_type=OT.LIMIT,
-            trd_side="BUY_BACK",
+            trd_side="BUY",
             quantity=qty,
             price=_close_short_price,
         )
@@ -4892,7 +4892,7 @@ def _close_position(scheduler, position: Position, current_price: float, exit_re
         symbol=position.symbol,
         direction=Direction.SHORT if position.direction == Direction.LONG else Direction.LONG,
         order_type=OrderType.LIMIT,
-        trd_side="SELL" if position.direction == Direction.LONG else "BUY_BACK",
+        trd_side="SELL" if position.direction == Direction.LONG else "BUY",
         quantity=position.size,
         price=_exit_limit_price,
     )
@@ -5135,7 +5135,7 @@ def _close_position(scheduler, position: Position, current_price: float, exit_re
                         symbol=position.symbol,
                         direction=Direction.SHORT if position.direction == Direction.LONG else Direction.LONG,
                         order_type=OrderType.MARKET,
-                        trd_side="SELL" if position.direction == Direction.LONG else "BUY_BACK",
+                        trd_side="SELL" if position.direction == Direction.LONG else "BUY",
                         quantity=position.size,
                         price=0,
                     )
