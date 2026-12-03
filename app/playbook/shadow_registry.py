@@ -4810,6 +4810,41 @@ REGISTRY: list[ShadowItem] = [
               "未证, 本影子前瞻确认防过拟合。回滚: 删本条目+产物 (写方脚本留档)。",
     ),
     ShadowItem(
+        id="ext_revival_forward",
+        name="EXT-盘前复活新前瞻窗 (RFC-220, 2026-12-03 用户裁「都接」+ KR4 临时豁免)",
+        status=ShadowStatus.OBSERVING,
+        description="EXT 入场前瞻 edge 三行读数 (RFC-167 §6 形态: 全样本/剔最大单笔/分 source) 只读结算。"
+                    "两臂: strict (有 earnings_report_date, 走 C10+C13) / research_momentum (走 C13)。"
+                    "判据 cohort = trade_date>=2026-12-08 (23 小时新制度首交易周, 避 12-07 过渡), "
+                    "窗前 EXT 笔单列历史参照不入判据 (禁跨制度混算)。结算 scripts/settle_ext_revival_forward.py "
+                    "(只读 mode=ro, 复用 M2 SSOT 人群: PLAYBOOK_SIM 已平∧A10∧A9∧signal∧decision_id EXT∧"
+                    "entry_session=premarket), 产物 data/shadow/ext_revival_forward_latest.json。"
+                    "**结算器零交易行为变更**; EXT 供给恢复由 env EXT_RESEARCH_*_UNTIL 死线另步 (timed 窗起点)。",
+        data_path="data/shadow/ext_revival_forward_latest.json",
+        config_key=None,
+        min_n=120,
+        count_mode="json_key:cohort.n_trades",
+        graduation_criteria="RFC-220 §2/§3 预注册 (签批冻结): 样本门 research n>=60 ∧ strict n>=30 ∧ "
+                            "合并 n>=120 两臂分报; C13 复活门干净窗扣费净>=30bps ∧ 日聚类|t|>=2 ∧ >=2 自然月同号 ∧ "
+                            "与现役通道重叠切分差集增量 (重叠增量须另测); C10 两对照增量各>=30bps 须 M1 前瞻 "
+                            "(历史 INSUFFICIENT, 盘前缓存止于 08-26); 多重检验 Harvey-Liu-Zhu |t|>=3。"
+                            "不得引 C13 4%/open→close、C10 surprise 带参数点。到期 2027-02-28 (或 n 达标取先到) "
+                            "无结论自动 KILLED, 不 retroactive 延长。即便 PASS 转正/放大须用户另批 + 四锁 + "
+                            "EXT 放大另立门 (KR6 是 DA 专用); SIM≠live, 转实盘须明确授权。",
+        eval_script="scripts/settle_ext_revival_forward.py",
+        eval_on_demand=True,
+        created="2026-12-03",
+        stale_expected=True,
+        intent="ext_revival_forward",
+        notes="**KR4 临时豁免** (用户 2026-12-03 裁「批临时豁免」): 承认 KR4<=5 早已超编 (~40 活跃, "
+              "DEB-20261114-KR4-consolidation §8 24 条 A 类全命中活跃消费方未能退役), 允许本项豁免编额注册; "
+              "**回收死线 = 到期结算后退役** (PASS→转正另批 / FAIL/不可分辨→KILLED 退役)。six-surface 审计取证 "
+              "RFC-220 §5 (eod_mfe_gate_shadow 已 KILLED 不占编额 + 与 eod_depth_gate 同载体生产消费方, 退役 STOP)。"
+              "M2 净+32.72bps 是 SIM 乐观上界 (入场 0% 不利/出场偏有利), M3 实盘保真扣减前不得宣称可转正; "
+              "M3 入场追价 bps 专用落库单独批。env 供给恢复 EXT_RESEARCH_ARM_UNTIL+EXT_RESEARCH_SOURCE_UNTIL="
+              "2027-02-28 (新死线不延长旧 11-13 窗), timed 窗起点>=12-08。回滚: 删本条目 + env 死线改回 + 产物留档。",
+    ),
+    ShadowItem(
         id="backfill_fidelity_probe",
         name="孤儿仓补录保真度探针 (RFC-210 方案B 事前证据, 2026-11-14 用户「同意」)",
         status=ShadowStatus.OBSERVING,
@@ -5067,9 +5102,10 @@ REGISTRY: list[ShadowItem] = [
         no_adjudication_reason="PERMANENT_MEASURE: 夜盘 record-only 快照，不是策略 alpha 或毕业样本。",
         created="2026-11-12",
         notes="写方 scripts/us_overnight_shadow.py，环境开关 US_OVERNIGHT_SHADOW=false；"
-              "本批仅手动采集，未挂 cron。evaluator 只读汇总行数/标的数/首末 ts/坏行/"
-              "每 symbol 最新快照；无文件或无有效行返回 NO_DATA 非零。回滚=环境开关关闭"
-              "且不挂 cron；产物留档。",
+              "2026-12-03 起已挂 cron RFC-221（*/5 10-16 * * 1-5 CST=ET 21:00-03:55，用户裁「都接」，"
+              "LEDGER §2.2 crontab-us-overnight-shadow；首个自然采集窗 12-04 CST10:00 旧 ATS tagged ats_overnight，"
+              "新制度 exchange_overnight 自 12-07 CST10:00 起）。evaluator 只读汇总行数/标的数/首末 ts/坏行/"
+              "每 symbol 最新快照；无文件或无有效行返回 NO_DATA 非零。回滚=环境开关关闭+删 cron 行（下一 tick 生效无需重启）；产物留档。",
     ),
     # ── RFC-203 (2026-11-13, 用户裁「小亏变大亏」; C4 影子先行) ──
     ShadowItem(
