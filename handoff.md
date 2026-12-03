@@ -2,6 +2,13 @@
 
 > **写入约定（2026-11-11 起）**：每条交接必须带三件可核凭据 —— `**凭据**`（commit sha / 改动文件数，`git show --stat` 可核）、`**验证**`（可复跑命令 + 日志路径，不写“已通过”）、`**未验证**`（显式列出没验的部分，无则写“无”）。自述≠事实，这三行是给下一个人核的。
 
+## 2026-12-03 21:15 CST · 【用户「请复查做空和复用逻辑，如合理且有效可用则直接落地」】复查纠偏 Explore 过报缺口（借券=伪缺口已券商检查/TCA≈已覆盖），落地唯一真缺口=EXT 盘前报价龄 record-only 测量（RFC-222，12 绿+三重甄别零新增红）；做空逻辑复查合理不改
+
+- **结论**：复查发现 Explore 能力映射**过报缺口**——①EXT SHORT 借券检查=**伪缺口**（EXT 已有券商侧 `acctradinginfo_query.max_sell_short`+`get_margin_ratio.is_short_permit` 真实检查，executor:4404-4416，比 DA 静态 borrow_pool_gate 更权威，不落地）；③EXT TCA/追价 bps=**≈已覆盖**（`metadata.execution.slippage_bps`:4218-4225 已记 arrival-vs-fill，MRNA 实证 −10.44bps，M3 不被阻塞，仅缺 execution_tca 聚合低价值，不落地）；②EXT 报价新鲜度=**真缺口**（EXT 入场快照全文 0 命中 update_time，盘前价新鲜度零可见性）⇒ 落地 record-only 报价龄测量。**做空逻辑复查合理**：研究臂（calendar_missing 非财报动量）LONG-only=延续 thesis／严格臂（财报催化）≥3% fade SHORT=回归 thesis（RFC-099 r=-0.006），两人群互斥无同票冲突；fade-short 最佳腿 n9 WR100%+57.69bps 但小样本，方向过滤 C12/C15 已封不改；借券**成本/费率**未入 fees_est 才是 M3 测量缺口（归 M3 批）。
+- **凭据**：生产 1 文件 `scripts/extended_hours_entry_executor.py`（_quote_from_snapshot_row 捕获 quote_ts + 新增 _quote_age_seconds + _batch_quote_counterfactual 记 quote_age_s，不改判定）；测试 `tests/test_ext_entry_quote_age_shadow.py`（新）；新 `docs/decisions/RFC-222-ext-entry-quote-age-shadow.md`＋本 handoff。起点 HEAD=`7ff275108`。EXT 执行器 cron 每 tick 新进程，改动下一 tick 生效**无需重启**、无下单。
+- **验证**：新报价龄测试 **12 passed**（quote_ts 捕获/龄计算/None+非法 fail-open/反事实记录龄且判定面不变）；EXT 执行器回归面 594 passed/12 failed——**12 红全存量夹具债三重甄别**（干净基线 stash 本改动复跑代表 3 红同失败＋旧死线 env 覆盖复跑仍失败＋did_format 静态源文本断言与字段无关）；本改动零新增红、零 except:pass/continue 贡献；py_compile OK。
+- **未验证/下一步**：盘前真实 update_time 分布/alias 洗白待自然样本；报价龄对成交质量区分度未测（只采集不设门，盘前阈值须校准）；M3 借券成本/费率测量＋C10 日历补库写库仍待另批；全仓 585 pytest 未跑。回滚=revert executor 两处编辑+删测试（下一 tick 生效）产物留档无数据迁移。**最后更新：2026-12-03。**
+
 ## 2026-12-03 20:25 CST · 【用户「继续」】本批验证债收尾＋落档推送：shadow_registry 44 消费方回归面 638 绿/2 存量红（本批零新增）；commit cd9d88bda 已推 origin/main
 
 - **结论**：EXT 实施批生产改动（shadow_registry.py 新项+notes）验证干净——**44 消费方文件 638 passed / 2 failed**，2 红=存量基线（except 棘轮 906>897 他人批 + AAPL 量曲线单调性数据基座），本批未碰这两测试文件、新结算器零 except:pass/continue 贡献；注册表完整性关键 5 文件（intent 唯一/lexicon/挂载哨兵/LEDGER/毕业黄金）**60 passed**。本批已 commit **cd9d88bda**（8 文件 828 行）推 origin/main（ea9b24d64..cd9d88bda，同步 0/0）；.env.us gitignore 不入版本库（盘上生效），他人 WIP（obsidian/4probe/profitability DEB）未入库。本验证补记 RFC-220 §9 + 本条随后 commit。

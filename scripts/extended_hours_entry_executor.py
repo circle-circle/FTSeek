@@ -1721,7 +1721,27 @@ def _quote_from_snapshot_row(row):
         "ask_volume": ask_volume,
         "market_cap": market_cap,
         "spread_pct": round(spread_pct, 4),
+        # RFC-222 record-only: 盘前入场价快照的交易所时戳 (供报价新鲜度测量, 不入判定)。
+        "quote_ts": str(row.get("update_time") or "") or None,
     }
+
+
+def _quote_age_seconds(quote_ts):
+    """报价龄 = 现在(ET) − 快照 update_time(ET) 的秒数; 取不到/非法 ⇒ None (测量fail-open)。
+
+    RFC-222 record-only: 盘前 EXT 入场快照此前完全不读 update_time, 报价新鲜度无可见性。
+    本测量只记录, 不改任何入场/下单闸。盘前 genuine 龄远大于 RTH (B20 实测 P95 达千秒级),
+    阈值须盘前校准, 本批不设门。
+    """
+    if not quote_ts:
+        return None
+    try:
+        from zoneinfo import ZoneInfo
+        ts = datetime.strptime(str(quote_ts)[:19], "%Y-%m-%d %H:%M:%S").replace(
+            tzinfo=ZoneInfo("America/New_York"))
+        return round((_now_et() - ts).total_seconds(), 1)
+    except (TypeError, ValueError):
+        return None
 
 
 class _QuoteCache:
@@ -2241,6 +2261,8 @@ def _batch_quote_counterfactual(item, session, today, live_passed, live_reason):
         "live_passed": live_passed,
         "live_reason": live_reason,
         "would_change": would_change,
+        # RFC-222 record-only: 盘前入场报价新鲜度 (秒), 取不到=None, 不入判定。
+        "quote_age_s": _quote_age_seconds((batch_quote or {}).get("quote_ts")),
     }
 
 
