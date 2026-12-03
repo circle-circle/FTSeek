@@ -228,6 +228,59 @@ class TestEveningPush:
         assert "合计 +$15" in message
 
 
+class TestActualFillReportingDEB20261202:
+    """降仓/迟成交后，报告必须使用实际 fill，而非降仓前 position_size/risk_amount。"""
+
+    @staticmethod
+    def _metadata():
+        return {
+            "execution_risk": {
+                "fill_quantity": 16.0, "requested_position_size": 33,
+                "risk_amount_at_fill": 134.72,
+            },
+            "entry_fill": {
+                "requested_qty": 16.0, "observed_qty": 16.0,
+                "dealt_qty": 16.0, "status": "FILLED_ALL",
+            },
+        }
+
+    def test_morning_uses_actual_quantity_and_risk(self, pusher, db):
+        _save_inst(
+            db, symbol="US.NTAP", entry_price=172.99,
+            position_size=33, risk_amount=285.45,
+            raw_instruction={"planned_entry": 171.2},
+            metadata_json=self._metadata(),
+        )
+        instructions = db.get_instructions_by_date("2026-06-18")
+        message = pusher._format_morning_message(
+            "2026-06-18", instructions, {"regime": "CAUTIOUS"})
+        assert "16股" in message
+        assert "风险 $135" in message
+        assert "33股" not in message
+        assert "风险 $285" not in message
+
+    def test_evening_uses_actual_fill_for_gross_fees_and_three_anchors(self, pusher, db):
+        inst_id = _save_inst(
+            db, symbol="US.NTAP", entry_price=172.99,
+            position_size=33, risk_amount=285.45,
+            raw_instruction={"planned_entry": 171.2},
+            metadata_json=self._metadata(),
+        )
+        db.update_instruction_tracking(inst_id, {
+            "executed": 1, "execution_price": 172.76,
+            "exit_price": 173.285, "pnl": 4.26, "outcome": "win",
+            "max_favorable_excursion": 26.48,
+            "max_adverse_excursion": 13.84,
+        })
+        instructions = db.get_instructions_by_date("2026-06-18")
+        message = pusher._format_evening_message("2026-06-18", instructions)
+        # 实际毛盈亏=(173.285-172.76)×16=8.40；若误用 33 股会翻倍。
+        assert "净 +$4 | 毛 +$8 | 费 $4" in message
+        assert "价格锚: 计划 $171.20 → 重定价 $172.99 → 成交 $172.76" in message
+        assert "bar MFE" in message
+        assert pusher._gross_pnl(instructions[0]) == pytest.approx(8.40)
+
+
 class TestTrappedEntryCushionDefault:
     """TZ-3 (DEB-20260830-timezone-duplication-audit): cushion 兜底必须对齐 yaml 真值。
 

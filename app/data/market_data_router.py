@@ -373,14 +373,22 @@ class MarketDataRouter:
         logger.error(error_msg)
         return None
 
-    def get_entry_trigger_context(self, symbol: str) -> Optional[Dict[str, Any]]:
+    def get_entry_trigger_context(self, symbol: str, *,
+                                  shared_full_inputs: Optional[Dict[str, Any]] = None
+                                  ) -> Optional[Dict[str, Any]]:
         """C2 轻量候选：quote + 当日 1m VWAP，不取日 K/技术指标。
 
-        仅供 record-only 等价比较；trigger_flow 默认仍消费 full context。
-        price/change_percent/vwap_intraday 单位分别为 USD/股、百分比、USD/股。
-        缺少 1m K 时 vwap_intraday=0，明确表达“不足”，不得拿 60 日 VWAP 冒充。
+        shared_full_inputs 仅由 full+light pair 传入，复用同一次 full 已读取的
+        quote/klines，避免 bounded worker 禁止缓存发布时的第二次 SDK 请求。
+        缺省独立调用行为不变。缺少 1m K 时 vwap_intraday=0，不拿 60 日值冒充。
         """
-        quote = self.get_quote(symbol)
+        if shared_full_inputs is None:
+            quote = self.get_quote(symbol)
+            klines = (self.futu.get_kline(symbol, ktype="K_1M", count=800)
+                      if self.futu else None)
+        else:
+            quote = shared_full_inputs.get("quote")
+            klines = shared_full_inputs.get("klines")
         if not isinstance(quote, dict) or float(quote.get("price", 0) or 0) <= 0:
             return None
         price = float(quote["price"])
@@ -394,8 +402,7 @@ class MarketDataRouter:
             "vwap_intraday": 0.0,
             "data_source": f"entry_trigger_light:{quote.get('data_source', 'unknown')}",
         }
-        if self.futu:
-            klines = self.futu.get_kline(symbol, ktype="K_1M", count=800)
+        if klines:
             vwap = _intraday_vwap_from_klines(klines)
             if vwap > 0:
                 context["vwap_intraday"] = vwap
@@ -405,7 +412,8 @@ class MarketDataRouter:
     def get_full_and_entry_trigger_context(self, symbol: str) -> Dict[str, Any]:
         """同一有界 worker 内生成 full+light；light 故障不得改变 full 生产结果。"""
         started = time.monotonic()
-        full = self.get_full_market_context(symbol)
+        full_inputs = {}
+        full = self.get_full_market_context(symbol, _entry_parts=full_inputs)
         full_seconds = time.monotonic() - started
         light_started = time.monotonic()
         light = None
@@ -413,19 +421,24 @@ class MarketDataRouter:
         from app.playbook.entry_data_fetch import DEFAULT_ENTRY_DATA_TIMEOUT_S
         remaining_budget = (DEFAULT_ENTRY_DATA_TIMEOUT_S - full_seconds
                             - _C2_PAIR_SAFETY_MARGIN_S)
-        if remaining_budget < _C2_LIGHT_MIN_RESERVE_S:
-            # 保守准入，不是可中断硬截止：light 仍可能拖尾，但只在预留足够时启动。
+        if remaining_budget < _C2_LIGHT_MIN_RESERVE_S and not full_inputs:
+            # 仅独立 light 需要预算守卫；共享 full 原料时只剩本地 VWAP 计算。
             light_error = "skipped_full_budget_guard"
         else:
             try:
-                light = self.get_entry_trigger_context(symbol)
+                if full_inputs:
+                    light = self.get_entry_trigger_context(
+                        symbol, shared_full_inputs=full_inputs)
+                else:
+                    light = self.get_entry_trigger_context(symbol)
             except Exception as error:
                 light_error = f"{type(error).__name__}: {error}"
         return {
             "full": full, "light": light, "light_error": light_error,
             "timing": {"full_s": round(full_seconds, 6),
                        "light_s": round(time.monotonic() - light_started, 6),
-                       "light_after_warm_full_cache": True},
+                       "light_after_warm_full_cache": True,
+                       "shared_full_inputs": bool(full_inputs)},
         }
 
     def get_batch_quotes(self, symbols: List[str]) -> Dict[str, Dict[str, Any]]:
@@ -505,9 +518,13 @@ class MarketDataRouter:
 
     # ── 技术指标 / 上下文 ─────────────────────────────────────────
 
-    def get_full_market_context(self, symbol: str) -> Optional[Dict[str, Any]]:
+    def get_full_market_context(self, symbol: str, *,
+                                _entry_parts: Optional[Dict[str, Any]] = None
+                                ) -> Optional[Dict[str, Any]]:
         """
         综合行情上下文（供 VotingCoordinator 使用）。
+
+        _entry_parts 仅供 C2 pair 复用本轮 quote/K_1M；缺省调用行为不变。
 
         数据融合（2026-04-20 升级为 LV3 主通道，2026-04-24 移除 AlphaVantage 个股轮询）：
           ★ 1. Futu LV3 → 实时报价 + K 线 → 本地计算技术指标 (主通道, 无 API 限制)
@@ -522,6 +539,8 @@ class MarketDataRouter:
             完整市场上下文字典或 None
         """
         errors = []
+        if _entry_parts is not None:
+            _entry_parts.clear()
         ts_ctx = None
         
         # P1 修复 (2026-05-21): 期权代码跳过技术指标计算
@@ -562,6 +581,8 @@ class MarketDataRouter:
                         klines = self.futu.get_kline(symbol, ktype="K_1M", count=800)
                         # 获取 日K线 (盘前技术指标: MA/MACD/RSI/Boll — 日线级别信号过夜不失效)
                         daily_klines = self.get_daily_bars(symbol, count=60)
+                        if _entry_parts is not None:
+                            _entry_parts.update(quote=futu_quote, klines=klines)
 
                     # 2026-07-09: 技术指标改用日K线计算 (盘前信号时间框架对齐)
                     # 根因: 原用K_1M算MACD/MA20 → 1分钟级别信号持续几分钟 → 盘前生成到开盘

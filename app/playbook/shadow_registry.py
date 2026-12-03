@@ -1451,8 +1451,8 @@ REGISTRY: list[ShadowItem] = [
                             "+阈值前半窗定/后半窗验; 本 Phase 0 不设自动转生产, 任何点差门生效须另立 RFC "
                             "+ 用户批准并占用 OKR-2026-10 C1 名额。",
         eval_script="scripts/execution_tca_report.py",
-        eval_on_demand=True,
-        last_evaluated="2026-11-29",
+        eval_on_demand=False,
+        last_evaluated="2026-12-02",
         verdict_history=[{"date": "2026-11-29", "verdict": "PERMANENT_MEASURE",
                           "evidence": "DEB-20261129 §22.4 (用户裁「批准 execution_tca」): Phase 0 重分类为只读 TCA "
                                       "测量基建。依据: Phase 0 本是只读测量 (不拦截/不改路由/仓位/SL/TP/退出), "
@@ -1490,7 +1490,11 @@ REGISTRY: list[ShadowItem] = [
               "采集不停: config_key execution_tca_shadow_enabled=true 维持, 两写方续采, eval_on_demand=True 按需复核; "
               "status 维持 OBSERVING (PERM 不占 KR4 实验名额, refresh_counts 不再机械迁 READY)。KR4 核心开放轴 6→5 "
               "(KEEP3 da_frequency_cap/risk_size_tier/budget_p3 + entry_confirm + be_half); 总体合规仍未成立 "
-              "(§12.7/§15.4), 最终判属用户官方结算。回滚: git revert 本 commit。〕",
+              "(§12.7/§15.4), 最终判属用户官方结算。回滚: git revert 本 commit。"
+              "〔2026-12-02 用户授权优化落地：恢复新鲜日结报表，系统 cron `14 6 * * 2-6` 运行 "
+              "`execution_tca_report.py`，输出 execution_tca_latest.json；原料两写方和 PERMANENT_MEASURE "
+              "语义不变，无毕业门/交易行为。当前 eval_on_demand=False 与日结一致；历史 verdict 中 "
+              "eval_on_demand=True 为当时事实不改写。台账 CONTROL-LOOP-LEDGER §10。〕",
     ),
     # ── 既有影子 (Phase 0 / 7月) — 代表性事项, 非穷举 ──
     ShadowItem(

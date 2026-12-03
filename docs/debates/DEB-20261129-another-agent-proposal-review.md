@@ -2142,3 +2142,12 @@ PYTHONPATH=. ./venv/bin/python scripts/okr_2026_11_settlement_runner.py --write
 - **风险/遗留而非链路失败**：预检提示 UE IC 偏弱、risk_off 同 regime 历史 AvgPnL=-0.21%、SHORT IC=-0.051、Event Ingest P90=2889min；这些是信号质量/输入时效风险。Obsidian 盘前页市场状态长文仍在“跌幅最深”处截断，属既有展示遗留，bridge/DB 不受影响。
 - **可复核凭据**：`/root/.hermes/cron/output/9694df7b6024/2026-11-30_21-33-34.md`；`data/shadow/da_main_schedule.jsonl` 当日终态；`data/shadow/candidate_funnel.jsonl` batch `DA:0633bf4f24559dda17bc697f`；`data/da_checkpoint/2026-11-30/`；`data/opportunity_scan_2026-11-30.json`；`logs/da_pipeline_stderr.log`；`/root/.hermes/cron/output/99009068d9eb/2026-11-30_21-46-55.md`。DB 复核：`SELECT symbol,direction,decision_id FROM playbook_instructions WHERE date='2026-11-30' AND decision_id LIKE 'DA-%';` 与 `SELECT decision_id,symbol,direction,trade_date,trade_mode FROM signal_snapshots WHERE trade_date='2026-11-30' AND strategy_id='deep_analysis';`。
 - **未验证/纪律**：未重跑 pipeline、未注入真实网络 outage、未做额外付费 LLM、未改代码/配置、未重启；未核未来收益或机制层因果。挑战者实际请求传输级对称、D1 真实调用次数仍缺生产遥测；后续不得把本 tick 的正确性核验写成盈利证据。
+
+
+## 2026-12-01 官方结算执行记录（§35.4 runbook 落地，09:57 CST，值守 agent 执行既有批准）
+
+- **执行**：09:56 check-only rc0（time_floor/band/monday_evidence/no_next_day_contamination 全过）→ 09:57:02 `--write` 冻结 OFFICIAL。产物 `data/reports/okr_2026_11_settlement_1130_official.json`（14789B，git_head=857d22156，db_mtime_before==after，全程 mode=ro，零交易副作用）。
+- **三件凭据**：`run_at_cst=2026-12-01T09:57:02+08:00` `run_at_utc=2026-12-01T01:57:02+00:00` `n=159 Σ净=-2149.38USD (-31.1761bps)`；fp=(208, -2758.83)。
+- **窗口偏差（如实记录）**：批准精确槽 09:10–09:30 CST，实际 09:57 执行（晚 27 分钟）。仍在 G1b 安全带 [20:05 ET, 次日 08:00 ET) 内（now_et=11-30 20:57），G2 周一证据/G2b 次日污染（12-01 行=0）客观核验通过；偏差由 runner 自动记录在产物 caveat。执行动机：值守复查发现官方结算未跑，而今晚 22:30 CST 起 12-01 ET 新行将永久关闭 G2b 污染硬门，当下是最后干净窗口。
+- **官方读数**：KR1 DA n=159 净 **−31.1761bps**（毛 −21.4329/费 9.7432）净$−2149.38，CI80=[−83.21, −9.09] 含0=False → **NOT_MET**；低于不回归线 −2.25bps 达 28.93bps 但差异<MDE80(81.01) ⇒ 不可分辨、不得宣称已回归。KR2 死单率 22.0126%（35/159）≤23% → **MET**。post n=52 功效不足 ⇒ §6 Kill/Pivot 不触发、顺延 2026-12-16。KR4 live=66（EXPERIMENT 32/PERM 21/OTHER_HOLD 10/DORMANT 3）超编，定性属用户裁决。§5 结算日 11-30 未顺延。
+- **边界**：本记录是结算执行凭据，不是盈利结论；KR1 月度净期望仍为负。11-30 周一当日 12 笔平仓净 −$178.51（当日新开的 9 笔全盈净 +$195.28，被 GS/BA 两笔遗留隔夜空单跳空止损净 −$396.57 压倒）——「盈利小尾损大」结构未变。

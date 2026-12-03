@@ -5,7 +5,7 @@ module: cross
 related_code: app/observability/gc_guard.py
 related_okr: OKR-2026-11
 tags: [observability, gc, memory, swap, forensics]
-updated: 2026-11-17
+updated: 2026-12-02
 ---
 
 # 议题：GC 护栏（gc_guard）功能完成度诊断 —— 弃用 / 维持 / 优化取舍 + gen1/swap 长停顿复发登记
@@ -116,3 +116,10 @@ updated: 2026-11-17
 - 2026-11-17：诊断方（本会话）按 AGENTS.md 必读顺序读治理文件，逐条取证（§2），结论 §0；P0 落档。P1–P4 待裁。
 - 2026-11-17（P1）：用户「继续」⇒ 实施探针在途归因修正（`_build_stall_message` 纯函数 + `_stack` 快照判别），3 例契约测试，重启冒烟 7/7 部署（MainPID 3260934）。P2–P4 仍待裁。
 - 2026-11-17（P2）：用户「提交归档，继续」⇒ P0+P1 提交 `1cee64d27`（归账 `1a97621c1`/`e4ce16ad7`）；实施 P2 swap 可见性（`_swap_mb` + 汇总/停顿行追加 VmSwap，追加式保解析器），22 passed + 解析兼容实跑 OK，重启冒烟 7/7（MainPID 3263263），首条 VmSwap 汇总 in-vivo 确认（16:55:33），P2 提交 `34697fb2d`。P3/P4 仍待裁。
+
+## 9. 2026-12-02 复发补记（只读；关联 DEB-20261202-error-alert-aitx-abt-quote-gc）
+
+- **自然样本**：21:04:33.050 CST（盘前约 08:04 ET）MarketDataPrewarm 线程 gen1 停顿 **40852ms**，`collected=170 RSS=201MB VmSwap=131MB`；StallProbe 间隔 43s vs 5s，报“在途 gen1 已 41085ms”。这是 P1 在途归因文案的自然盘前样本；**盘中 RTH 验收仍待自然样本**，不据此关闭 §6 P1。
+- **恢复**：21:04:35-38 watchdog 重连并恢复 SPY/QQQ/BABA 四类订阅；21:05:32/38 健康恢复（中断 55.8s/60.9s）；21:17/21:27/21:37 汇总本窗口停顿 0 次。21:40 宿主 swap used≈899MB、swappiness=0，主进程 VmSwap≈196MB，无 OOM。
+- **边界**：该 WARNING 不属于 21:04 ERROR 突增的 4 条；ABT Finnhub 报价 21:03:00 已恢复，早于本 GC 停顿，不得混因。精确 page-fault 根因未证；缺页/宿主内存竞争仍为候选。当时无在途出场，DA 完成后 BABA id=1952 intact、exit_ledger 0/0；不声称对其它循环零延迟影响。
+- **处置**：本补记纯 .md；不重启、不调 GC、不改缓存、不执行 P3/P4。P3 trim / P4 宿主内存处置仍待用户裁；与 `DEB-20261130-blackout-dailyk-gc-root-review.md` 同族但触发线程/场景不同，不挪用其已结算范围。

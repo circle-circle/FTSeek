@@ -14,6 +14,7 @@ import os
 import sqlite3
 import sys
 import threading
+import logging
 from pathlib import Path
 
 import pandas as pd
@@ -83,6 +84,24 @@ def test_simulate_env_filtered_out(tmp_db, monkeypatch):
     assert sub.stats["sim_skipped"] == 1
     assert sub.stats["real_inserted"] == 0
     assert sent == []
+
+
+def test_simulate_probe_logs_deal_without_real_write_or_nudge(tmp_db, monkeypatch, caplog):
+    """SIM_PROBE 只增加可观测日志; 不写 REAL 账本、不通知、不触发同步。"""
+    sub, sent = _subscriber(monkeypatch, tmp_db)
+    row = _push_row("2222222222222222223", code="US.ARM", env="SIMULATE")
+    with caplog.at_level(logging.INFO, logger="ftseek_us.live_deal_push"):
+        _feed(sub, row)
+    assert live_ledger.read_all_deals() == []
+    assert sent == []
+    assert sub.stats["sim_skipped"] == 1
+    messages = [r.getMessage() for r in caplog.records]
+    probe = [m for m in messages if "SIM_PROBE" in m]
+    assert len(probe) == 1
+    assert "US.ARM" in probe[0]
+    assert row["create_time"] in probe[0]
+    assert row["deal_id"] in probe[0]
+    assert "不触发同步" in probe[0]
 
 
 def test_idempotent_double_ctx_no_dup(tmp_db, monkeypatch):

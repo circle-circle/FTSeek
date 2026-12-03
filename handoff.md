@@ -2,6 +2,61 @@
 
 > **写入约定（2026-11-11 起）**：每条交接必须带三件可核凭据 —— `**凭据**`（commit sha / 改动文件数，`git show --stat` 可核）、`**验证**`（可复跑命令 + 日志路径，不写“已通过”）、`**未验证**`（显式列出没验的部分，无则写“无”）。自述≠事实，这三行是给下一个人核的。
 
+## 2026-12-03 13:30 CST · 【用户授权「核查分析确认最新记录，请执行push、合并」】后续已验证工作流集成——152 当前改动测试绿；严格排除 Obsidian/未归属 probe WIP
+
+- **结论**：主线起点 `72ab4b6af=origin/main`，本次纳入自然确认链/C2共享原料、执行归因与TCA/SIM探针、夜盘只读覆盖、GC/告警复盘和官方结算补记；不改变 C2 KEEP_SHADOW、entry-confirm INSUFFICIENT、RFC188 KEEP_SAMPLING 或夜盘不交易边界。旧 blackout full-context timeout/busy 在 12/1–12/2 未复发，hits 全为 router_quote；但 12/2 gen1 GC 40.852s 根因仍未证，不宣称性能绝对闭环。
+- **凭据**：本提交 21 个文件（生产 app/scripts＋测试＋DEB/handoff），由本提交入库；不包含 Obsidian、未归属 `da_chain_improvement_probe.py`/`da_forward_edge_scorecard.py`/`validation_ruler_probe.py` 及其测试。`/root` 生产 skill 另仓处理，无远程。
+- **验证**：当前改动＋消费方测试 **152 passed**；py_compile、undefined-names、scoped diff-check 通过。全棘轮 **39P/2F**：except 897→906、pipeline 3700→3793；pending diff 未新增 except:pass/continue，906 属当前主线/其他后续批，未抬基线。TCA 自然 cron 已于 12-03 06:14 刷新；SIM_PROBE 自然成交仍未见。
+- **未验证/下一步**：未跑全仓 pytest；共享原料版、C2/entry-confirm/RFC188、夜盘真实扩容数据和 SIM_PROBE 均继续攒样；GC 精确根因与 P3/P4 待裁。合并目标=main，正常非 force push；若远程新提交则先整合，不覆盖。**最后更新：2026-12-03。**
+
+## 2026-12-03 12:23 CST · 【用户「请继续核查确认链路」】全日自然复核完成：7单唯一/7笔账实闭环、确认→提交1.3–3.6s、独立宿主全覆盖；C2 CLI双yield＋light重复取数两测量缺陷已修并部署；347绿＋冒烟8/8
+
+- **凭据**：新 `docs/debates/DEB-20261203-confirmation-chain-natural-validation.md`＋本 handoff；代码仅 `app/data/market_data_router.py`（full `_entry_parts`→light共享同轮quote/K_1M，零第二次SDK读取）＋`scripts/trigger_context_equivalence_report.py`（CLI每行只yield一次）＋`tests/test_trigger_context_equivalence.py`。起点 HEAD=`72ab4b6af`（main=origin/main）；其他 WIP（app/analysis/feishu/live_deal/DEB/handoff既有改动等）未回滚未提交。上次后台观察器被 killed，本次从原始日志＋DB只读重算，不依赖它。
+- **验证**：12-02 ET 22指令=7 BOOKED/15 PENDING（6个确认弃单，其余保护门/未触发，非卡单）；7 decision_id/7 broker id唯一，7笔成交，6平净+$91.16＋AMZN在仓，BABA intact。确认→执行1.34–3.61s；ARM/NTES/AMZN迟成交均回灌BOOKED。RTH 107次执行完成全为 `PlaybookEntryExecutionLoop`，CPRT长等待0、ERROR/CRITICAL/Traceback0；仅11:08 ET订阅刷新异常导致1 timeout/7 busy单轮，非旧117/1182全日饥饿。14:01后无逐票重取数。C2真实=612对/21票/1日，band/extreme=0分歧，14 VWAP分歧全为light缺值；旧CLI曾翻倍为1224/28，已修。C2仍KEEP_SHADOW，entry-confirm覆盖89.47%/88.68%<95%=INSUFFICIENT，RFC188=8仓/2closed/4censored KEEP_SAMPLING。目标回归347 passed；重启 MainPID=845914＋冒烟8/8，exit_ledger0/0、playbook_exits481 BOOKED/741 TERMINAL。
+- **未验证/下一步**：①共享原料版自然样本待积累；timing `shared_full_inputs=true` 是仪器分界，禁止与旧第二次读取臂混算延迟；②C2未达10ET日/零分歧/缺失率门，绝不切light-only；③盘后80轮auto_execute零新订单，SIM RTH-only/telemetry标签处置仍另裁；④残余11:08订阅刷新单轮异常保留观察，未声称零超时；⑤未跑全仓pytest，未提交/未推送；⑥当日+$91.16仅描述，不是收益改善证据。回滚=revert `market_data_router.py`共享原料编辑＋重启；报告器脚本修复不影响交易。**最后更新：2026-12-03。**
+
+## 2026-12-03 13:05 CST · 【用户「没必要升级先不做，其他改进点分析优化」】OpenD/SDK版本保持不动；夜盘影子完成21:00自动切换＋官方trade_date＋制度标签＋实际持仓只读覆盖；8绿，未新增cron/交易行为
+
+- **凭据**：`scripts/us_overnight_shadow.py`＋`tests/test_us_overnight_shadow.py`＋`docs/debates/DEB-20261203-futu-opend-overnight-readiness.md` §6＋本 handoff，未提交/推送。默认起点按会话在2026-12-06自动20:00→21:00；维护窗20–21不误采、午夜跨日不返旧制；新增 `trade_date`（周日夜盘归下一交易日）＋`session_phase=OVERNIGHT_TRADING`＋`market_structure=ats_overnight|exchange_overnight`；保留 `session_date` 仅作采集分桶。实际持仓经 SQLite `mode=ro + query_only` 去重加入观察池，生产实测=AMZN/BABA。其他 WIP未回滚未提交。
+- **验证**：`tests/test_us_overnight_shadow.py` **8 passed**，覆盖自动切换/维护窗/跨午夜/周五排除/官方trade_date/制度标签/持仓去重只读；py_compile＋scoped diff-check过。未调用Futu、未写生产DB、未重启、未下单、未新增cron。全局 `MarketPhase` 刻意不动，防止把RTH策略/退出语义误扩到夜盘。
+- **未验证/下一步**：①扩容后真实交易所夜盘数据待自然观察，当前无收益/成交结论；②连续自动采集仍未挂cron，需用户另行明确授权；③任何夜盘交易另立RFC并先确认SIM能力，禁止直接Session.ALL；④OpenD/SDK10.9保持现状，未升级。**最后更新：2026-12-03。**
+
+## 2026-12-03 12:48 CST · 【用户「检查Futu OpenD/SDK升级＋12月7日后美股交易时间延长」】官方最新10.12.7208已确认；当前10.9可守旧，夜盘扩容需补独立相位/官方trade_date/只读持仓覆盖；SIM不支持夜盘下单；本轮零行为变更
+
+- **凭据**：新增 `docs/debates/DEB-20261203-futu-opend-overnight-readiness.md`＋本 handoff（纯.md未提交/未推送）。官方 PyPI 最新 `futu-api=10.12.7208`（2026-10-29）；官方 CentOS链接302至 `Futu_OpenD_10.12.7208_Centos7.tar.gz`。本机 OpenD=10.9.6918、SDK=10.9.6908。官方包只读diff显示10.9→10.12主要为连接token/RSA/市场与财报枚举，未发现12月夜盘专属必需协议改动；当前已有 Session.RTH/ETH/ALL/OVERNIGHT。`futuapi.com` 为 unofficial Rust实现，未当官方证据。
+- **验证**：NYSE官方FAQ首夜=2026-12-06周日21:00 ET、归2026-12-07周一交易日；Nasdaq/富途资讯新增21:00→04:00 ET，每日20–21维护。北京首起点=12-07 10:00 CST。代码核查：DualBroker显式RTH+DAY，EXT=ETH，exit=RTH/ETH，扩容不会意外开夜盘单；官方文档明确SIM不支持夜盘，夜盘仅限价+DAY/GTC。缺口：scheduler 20–04仍OVERNIGHT休眠/周日WEEKEND；us_overnight_shadow默认20:00、未挂cron、固定WATCH未覆盖所有实际持仓，session_date≠官方trade_date。
+- **未验证/下一步**：①P0隔离环境成对升级OpenD/SDK10.12.7208并跑只读/SIM常规时段回归，当前10.9保留回滚；升级非12/7强制前提；②P1新增独立OVERNIGHT_TRADING相位（不映射TRADING）、官方trade_date、21:00起点、实际持仓只读观察池；持续采集/cron需用户另行明确授权；③任何夜盘交易另立RFC并先验证SIM能力，不得直接Session.ALL；④未升级/重启/下单/改码，无收益改善主张。**最后更新：2026-12-03。**
+
+## 2026-12-03 00:10 CST · 【用户「请按照建议执行优化完善和落地，如有把握有效，授权你执行」】限定批已落地：归因回吐/保留率＋实际成交尺寸/风险＋三锚＋bar MFE 标记＋TCA 日结＋SIM 只读探针；59+257 绿、重启冒烟 8/8、3 在仓 intact；自然 probe/全日 pytest pending
+
+- **凭据**：生产 4 文件=`app/analysis/trade_attribution.py`、`app/playbook/feishu_push.py`、`app/playbook/shadow_registry.py`、`app/web_dashboard/live_deal_push.py`；测试 3（新增 `test_trade_attribution_efficiency.py`＋两既有）；文档=DEB §11＋CONTROL-LOOP-LEDGER §10＋本 handoff。系统 cron 新增 `14 6 * * 2-6` TCA 报表，备份 `/tmp/crontab.backup.20261202T155328Z_before_execution_tca`。未提交/未推送；起点 HEAD=`72ab4b6af`。
+- **验证**：核心 **59 passed**；控制环/注册表/迟成交/推送消费方 **257 passed**；一次扩大合跑 1F+5E 已拆解（新增夹具修正＋既有顺序污染，`test_playbook_pipeline` 隔离 74 绿、`exit_recovery` 隔离 40 绿），未隐瞒。棘轮 **31 绿/2 红**仍仅既有 except901>897/pipeline3793>3700，本批新增 3 except 已重构回 901。py_compile/undefined-names/scoped diff-check 过。真实 NTAP 渲染=16 股毛 8.40/费 4.14/净 4.26＋三锚＋bar MFE。重启 MainPID 727866→778369，冒烟 **8/8**；BABA/TSM/AMZN 身份不变、订单未增、无在途退出。TCA latest 已刷新，cron 已安装。
+- **未验证/下一步**：①重启后尚无自然 SIM deal，SIM_PROBE 生产覆盖/双 ctx 去重/create_time 待自然成交；②首次 TCA 自然日结=12-03 06:14 CST，待核日志/generated_at；③未跑全仓 pytest，无收益提升证据；④nudge 未实现/未启用，BABA/FLAT_ALL/W_WEEK/确认门/ trailing 均未改；⑤全树 diff-check 有他人 Obsidian 尾随空格，本批未碰；⑥未提交/未推送。**最后更新：2026-12-03。**
+
+## 2026-12-02 23:35 CST · 【用户「继续分析检查优化落地策略」】优化实施路线收敛：先修尺子/恢复新鲜 TCA＋SIM 推送只读探针，再默认关闭 nudge；W_WEEK 当前版 LONG 拖累显著但 EOD 反事实不优，不停用；方向偏斜/RFC163 不复活
+
+- **凭据**：`docs/debates/DEB-20261202-entry-exit-performance-review.md` 追加 §10＋本 handoff（2 个 .md），未提交/未推送；HEAD=`72ab4b6af`；生产 `app/ scripts/ config/` 零改动，MainPID=727866 / active；未重启、未人工下单、未新推送。
+- **验证**：①W_WEEK 当前 exit-ca4487172a6f n72/28 日净 -4806.26，日聚类 -73.95/CI80[-110.07,-37.83]/MDE59.63；LONG n58/23 日净 -4583.33 且效应>MDE，SHORT 不足。②日 K 首次 EOD-close 独立反事实仅 49/72 通过校验，净额反而比实际少 1117.15，LONG +39.86 由 NVDA 单笔主导 ⇒ 不停 W_WEEK。③TCA 原料今日仍新、latest 停 11-19；临时报表 `/tmp/execution_tca_review_20261202.json` n143/28 日，planned→exec 不利 97.62bps/exec→fill -4.39bps；漂移桶无单调且<MDE，RFC163 维持 rejected，C15 维持 KILLED。④工程定位：SIM deal 已到 `live_deal_push` 后丢弃，既有 `request_immediate_sync` 可复用；late-fill 基线 n20 p50≈35s/p90≈50s（跨日异常单列）。⑤BABA 只做 conflict 分类/去重，不写 skip_reason、不终态化反向、不放行；FLAT_ALL 3%/ACB5%/capital green5% 冲突，仅分阶段 shadow/dry-run，绝不直连全平。
+- **未验证/下一步**：推荐下一批仅做「归因/实际尺寸/新鲜 TCA」＋SIM 推送只读探针；nudge 启用另批并预注册覆盖率/延迟/账实判据。未跑 pytest（无生产代码改动），未做完整 post-exit/全日收益分析；今日截止约 10:26 ET 已平 4 笔净 +76.02、TSM/AMZN 未平，不能当优化生效证据。**最后更新：2026-12-02。**
+
+## 2026-12-02 23:10 CST · 【用户「继续分析检查入场和出场逻辑和时机…基于表现…优化」】开盘首段入退出时机正常；3 笔平仓净 +$31.01；优化主轴=SHORT 尾部/异步迟成交/风险层语义与归因尺子，非放松确认门或立即改 trailing
+
+- **凭据**：新增 `docs/debates/DEB-20261202-entry-exit-performance-review.md`＋本 handoff（2 个 .md），未提交/未推送；HEAD=`72ab4b6af`；生产 `app/ scripts/ config/` 零改动，MainPID=727866 / active；未重启、未人工下单、未新推送。审计截止约 10:08 ET。
+- **验证**：①确认后下单 3–5s，120s 确认实际 123–128s、弃单 144–153s 含 grace；5min 普通退出宽限仍保留 4% 灾难兜底。②MRVL +20.74/NTAP +4.26/NTES +6.01，毛 43.93/费 12.92/净 31.01；tick 捕获 28.1%/31.7%/39.6%，MRVL 既有影子更松变体理论更优但不足改参。③DA-only 11-20→12-02 n32/28 赢仍净 -273.37，4 笔亏损全 SHORT 合 -881.66，3 笔隔夜 gap 合 -780.21。④ARM/NTES broker entry→LateFill 回灌约 34/47s，10s 等待不宜延长。⑤确认门前瞻仍 INSUFFICIENT（覆盖 89.38%/90%<95），不得凭今日小样本放松。⑥FLAT_ALL 空 managed 与 AccountCircuitBreaker 正常/green 并存，须先统一口径，不可直接接 Playbook 全平。⑦归因 `lock_ratio` 被误印成回吐%，NTAP 32% 实为保留率（回吐约 68%）。
+- **未验证/下一步**：①ARM/TSM 未平，全天 PnL、post-exit、14:00 cutoff、盘后边界未验；②优化仅建议：先修尺子/异步回灌/BABA position_conflict 语义，再做空侧隔夜事件/gap 尺寸与资格预注册，trailing 沿用现有对照；③未跑 pytest（纯只读审计＋文档），无收益提升保证。**最后更新：2026-12-02。**
+
+## 2026-12-02 22:50 CST · 【用户「检查交易日志…观察从开盘到正式交易」】自然窗首段只读验收：开盘/禁入/触发/确认/成交/入库链路正常，4 笔 SIM 成交账实一致；09:45 后 timeout/busy/CPRT 长等待均 0；C2 早期 50/50 门一致；全天与盘后仍 pending
+
+- **凭据**：本批仅 2 个 .md（`docs/debates/DEB-20261202-entry-execution-host-and-cutoff.md` §9＋本 handoff），未提交/未推送；起点 HEAD=`72ab4b6af`；`git status --porcelain -- app/ scripts/ config/` 空；MainPID=727866 / NRestarts=0 / active。未重启、未人工下单、未新推送；他人 WIP 未触碰。
+- **验证**：09:30 ET 入 TRADING、09:45 前独立线程正确禁入；09:45 后正式执行均在 `PlaybookEntryExecutionLoop`。`logs/ftseek_us.log` 09:45–09:49 `trigger_context timeout=0/busy=0`、CPRT 配额等待 0、ERROR/CRITICAL/Traceback 0。DB 只读 `mode=ro`+`query_only`：MRVL SHORT38@151.28、ARM SHORT32@176.031、NTAP LONG16@172.76、TSM LONG15@373.76，4 个 decision_id 无重复，qty/price 与 open_positions 一致；NTAP 深跳空 33→16 后实际风险字段=$134.72；SNDK/COHR/COIN/META/GOOG 确认弃单，BABA 已有仓拦截；22 候选=21 只有 entry shadow+GTLB thesis 漂移作废。C2 截止 09:49:42 为 50/50 evaluable 且三门全一致（未达预注册样本门）。详见 host DEB §9 的逐笔订单号/日志锚点。
+- **未验证/下一步**：①仅覆盖 09:21–09:50 ET，不覆盖全天 PnL/退出、14:00 cutoff 后零取数、全日重复/孤儿或 12-03 盘后 SIM 边界；②C2 未达 ≥10 ET 日/≥300 对，不得切 light-only；③NTES 截止时仍 PENDING_CONFIRM；④附带发现 DA 摘要 MU 用昨收、regime 读 11-09 旧表，均非下单输入，本批未修；⑤未跑 pytest（纯日志/DB 审计＋文档），不构成收益证据。**最后更新：2026-12-02。**
+
+## 2026-12-02 21:42 CST · 【用户「请核查」】21:04 ERROR 突增只读收口：告警链按裁触发；ABT 单次 ReadTimeout≈1s 后恢复；AITX 重复无效报价/初筛 UNKNOWN；两只均未入今日指令/成交；相邻 gen1 GC 40.852s WARNING 已恢复、根因未证；纯 .md 落档零行为变更
+
+- **凭据**：本批 3 个 .md（新 `docs/debates/DEB-20261202-error-alert-aitx-abt-quote-gc.md`＋`DEB-20261117-gc-guard-completion-swap-pause.md` §9 复发补记＋本 handoff），**未提交/未推送**；起点 HEAD=`72ab4b6af`；`git status --porcelain -- app/ scripts/ config/` 空；服务 MainPID=727866 / NRestarts=0 / active，未重启、未下单、未新推送。他人 WIP（DEB-20261129＋obsidian_vault 等）未触碰。临时取证：`/tmp/ue_event_clue_repro_20261202.py`＋`.log`、`/tmp/error_alert_final_impact_20261202.log`。
+- **验证**：①告警链 `logs/error_alert.log` 21:04:05 count=4/threshold=1/M=0/groups=3，21:04:11 PushHub 钉钉成功，21:15 同 3 类冷却压制，21:19/21:30/21:34 count=0；`scripts/error_alert.py:80-82` M 仅诊断。②ABT `logs/rsshub_us.log:239-244` 21:02:59 ReadTimeout→21:03:00.803 $104.85 恢复；`finnhub_provider.py:158` timeout=30、函数内无重试。③AITX 21:01:31/21:02:17 两次 ERROR，Finnhub 显式 `price<=0` 拒绝；TwelveData 单票路径缺同等门（批量有），`$0.00` 为两位小数格式化；共享日 K 无 AITX。④EventStream 复现：`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. ./venv/bin/python /tmp/ue_event_clue_repro_20261202.py` ⇒ 三 cutoff relevant40/dedup35/selected20，ABT rank18，AITX SEC canonical 未入选。⑤DA 21:39 前完成（38 Instruction/22 写 DB）；21:40:32 只读 SQL（`mode=ro`+`query_only`）AITX/ABT 今日 sim/live 指令/成交/signals/lifecycle/snapshots 全 0，BABA id=1952 逐字 intact，exit_intents/legs=0/0。⑥GC `logs/ftseek_us.log:4955-4982` 40852ms gen1 WARNING＋在途归因，21:04:38 订阅恢复，21:17/21:27/21:37 零新长停顿，无 OOM。
+- **未验证/下一步**：①AITX 进入当时材料索引的精确来源未钉住（corro 含 AITX 但非具名集合来源；SEC top-20 假设已排除；sec 缓存 21:28 被覆盖、Finnhub news 内存态）；②TwelveData AITX 原始值未留存，不能断言恰为 0；③Finnhub ReadTimeout 网络侧根因、GC 精确缺页根因未证；④RTH 盘中自然 GC 样本仍待；⑤AITX 无效报价过滤/门对齐/负缓存/降噪属行为邻近，须影子先行＋DEB/RFC＋用户裁＋一次一变量，本批未改；GC P3/P4 仍待裁；⑥未跑全仓 pytest（纯 .md），不构成收益证据；⑦push 待用户授权。**最后更新：2026-12-02。**
+
 ## 2026-12-02 18:48 CST · 【用户「你觉得分析完整了吗」】R3 完整性复核：4 个低成本缺口全部只读收口（C2 预算假设成立＋披露 timeout_s 潜在耦合；冒烟段界标记进程内一次性＋heal=整服重启⇒假红风险排除；37 消费方测试文件 1149 绿/18 红**三层基线逐字节相同=全存量**；盘后边界定性定量=**LIVE 硬闸 RTH 无差异、SIM 遗留指令盘后可成交且有历史载荷**）；纯 .md 落档零行为变更；自然窗/全仓 pytest/经济证据仍 pending
 
 - **凭据**：由本提交入库（3 个 .md：host DEB §8.5、RFC-188 §13 R3 追加披露、本 handoff；`git show --stat` 可核）。起点 HEAD=`325b6b366`（R2 修复提交，仍仅本地未推送）；零代码/配置改动（`git status --porcelain -- app/ scripts/` 空）、未重启、未下单；服务 MainPID=727866 / NRestarts=0 / active。他人 WIP（DEB-20261129＋obsidian_vault）未触碰未提交。基线甄别 worktree `/tmp/ftseek_baseline_53ce` 用毕已 `git worktree remove --force`。

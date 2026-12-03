@@ -206,3 +206,19 @@ DEFAULT_ENTRY_DATA_TIMEOUT_S` 的**全部 37 个测试文件**一次合跑：**1
   (a) 独立循环补显式 RTH 相位闸 = 恢复旧宿主语义（影子先行＋DEB＋用户裁）；
   (b) 保持现状但给盘后成交打 telemetry 标签、基线统计剔除。
   首个自然核验窗 12-03 04:00-08:00 CST（16:00-20:00 ET）。
+
+## 9. 自然窗首段验收（2026-12-02 09:21–09:50 ET；只读观察＋DB 对账）
+
+**结论：开盘→禁入→正式触发→确认/弃单→下单→成交→入库首段链路正常；09:45–09:49 未复现昨日 timeout/busy/CPRT 长等待。此结论只覆盖首段，不覆盖全天、14:00 cutoff、盘后边界或收益。**
+
+1. **盘前与禁入段**：DA 38 只分析→23 个可执行方向→22 条指令（CAT 在 `da_pipeline_stderr.log:465` 明确 Gate BLOCKED，非静默丢失）；08:39 ET 24 只订阅成功，09:00 推送 22 条。09:30 正常进入 TRADING（`logs/ftseek_us.log:5211`），独立线程约 180s 心跳，09:43 仍正确禁入（:5244）。09:35 失效影子 22 行/命中 OKTA `B_long_knife` 1 条（:5221；record-only，不直接改指令）。
+2. **正式执行段**：09:45 起 `auto_execute` 全部在 `PlaybookEntryExecutionLoop`；首轮 34.6s、第二轮 12.4s。09:45–09:49 主日志 `trigger_context: timeout=0 / busy=0`、`D::US.CPRT 等待=0`，且无 ERROR/CRITICAL/Traceback；自然 GC 汇总最长 35ms，非盘前 40.852s 重演。
+3. **候选覆盖**：`entry_timing_shadow.jsonl` 首段有 21 个 symbol；GTLB 另因 thesis 漂移 6.3%>5% 明确永久作废（`logs/ftseek_us.log:5365`），故 22/22 均有解释，无静默漏评估。C2 截止 09:49:42 共 50 对，evaluable=50、band/VWAP/extreme-gap 全一致=50；仅为早期自然样本，未达到 ≥10 ET 日/≥300 对，不得据此切换 light-only。
+4. **四笔成交均账实一致**（`trade_records` ↔ `open_positions` ↔ instruction `decision_id`；无重复 decision_id）：
+   - MRVL SHORT 38 @151.28，order=8434776，trade=1967，HOLDOUT 对照臂；
+   - ARM SHORT 32 @176.031，order=8434781，trade=1968，HOLDOUT；10s 未确认后由 PositionSync 迟成交回灌（09:46:04，audit/TCA=True），持仓 qty/price 一致；
+   - NTAP LONG 16 @172.76，order=8434797，trade=1969；确认 delay=128s，随后下一轮立即执行；P1 深跳空降仓 33→16，`execution_risk.risk_amount_at_fill=134.72`。顶层 instruction 的 33/285.45 是降仓前 reprice 值，报告不得误当实际成交尺寸/风险；
+   - TSM LONG 15 @373.76，order=8434808，trade=1970；确认 delay=123s 后成交。
+5. **保护行为有明确留痕**：SNDK/COHR/COIN/META/GOOG 经 grace 持续反转后 ABANDONED，未下单；BABA 今日 SHORT 因既有 LONG 42 股被重复开仓保护拦截；GTLB thesis 漂移作废；其余 chase-cap/VWAP/slope 拦截均为现役门。截止 09:50 NTES 仍 PENDING_CONFIRM，非终态。当前 5 个未平仓=BABA+MRVL+ARM+NTAP+TSM，playbook_exits 今日新增 intent/leg=0/0，无在途出场。
+6. **附带报告层发现（未改）**：DA 桥接摘要对 MU 显示 Finnhub `c=731.58`（昨收），检查点盘前有效价其实为 712.80；摘要 regime 仍读 11-09 旧表，而运行时今日为 cautious。两者均未进入实际下单价/实时 regime 决策，属摘要新鲜度/口径问题。
+7. **边界**：本段无策略收益结论；14:00 后零取数、全日重复/孤儿扫描、退出表现、12-03 盘后 SIM 相位边界仍待验。全过程零代码/config 变更、未重启、未人工下单；仅追加本文档与 handoff。

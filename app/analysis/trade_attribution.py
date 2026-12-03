@@ -297,13 +297,15 @@ def compute_attribution(
             ))
         elif lock_ratio > 0.4:
             result.dimensions.append(DimensionResult(
-                "efficiency", "⚠️", f"利润回吐 ({lock_ratio*100:.0f}%)",
+                "efficiency", "⚠️",
+                f"利润回吐 (回吐 {(1-lock_ratio)*100:.0f}% / 保留 {lock_ratio*100:.0f}%)",
                 f"最大浮盈 ${max_profit:.0f}, 实际锁利 ${pnl:.0f}, 回吐 ${(1-lock_ratio)*max_profit:.0f}",
                 -0.2
             ))
         else:
             result.dimensions.append(DimensionResult(
-                "efficiency", "❌", f"严重回吐 ({lock_ratio*100:.0f}%)",
+                "efficiency", "❌",
+                f"严重回吐 (回吐 {(1-lock_ratio)*100:.0f}% / 保留 {lock_ratio*100:.0f}%)",
                 f"最大浮盈 ${max_profit:.0f}, 实际锁利 ${pnl:.0f}, 回吐 ${(1-lock_ratio)*max_profit:.0f}",
                 -0.8
             ))

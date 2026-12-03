@@ -395,3 +395,14 @@ cohort 窗 — 全窗已不可逆有 4 个哈希, 按全窗字面判必 BROKEN; 
 | `crontab-rfc188-staged-lock-settle` → `scripts/exit_staging_shadow_settle.py` | 中环·RFC-188 分段落袋线影子日结（record-only 测量） | 系统 crontab `39 6 * * 2-6`（CST；2026-12-02 `53ce4dbbe` 安装，用户明确授权每日只读结算；本行=该 cron 的 §6.1 治理债补登记）。只读 SQLite（mode=ro）+ 影子 JSONL → 原子写 `data/shadow/exit_staging_shadow_settle.json`；零订单/零交易行为/零配置写。样本轴=主桶严格配对 `primary.paired_n`（与注册表 `staged_lock.count_mode` 同分母；2026-12-02 澄清只收紧不放宽，见 RFC-188 §13）；经济阈值 8/5bps、10pp、50% 逐字不动；仪器缺（censored/身份冲突/MAE 缺）⇒ INSTRUMENT_INCOMPLETE 不得毕业；小 n 时间分支 PASS 须披露 `underpowered_n_lt_30`，不构成转正证据。失效模式：①影子文件缺失 → exit 2 留痕不伪造产物；②DB 只读连接失败 → 非零退出，cron 日志可见；③无 trade_id 旧行隔离计数不计 n（旧 352500 行只留证）；④日聚类描述统计缺 day/跨日<2 ⇒ None fail-close 不编造。回滚=删本 cron 行 + 注册表条目 + `playbook.exit_staging_shadow.enabled=false`（真实退出参数不动）。证据：DEB-20261202-staged-lock-measurement-integrity §7/§8、RFC-188 §13。 |
 
 注：守卫测 `test_crontab_loops_are_ledgered_or_baselined` 余下两个未入账载体（`us_adr_context_collector.py`、`da_event_inject_report.py`）属其他批次 WIP（后者=2026-11-29 ask10 canary 批），本批不触碰、不代登记，已在 handoff 显式披露待其归属批补账。
+
+---
+
+## 10. 2026-12-02 执行 TCA 日结与 SIM 推送探针（用户明确授权优化落地）
+
+| 载体 | 层级/角色 | 给定值与失效模式 |
+|---|---|---|
+| `crontab-execution-tca-report` → `scripts/execution_tca_report.py` | 中环·RFC-152 Phase 0 执行 TCA 只读报表日结 | 系统 crontab `14 6 * * 2-6`（CST，错峰于 06:12/06:15 作业）。只读 `data/shadow/execution_tca.jsonl` + SQLite `mode=ro` → 覆盖写 `data/shadow/execution_tca_latest.json`；日志 `logs/execution_tca_report.log`。原料采集开关 `playbook.execution_parameters.execution_tca_shadow_enabled` 不变；无毕业门、无订单/仓位/SL/TP/退出行为。失效模式：原料缺/坏行按既有脚本规则处理，报表只反映现有样本，不能因日结而伪造 fill/报价；日报陈旧由 mtime/generated_at 可见。回滚=删本 cron 行，历史报告保留。 |
+| 进程内 `live_deal_push.py` 的 `SIM_PROBE` 日志 | 快环旁路·只读可观测性探针 | SIMULATE deal 到达时记录 symbol/side/qty/price/order_id/deal_id/create_time/ctx/累计 sim_skipped；**不写 REAL 库、不通知、不调用 PositionSync、不触发订单**。双 ctx 双收照记，后续分析按 deal_id 去重；推送遗漏仍由既有 PositionSync 兜底。若 probe 日志不出现，不能据此断言券商未成交，必须结合 PositionSync 对账。回滚=删除 probe 日志代码＋重启；正式 nudge 属另一批，不在本次授权范围。 |
+
+证据：`DEB-20261202-entry-exit-performance-review.md` §10；用户「请按照建议执行优化完善和落地，如有把握有效，授权你执行」。

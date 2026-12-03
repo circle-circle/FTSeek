@@ -45,26 +45,81 @@ _PROTECTIVE_TRIGGER_SKIP_PREFIXES = (
 _GENERIC_SKIP_PREFIXES = ("未触发 (no_trigger", "已触发未执行 (trigger_no_execution")
 
 
-def _terminal_block_info(inst: Dict):
-    """读 metadata_json.terminal_block_reason(+counts), 防御解析 → (primary, counts)。
-
-    get_instructions_by_date 的 _row_to_dict 不解析 metadata_json ⇒ 它是原始 JSON
-    字符串; 也兼容已是 dict 的夹具。解析失败/缺键/非 dict → (None, {}), 调用方回退旧标签。
-    counts 只保留数值项, 防 sum/比较被脏值炸。
-    """
+def _instruction_meta(inst: Dict) -> Dict:
+    """metadata_json 防御解析: DB 原始 JSON 字符串与测试 dict 均兼容。"""
     raw = inst.get("metadata_json")
     if raw is None:
         raw = inst.get("metadata")
-    meta = None
     if isinstance(raw, dict):
-        meta = raw
-    elif isinstance(raw, str) and raw.strip():
+        return raw
+    if isinstance(raw, str) and raw.strip():
         try:
-            meta = json.loads(raw)
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
         except (ValueError, TypeError):
-            meta = None
-    if not isinstance(meta, dict):
-        return None, {}
+            return {}
+    return {}
+
+
+def _float_or_none(value) -> Optional[float]:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _format_quantity(value: float):
+    return int(value) if value.is_integer() else value
+
+
+def _actual_fill_quantity(inst: Dict) -> float:
+    """实际成交股数优先; 无 fill 证据的旧行回退 position_size (计划/reprice 值)。"""
+    meta = _instruction_meta(inst)
+    risk = meta.get("execution_risk")
+    if isinstance(risk, dict):
+        value = _float_or_none(risk.get("fill_quantity"))
+        if value is not None:
+            return _format_quantity(value)
+    fill = meta.get("entry_fill")
+    if isinstance(fill, dict):
+        for key in ("observed_qty", "dealt_qty", "requested_qty"):
+            value = _float_or_none(fill.get(key))
+            if value is not None:
+                return _format_quantity(value)
+    value = _float_or_none(inst.get("position_size") or 0)
+    return _format_quantity(value) if value is not None else 0
+
+
+def _actual_risk_amount(inst: Dict) -> float:
+    """实际成交风险优先; 未成交/旧记录继续使用 instruction.risk_amount。"""
+    risk = _instruction_meta(inst).get("execution_risk")
+    if isinstance(risk, dict):
+        value = _float_or_none(risk.get("risk_amount_at_fill"))
+        if value is not None:
+            return value
+    value = _float_or_none(inst.get("risk_amount") or 0)
+    return value if value is not None else 0
+
+
+def _planned_entry(inst: Dict) -> float:
+    """只读 DA 原始 planned_entry; 缺失不拿 reprice/fill 冒充计划锚。"""
+    raw = inst.get("raw_instruction_json") or {}
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (ValueError, TypeError):
+            return 0
+    if not isinstance(raw, dict):
+        return 0
+    try:
+        return float(raw.get("planned_entry") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _terminal_block_info(inst: Dict):
+    """读 terminal_block_reason(+counts) → (primary, counts); 失败回退旧标签。"""
+    meta = _instruction_meta(inst)
     primary = meta.get("terminal_block_reason")
     if not isinstance(primary, str) or not primary:
         primary = None
@@ -180,7 +235,7 @@ class PlaybookPusher:
         direction = str(instruction.get("direction", "")).upper()
         exit_price = float(instruction.get("exit_price", 0) or 0)
         execution_price = float(instruction.get("execution_price", 0) or 0)
-        position_size = float(instruction.get("position_size", 0) or 0)
+        position_size = float(_actual_fill_quantity(instruction) or 0)
         if exit_price <= 0 or execution_price <= 0 or position_size <= 0:
             return None
         if direction == "BUY":
@@ -298,9 +353,9 @@ class PlaybookPusher:
             entry = inst.get("entry_price", 0) or 0
             sl = inst.get("stop_loss", 0) or 0
             tp = inst.get("take_profit", 0) or 0
-            pos = inst.get("position_size", 0) or 0
+            pos = _actual_fill_quantity(inst)
             rr = inst.get("risk_reward", 0) or 0
-            risk = inst.get("risk_amount", 0) or 0
+            risk = _actual_risk_amount(inst)
             conditions = self._parse_conditions(inst.get("conditions_json"))
             horizon = inst.get("horizon") or "short"  # 2026-07-14: or guard for NULL horizon
             horizon_emoji = {"short": "⚡", "long": "🌙"}.get(horizon, "❓")
@@ -426,8 +481,17 @@ class PlaybookPusher:
                 else:
                     pnl_text = f"净 {self._format_money(pnl or 0)}"
                 lines.append(f"   ✅ 执行 ${exec_price:.2f} | {status} | {pnl_text}")
+                _planned = _planned_entry(inst)
+                _reprice = float(inst.get("entry_price", 0) or 0)
+                if _planned > 0 and _reprice > 0 and exec_price > 0 and (
+                    abs(_planned - _reprice) > 1e-9 or abs(_reprice - exec_price) > 1e-9
+                ):
+                    lines.append(
+                        f"   价格锚: 计划 ${_planned:.2f} → 重定价 ${_reprice:.2f} → "
+                        f"成交 ${exec_price:.2f}"
+                    )
                 if mfe or mae:
-                    lines.append(f"   MFE +${mfe:.0f} | MAE ${mae:.0f}")
+                    lines.append(f"   MFE(bar) +${mfe:.0f} | MAE ${mae:.0f}")
             else:
                 shadow = inst.get("shadow_pnl") or 0
                 _sign = '+' if shadow >= 0 else ''
@@ -505,7 +569,7 @@ class PlaybookPusher:
         ]
         if _closed:
             lines.append("─" * 20)
-            lines.append("📈 退出质量 (毛/净捕获率 = 毛/净利 ÷ MFE; 亏损单不适用)")
+            lines.append("📈 退出质量 (毛/净捕获率 = 毛/净利 ÷ bar MFE; 亏损单不适用)")
             gross_capture_rates = []
             net_capture_rates = []
             for i in _closed:
@@ -571,7 +635,7 @@ class PlaybookPusher:
                 continue
             _mfe = i.get("max_favorable_excursion") or 0
             _exec = i.get("execution_price") or 0
-            _size = i.get("position_size") or 0
+            _size = _actual_fill_quantity(i)
             _notional = _exec * _size
             if _notional <= 0:
                 continue

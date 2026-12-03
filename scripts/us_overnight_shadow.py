@@ -9,17 +9,20 @@
 
 写什么 (每 tick 每标的追加一行；消费方若需每 symbol 最新值，须按 ts 去重):
   overnight_price/high/low/volume/turnover/change_rate/amplitude,
-  prev_close / RTH close / after_price / spread / 时段边界快照.
+  prev_close / RTH close / after_price / spread / 时段边界快照；
+  session_date=采集会话分桶，trade_date=交易所官方交易日，market_structure=制度标签。
 
 用法:
   PYTHONPATH=. venv/bin/python3.11 scripts/us_overnight_shadow.py [--top 40] [--dry]
   --dry 仅不写文件，仍会拉起 OpenD 拉取只读行情。
-开关: US_OVERNIGHT_SHADOW=false 关闭. 时段边界: US_OVERNIGHT_START (默认 20:00, 12/6 后改 21:00).
+开关: US_OVERNIGHT_SHADOW=false 关闭。US_OVERNIGHT_START 可显式覆盖起点；
+  未覆盖时 2026-12-06 起自动使用 21:00（此前 ATS 旧制为 20:00）。
 回滚: 删本脚本 + cron 行.
 """
 import argparse
 import json
 import os
+import sqlite3
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -31,6 +34,9 @@ sys.path.insert(0, str(ROOT))
 OUT = ROOT / "data" / "shadow" / "us_overnight"
 ET = ZoneInfo("America/New_York")
 WATCH = ["US.NVDA", "US.SPY", "US.AAPL", "US.TSLA", "US.AMD", "US.AMZN"]
+EXCHANGE_OVERNIGHT_START_DATE = date(2026, 12, 6)
+EXCHANGE_OVERNIGHT_START = "21:00"
+LEGACY_OVERNIGHT_START = "20:00"
 
 
 def _enabled():
@@ -81,6 +87,63 @@ def _session_date(now_et, start_hhmm):
     return now_et.date() - timedelta(days=1)
 
 
+def default_window_start(now_et):
+    """按采集会话所属日期自动切换交易所新制；午夜后不回退旧制。"""
+    session_date = _session_date(now_et, LEGACY_OVERNIGHT_START)
+    return (EXCHANGE_OVERNIGHT_START
+            if session_date >= EXCHANGE_OVERNIGHT_START_DATE else LEGACY_OVERNIGHT_START)
+
+
+def official_trade_date(now_et, start_hhmm, holidays=None):
+    """返回交易所官方交易日；只有实际处于夜盘窗口时才返回日期。"""
+    if not in_window(now_et, start_hhmm, holidays):
+        return None
+    if now_et.hour * 60 + now_et.minute < 4 * 60:
+        return now_et.date()
+    return now_et.date() + timedelta(days=1)
+
+
+def market_structure_for(now_et):
+    """扩容前后制度标签；禁止把 ATS 与交易所级夜盘样本混算。"""
+    return ("exchange_overnight"
+            if _session_date(now_et, EXCHANGE_OVERNIGHT_START) >= EXCHANGE_OVERNIGHT_START_DATE
+            else "ats_overnight")
+
+
+def load_open_us_symbols(db_paths=None):
+    """只读加入 SIM/LIVE 实际持仓；失败只影响观察覆盖并显式告警。"""
+    if db_paths is None:
+        try:
+            from app.core.paths import get_trade_records_db_for_arm
+            db_paths = [get_trade_records_db_for_arm(arm) for arm in ("sim", "real")]
+        except Exception as error:
+            print(f"[overnight_shadow] 持仓DB路径解析失败: {error}", file=sys.stderr)
+            return []
+    symbols = set()
+    seen_paths = set()
+    for raw_path in db_paths or []:
+        path = Path(raw_path).resolve()
+        if path in seen_paths or not path.exists():
+            continue
+        seen_paths.add(path)
+        conn = None
+        try:
+            conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+            conn.execute("PRAGMA query_only=ON")
+            rows = conn.execute(
+                "SELECT DISTINCT symbol FROM trade_records "
+                "WHERE source_type IN ('PLAYBOOK_SIM','PLAYBOOK_LIVE') "
+                "AND (exit_time IS NULL OR exit_time='')").fetchall()
+            symbols.update(str(row[0]) for row in rows
+                           if str(row[0] or "").startswith("US."))
+        except Exception as error:
+            print(f"[overnight_shadow] 持仓只读覆盖失败 {path.name}: {error}", file=sys.stderr)
+        finally:
+            if conn is not None:
+                conn.close()
+    return sorted(symbols)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--top", type=int, default=40)
@@ -91,8 +154,8 @@ def main():
         print("[overnight_shadow] US_OVERNIGHT_SHADOW=false, 跳过")
         return 0
 
-    start_hhmm = os.getenv("US_OVERNIGHT_START", "20:00")
     now = _now_et()
+    start_hhmm = os.getenv("US_OVERNIGHT_START") or default_window_start(now)
     if not in_window(now, start_hhmm):
         print("[overnight_shadow] 当前 %.1f%% 不在夜盘窗口 (%s-04:00 ET), 跳过" %
               (now.hour + now.minute / 60.0, start_hhmm))
@@ -109,7 +172,10 @@ def main():
             return 1
         all_count, df = data
         syms = [s for s in df["security"].tolist() if str(s).startswith("US.")]
-        syms = list(dict.fromkeys(syms + WATCH))
+        open_symbols = load_open_us_symbols()
+        syms = list(dict.fromkeys(syms + WATCH + open_symbols))
+        if open_symbols:
+            print("[overnight_shadow] 已纳入实际持仓只读观察: %s" % ",".join(open_symbols))
         ret, snap = ctx.get_market_snapshot(syms)
         if ret != RET_OK:
             print("[overnight_shadow] 快照失败: %s" % str(snap)[:160])
@@ -118,6 +184,11 @@ def main():
         ctx.close()
 
     day = _session_date(now, start_hhmm).isoformat()
+    trade_date = official_trade_date(now, start_hhmm)
+    if trade_date is None:
+        raise RuntimeError("夜盘窗口状态与交易日推导不一致")
+    trade_date = trade_date.isoformat()
+    market_structure = market_structure_for(now)
     rows = {}
     for _, r in snap.iterrows():
         px = float(r.get("overnight_price") or 0)
@@ -139,6 +210,9 @@ def main():
             "rth_volume": float(r.get("volume") or 0),
             "ts": now.isoformat(timespec="seconds"),
             "session_date": day,
+            "trade_date": trade_date,
+            "session_phase": "OVERNIGHT_TRADING",
+            "market_structure": market_structure,
             "window_start": start_hhmm,
         }
 

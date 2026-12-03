@@ -157,11 +157,11 @@ def main():
             for line in handle:
                 if line.strip():
                     try:
-                        yield json.loads(line)
+                        row = json.loads(line)
                     except json.JSONDecodeError as error:
                         print(f"[C2报告] 坏JSON行跳过: {error}", file=sys.stderr)
                     else:
-                        yield json.loads(line)
+                        yield row
     report = summarize(rows(), since=args.since)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     temporary = args.output.with_suffix(args.output.suffix + ".tmp")

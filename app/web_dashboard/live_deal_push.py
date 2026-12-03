@@ -115,6 +115,16 @@ class LiveDealPushSubscriber:
                 if env != "REAL":
                     # sim playbook 同账户 SIMULATE 成交 — 实盘账本只收 REAL (要点1)
                     self.stats["sim_skipped"] += 1
+                    # 2026-12-02 只读探针: 证明 SIM deal 确实到达本进程并保留券商成交时刻。
+                    # 仅写日志; 不写 REAL 库、不触发 PositionSync/订单/通知。双 ctx 双收也照记,
+                    # 供后续按 deal_id 去重测量; nudge 是否启用须另批。
+                    logger.info(
+                        f"[实盘推送][SIM_PROBE] SIM成交已收到 (仅观测,不写REAL库/不触发同步) "
+                        f"symbol={raw.get('code')} side={raw.get('trd_side')} "
+                        f"qty={raw.get('qty')} price={raw.get('price')} "
+                        f"order_id={raw.get('order_id')} deal_id={raw.get('deal_id')} "
+                        f"create_time={raw.get('create_time')} ctx={ctx_market} "
+                        f"sim_skipped={self.stats['sim_skipped']}")
                     continue
                 from app.web_dashboard import live_ledger
                 result = live_ledger.record_deal_push(raw)

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import Mock
+import json
+import sys
 
 import pytest
 
@@ -109,6 +111,33 @@ def test_full_budget_guard_allows_light_when_budget_is_ample(monkeypatch):
     router.get_entry_trigger_context.assert_called_once_with("US.A")
 
 
+def test_pair_reuses_full_quote_and_klines_without_second_sdk_read():
+    from app.utils.timezone import now_et
+    bars = _bars(day=now_et().date().isoformat())
+    expected = sum((100.0 + i) * (100 + i) for i in range(5)) / sum(100 + i for i in range(5))
+    quote = {"price": 104.0, "high": 106.0, "low": 99.0, "prev_close": 100.0,
+             "change_percent": 4.0, "volume": 12345, "data_source": "futu_lv3_push"}
+    full = {"price": 104.0, "vwap_intraday": expected}
+    router = MarketDataRouter.__new__(MarketDataRouter)
+
+    def full_read(symbol, *, _entry_parts=None):
+        assert symbol == "US.A"
+        _entry_parts.update(quote=quote, klines=bars)
+        return full
+
+    router.get_full_market_context = Mock(side_effect=full_read)
+    router.get_quote = Mock(side_effect=AssertionError("pair must not reread quote"))
+    router.futu = SimpleNamespace(get_kline=Mock(
+        side_effect=AssertionError("pair must not reread K_1M")))
+    result = router.get_full_and_entry_trigger_context("US.A")
+    assert result["full"] is full
+    assert result["light"]["price"] == 104.0
+    assert result["light"]["vwap_intraday"] == pytest.approx(expected)
+    assert result["timing"]["shared_full_inputs"] is True
+    router.get_quote.assert_not_called()
+    router.futu.get_kline.assert_not_called()
+
+
 def test_compare_gate_decisions_not_just_numeric_field_differences():
     full = {"price": 101.0, "vwap_intraday": 100.0, "change_percent": 1.0}
     light = {"price": 101.0, "vwap_intraday": 100.0, "change_percent": 1.0}
@@ -171,3 +200,16 @@ def test_equivalence_report_zero_disagreement_gate_cannot_be_bypassed():
     bad = summarize(rows + [_report_row(day=days[-1], gate_equal=False)])
     assert bad["verdict"] == "NOT_EQUIVALENT_DO_NOT_SWITCH"
     assert bad["gate_disagreements"] == {"band": 1}
+
+
+def test_cli_jsonl_reader_yields_each_valid_row_exactly_once(tmp_path, monkeypatch):
+    from scripts import trigger_context_equivalence_report as report
+    source = tmp_path / "input.jsonl"
+    output = tmp_path / "out.json"
+    source.write_text(json.dumps(_report_row()) + "\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["report", "--input", str(source),
+                                      "--output", str(output)])
+    assert report.main() == 0
+    result = json.loads(output.read_text())
+    assert result["sample"]["rows_with_comparison"] == 1
+    assert result["sample"]["evaluable_n"] == 1
