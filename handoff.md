@@ -2,6 +2,13 @@
 
 > **写入约定（2026-11-11 起）**：每条交接必须带三件可核凭据 —— `**凭据**`（commit sha / 改动文件数，`git show --stat` 可核）、`**验证**`（可复跑命令 + 日志路径，不写“已通过”）、`**未验证**`（显式列出没验的部分，无则写“无”）。自述≠事实，这三行是给下一个人核的。
 
+## 2026-12-03 20:25 CST · 【用户「继续」】本批验证债收尾＋落档推送：shadow_registry 44 消费方回归面 638 绿/2 存量红（本批零新增）；commit cd9d88bda 已推 origin/main
+
+- **结论**：EXT 实施批生产改动（shadow_registry.py 新项+notes）验证干净——**44 消费方文件 638 passed / 2 failed**，2 红=存量基线（except 棘轮 906>897 他人批 + AAPL 量曲线单调性数据基座），本批未碰这两测试文件、新结算器零 except:pass/continue 贡献；注册表完整性关键 5 文件（intent 唯一/lexicon/挂载哨兵/LEDGER/毕业黄金）**60 passed**。本批已 commit **cd9d88bda**（8 文件 828 行）推 origin/main（ea9b24d64..cd9d88bda，同步 0/0）；.env.us gitignore 不入版本库（盘上生效），他人 WIP（obsidian/4probe/profitability DEB）未入库。本验证补记 RFC-220 §9 + 本条随后 commit。
+- **凭据**：本 handoff 条 + RFC-220 §9 验证行更新（纯 .md）。消费方测试命令可复跑（grep shadow_registry|REGISTRY tests/ 得 44 文件合跑）。
+- **验证**：44 文件 638P/2F（35.99s）；完整性 5 文件 60P；新脚本 grep except:pass/continue=0；git diff HEAD~1 未含 except_pass_ratchet/phase1_signal_quality⇒红存量。
+- **未验证/下一步**：全仓 585 文件 pytest 仍未跑（44 消费方=本批改动 import 面，非全仓）；EXT 前瞻 cohort n=0 待 12-08 攒样；M3 入场追价 bps 落库 + C10 日历补库写库仍待用户另批。回滚=本条纯 .md。**最后更新：2026-12-03。**
+
 ## 2026-12-03 20:10 CST · 【用户「继续推进 EXT 实施批」】RFC-220 EXT 复活新前瞻窗已实施：结算器(复现 M2 32.717/47.40/23.47)+注册新项+env 死线 2027-02-28+重启冒烟 8/8；EXT 研究臂供给恢复(_research_arm_active=True)；判据 cohort≥12-08 制度闸；持仓 intact 无新单；SIM-only 四锁不松未接实盘
 
 - **结论**：EXT 实施批落地——①结算器 `scripts/settle_ext_revival_forward.py`（只读，复用 M2 SSOT 人群+gate_mode 分臂，三行读数+日聚类 CI80/MDE80+逐月+cohort trade_date≥window_start 制度闸+样本门+C13 描述旗标+C10 PENDING_M1），**历史窗精确复现 M2**（ALL 32.717/strict14 47.4018/research23 23.4748）；②注册表新项 `ext_revival_forward`（OBSERVING/min_n120/count_mode json_key:cohort.n_trades/stale_expected/KR4 豁免 notes+回收死线）+us_overnight notes 补 cron RFC-221，REGISTRY 124→125；③env `EXT_RESEARCH_ARM_UNTIL`+`EXT_RESEARCH_SOURCE_UNTIL`=2027-02-28（新死线不延长旧窗）。**EXT 研究臂供给恢复**（_research_arm_active/_research_sources_active=True）。**判据 cohort≥12-08**（23 小时新制度首交易周，结算器 trade_date 闸强制）；供给恢复即时生效，窗前 12-03–12-07 SIM 笔不入判据（历史参照，已披露边界；严格窗前零交易须另加 start 闸单独批）。
