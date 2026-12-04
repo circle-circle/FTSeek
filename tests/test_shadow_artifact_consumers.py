@@ -127,6 +127,33 @@ def test_writer_is_not_a_consumer():
     assert w == []
 
 
+def test_generic_latest_json_requires_parent_directory():
+    """通用 latest.json 须父目录同现：真读者会报，其他 latest 写入者不误报。"""
+    item = _fake_item("fake_latest", sr.ShadowStatus.KILLED,
+                      "data/s1_cohort/latest.json")
+    sources = {
+        "/x/scripts/unrelated_latest.py": 'OUT=ROOT/"data"/"other"/"latest.json"',
+        "/x/scripts/real_latest_reader.py": 'P=ROOT/"data"/"s1_cohort"/"latest.json"',
+    }
+    cron = ("0 5 * * 1-5 python scripts/unrelated_latest.py\n"
+            "1 5 * * 1-5 python scripts/real_latest_reader.py")
+    w = _run_with(items=[item], sources=sources, cron=cron, ack={})
+    assert len(w) == 1, f"真实父目录读者未被抓到: {w}"
+    assert "real_latest_reader.py" in w[0]
+    assert "unrelated_latest.py" not in w[0], "只有 latest.json basename 不得跨影子误配"
+
+
+def test_generic_latest_json_basename_only_is_not_a_consumer():
+    """S1 事故回归钉：45 个各自写 latest.json 的 cron 不是 S1 消费方。"""
+    item = _fake_item("fake_latest", sr.ShadowStatus.KILLED,
+                      "data/s1_cohort/latest.json")
+    w = _run_with(
+        items=[item],
+        sources={"/x/scripts/unrelated_latest.py": 'OUT=ROOT/"data"/"other"/"latest.json"'},
+        cron="0 5 * * 1-5 python scripts/unrelated_latest.py", ack={})
+    assert w == []
+
+
 def test_display_surface_is_not_a_consumer():
     """口径③: shadow_board/shadow_lexicon 只渲染看板不喂决策 ⇒ 不算生产消费者。"""
     for disp in ("shadow_board.py", "shadow_lexicon.py"):

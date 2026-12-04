@@ -766,6 +766,22 @@ ADJUDICATED: dict[str, dict] = {
                 "verdict=NOT_READY — 现值激活会系统性误杀 (超阈 25 会新拒 15), 维持不激活。"
                 "预注册纪律: 不得事后改阈值重算; 盘前专属阈值须重新预注册。",
     },
+    "s1_short_after_open": {
+        "read_at": "2026-12-03", "recheck_after": "", "needs_user": False,
+        "note": "12-03 前瞻 n39、净 −4.80bps，触发预注册 S1 停止条件；2026-12-04 用户裁"
+                "「按推荐组合」关闭 B23 转正路径，status=KILLED。实臂本为 false，无生产停机；"
+                "S3 未实现边界保留。复活须新证据+新预注册+用户批准。",
+    },
+    "risk_size_tier_forward": {
+        "read_at": "2026-12-04", "recheck_after": "", "needs_user": False,
+        "note": "用户裁「按推荐组合」：R2 到期未过且其余臂不得事后替代；status=KILLED / NO_DEPLOY。"
+                "真实 size 未变；写方和数据暂留，停采另走六面消费方路由。",
+    },
+    "be_half_at_arm_d": {
+        "read_at": "2026-12-04", "recheck_after": "2026-12-18", "needs_user": False,
+        "note": "前瞻 PASS（n89、保守+$2.789/笔、t3.274、剔top3 +$1.86）；用户裁保留第5槽只做"
+                "部分平仓可行性设计，不自动上线。12-18 仅复核设计成本/风险；真实出场变更另批。",
+    },
     "fee_gate_shadow": {
         # 〔2026-10-22 重看: live n=161/30; 方向对 (被拦更差) 但子样本 2-4 笔太小;
         #   注记「攒样至 10/11 双窗口回放终裁窗」已过期未裁 ⇒ 转 needs_user。
@@ -776,7 +792,7 @@ ADJUDICATED: dict[str, dict] = {
         #   续采 (层 2 staged 退役另裁)。见 DEB-20261129 §17/§18/§22.3。〕
         "read_at": "2026-11-29", "recheck_after": "", "needs_user": False,
         "note_latest": "2026-11-29 §17 只读重分析 405 行终裁: 费用因果机制证伪 (gross 选择贡献 105.9%, 费用反抵消) + 日聚类 t−1.285 CI含0/MDE80 $42.38 欠功效 + 误杀 74.1% ⇒ 治理结案 KILLED 负结果留档 (非统计证明零效应), 腾 1 KR4 名额; fee_gate_enforce=false 维持 — 见 DEB-20261129 §17/§22.3",
-        "note": "✅终态 (2026-11-29 用户裁「按建议执行」= ask9 层 1): fee_floor_cost_guard 费用因果假设治理结案 (机制证伪+欠功效+高误杀, 405 行留档不删)。cron 45 6/47 6 record-only 续采, collection_retired=False; 层 2 staged 工程退役另裁 (12-05 周检观察锚点)。复活=notional 当选择规则另立 RFC+预注册+攒功效, 与本费用假设无关。",
+        "note": "✅终态 (2026-11-29 用户裁「按建议执行」= ask9 层 1): fee_floor_cost_guard 费用因果假设治理结案 (机制证伪+欠功效+高误杀, 405 行留档不删)。cron 45 6/47 6 record-only 续采, collection_retired=False; 层 2 staged 工程退役已于 12-04 用户裁「全部按推荐」批准；执行窗仍为 12-05，届时核六面引用后停 45/47 cron 并观察一周，数据/代码暂留，生产 fee_gate/fee_floor 不动。见 DEB-20261129 §45。复活=notional 当选择规则另立 RFC+预注册+攒功效, 与本费用假设无关。",
     },
     "trail_lock_pyramid": {
         "read_at": "2026-10-22", "recheck_after": "", "needs_user": False,
@@ -2672,7 +2688,9 @@ REGISTRY: list[ShadowItem] = [
     ShadowItem(
         id="risk_size_tier_forward",
         name="RFC-155 P2 风险尺寸前瞻记录影子",
-        status=ShadowStatus.OBSERVING,
+        # 2026-12-04 用户裁「按推荐组合」：R2 到期未过；其余臂只作描述且后半窗不稳，
+        # 整个前瞻实验归 NO_DEPLOY 终态。写方/产物暂留，停采仍须六面消费方路由。
+        status=ShadowStatus.KILLED,
         description="每条真正走到 execute_instruction 的指令, 只记录风险旗标/六种 "
                     "would_multiplier/counterfactual_size 与实际执行结果; "
                     "**不改实际 size/入场/退出**。用于前瞻验证 R1/R4 尺寸分层。",
@@ -2703,6 +2721,13 @@ REGISTRY: list[ShadowItem] = [
                          "日聚类 mean=-1.5591bps、CI80=[-3.5571,0.4390]、MDE80=3.3102；"
                          "经济/稳健性/统计门均未过。机械汇总仍显示 TOO_EARLY 是因样本门优先，"
                          "不得到期续观；按预注册关闭 R2 转生产路径。其余臂只作描述，不因此转正。"},
+            {"date": "2026-12-04", "verdict": "NO_DEPLOY (用户裁「按推荐组合」)",
+             "evidence": "只读复跑输出 /tmp/risk_size_tier_forward_20261204.json "
+                         "sha256=2f543e9f56bdae57e6e2db6b20de9f5db3db0bb80911b7417d105799c6934d08："
+                         "forward 109/joined108/29日；R1 atr5 Δ=-$13.32；R2 已到期失败；"
+                         "ge2/product 虽全窗 Δ+$154.32/+$478.21，但后半窗分别 $0/−$14.29，"
+                         "且 R2 选择说明禁止改挑其他臂。故不把全窗正值当事后替代判据，"
+                         "实验归终态；真实 size 从未改变，采集停不停另走消费方路由。"},
         ],
         notes="记录器在 execute 前构建、execute 后收口; 成功行清旧 skip_reason 到 "
               "prior_skip_reason。数据从下次重启后的执行尝试开始; 评估器只读 join "
@@ -2967,7 +2992,9 @@ REGISTRY: list[ShadowItem] = [
     ShadowItem(
         id="eod_depth_gate",
         name="EOD 深水闸影子 (would_revoke record-only)",
-        status=ShadowStatus.OBSERVING,
+        # 2026-12-04 用户裁「按推荐组合」：落实 10-14 既有终裁的状态归账；
+        # 仅 OBSERVING→KILLED，采集/结算/cron/config 均不变，停采仍另裁。
+        status=ShadowStatus.KILLED,
         description="B19 (RFC-079): EOD 豁免判定时刻净水深 ≤-2.5% 记 would_revoke "
                     "(record-only, 真仓照常豁免持夜); 次日结算 Δ=反事实EOD平−实际结局 "
                     "(费两边抵消=纯价差)。打点 app/playbook/overnight_decision."
@@ -4179,6 +4206,14 @@ REGISTRY: list[ShadowItem] = [
                             "剔 top3 后均值>0; 历史样本只作假设生成, 不作裁决依据。",
         eval_script="scripts/breakeven_shadow_settle.py",
         created="2026-10-21",
+        last_evaluated="2026-12-04",
+        verdict_history=[
+            {"date": "2026-12-04", "verdict": "PASS_DESIGN_ONLY (用户裁「按推荐组合」)",
+             "evidence": "prospective n=89≥30、保守 mean_delta=+$2.789/笔>0、日聚类 t=3.274>2、"
+                         "剔 top3 后 +$1.86/笔>0，预注册 flip_criteria 全过。用户将其保留为12月第5槽，"
+                         "仅做部分平仓执行可行性/成本设计；当前 close 路径不支持部分平仓，"
+                         "PASS≠已部署，不改真实出场、不自动上线。"},
+        ],
         notes="2026-10-22 补登记 (全链路复查 R2: KILLED 项下藏活跃新实验 = 跟踪/告警盲区)。"
               "读数命令: 看 data/breakeven_shadow_settlement.json::D.prospective "
               "(n/summary_conservative/day_clustered_t_conservative/mean_excl_top3)。"
@@ -5256,7 +5291,9 @@ REGISTRY: list[ShadowItem] = [
     ShadowItem(
         id="s1_short_after_open",
         name="空头「开盘45分钟后」入场臂前瞻判据 (B23)",
-        status=ShadowStatus.OBSERVING,
+        # 2026-12-04 用户裁「按推荐组合」：执行 12-03 已触发的预注册停止条件；
+        # 仅关闭 B23 转正路径，s1_arm_enabled 本为 false，无实臂停机/配置变更。
+        status=ShadowStatus.KILLED,
         description="判据字典 B23 的登记项: 人群 = A10 口径 ∧ direction='SHORT' ∧ ET 入场 >=09:45 "
                     "∧ 已平仓, 前瞻窗口自 2026-11-16 起。评估器每小时可重算 (只读 trade_records), "
                     "落档前的 88 笔仅作历史参照, 不入判据。不改任何入场/退出判定。",
@@ -5272,6 +5309,14 @@ REGISTRY: list[ShadowItem] = [
         eval_script="scripts/s1_short_after_open_cohort.py",
         eval_on_demand=True,
         created="2026-11-15",
+        last_evaluated="2026-12-03",
+        verdict_history=[
+            {"date": "2026-12-03", "verdict": "S1_STOP_TRIGGERED_NO_DEPLOY",
+             "evidence": "data/s1_cohort/latest.json: forward_n=39、净 −$74.72/−4.80bps，"
+                         "满足预注册 S1「n≥15 且净 bps<0」停止条件；stop_conditions_triggered 非空。"
+                         "2026-12-04 用户裁「按推荐组合」关闭 B23 转正路径。s1_arm_enabled=false，"
+                         "无在跑实臂可回滚；S3 未实现边界保留，不宣称三条停止条件均已上线。"},
+        ],
         notes="写方 scripts/s1_short_after_open_cohort.py (sqlite mode=ro, 只读; 产物锚定仓内 data/, "
               "不写交易库不下单)。历史参照: n=88 毛 39.69/费 8.94/净 +30.75bps, 日聚类 t=+2.58。"
               "已知局限: t 取自约 20 个切片的最大值, 逐笔 sd=121 ⇒ 净 bps 不能作短周期判据, "
@@ -6007,6 +6052,12 @@ def check_artifact_consumers() -> list[str]:
         bn = s.data_path.split(" (")[0].strip().split("/")[-1]
         if not bn or bn.endswith(".db"):
             continue                      # DB 内口径由各自 eval 现算, 无产物文件可断供
+        # 通用 latest.json 不能只按 basename 认消费方：S1 2026-12-04 转终态时曾把 45 个
+        # 各写自己 latest.json 的 cron 脚本全报成 S1 读者。此类文件须在同一代码体内同时出现
+        # 父目录（如 s1_cohort），兼容 REPO / "data" / "s1_cohort" / "latest.json" 分段写法；
+        # 非通用文件维持既有 basename 匹配，避免扩大本批行为面。
+        parent_dir = Path(s.data_path.split(" (")[0].strip()).parent.name
+        generic_latest = bn in {"latest.json", "latest.jsonl"}
         stem = bn[:-6] if bn.endswith(".jsonl") else Path(bn).stem
         own_eval = (s.eval_script or "").split("/")[-1]
         consumers = []
@@ -6018,8 +6069,11 @@ def check_artifact_consumers() -> list[str]:
                 continue                  # ③ 写者 (与产物同名脚本) 不算消费者
             if bn not in text:
                 continue                  # 廉价粗筛 (省 tokenize, 见性能注)
-            if bn not in _code_only(text):
+            code = _code_only(text)
+            if bn not in code:
                 continue                  # 精筛: 纯注释/docstring 提及不算
+            if generic_latest and (not parent_dir or parent_dir not in code):
+                continue                  # latest.json 须父目录同现，防跨影子 basename 误配
             if pbn in cron_active:
                 consumers.append(pbn)     # ② 只认 cron 活跃面的消费者
         if consumers:

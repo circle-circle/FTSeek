@@ -123,3 +123,11 @@ updated: 2026-12-02
 - **恢复**：21:04:35-38 watchdog 重连并恢复 SPY/QQQ/BABA 四类订阅；21:05:32/38 健康恢复（中断 55.8s/60.9s）；21:17/21:27/21:37 汇总本窗口停顿 0 次。21:40 宿主 swap used≈899MB、swappiness=0，主进程 VmSwap≈196MB，无 OOM。
 - **边界**：该 WARNING 不属于 21:04 ERROR 突增的 4 条；ABT Finnhub 报价 21:03:00 已恢复，早于本 GC 停顿，不得混因。精确 page-fault 根因未证；缺页/宿主内存竞争仍为候选。当时无在途出场，DA 完成后 BABA id=1952 intact、exit_ledger 0/0；不声称对其它循环零延迟影响。
 - **处置**：本补记纯 .md；不重启、不调 GC、不改缓存、不执行 P3/P4。P3 trim / P4 宿主内存处置仍待用户裁；与 `DEB-20261130-blackout-dailyk-gc-root-review.md` 同族但触发线程/场景不同，不挪用其已结算范围。
+
+## 10. 2026-12-04 P3/P4 一次性裁决
+
+- **用户选择**：「关 P3，规划 P4」。
+- **P3 关闭**：当前主交易进程 RSS≈48MB，拟议 trim 线 150–200MB 仍物理不可达；降阈值只会留下永不触发开关，故不实施、不写入 `.env.us`，不再携带待裁。
+- **P4 仅形成运维方案**：12-04 实测宿主 3563MB、available≈1354MB、swap used≈1173MB；Hermes/qodercli RSS 各约 647MB、Claude 约343MB，ftseek-us MemoryCurrent≈68MB。内存竞争仍是候选根因，非已证明的 page-fault 因果。
+- **执行边界**：保留生产 Hermes，不擅杀任何进程。后续只优先考虑非生产 qodercli/Claude 的资源上限、低峰运行或迁出；扩容由用户/运维侧决定。实施具体 systemd/cgroup/迁移动作前须另给精确变更和回滚。
+- **当前动作**：零配置、零进程、零重启；P3 从队列关闭，P4 转为一次性资源治理方案而非每周重复待裁。

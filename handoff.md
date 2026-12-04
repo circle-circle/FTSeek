@@ -2,6 +2,58 @@
 
 > **写入约定（2026-11-11 起）**：每条交接必须带三件可核凭据 —— `**凭据**`（commit sha / 改动文件数，`git show --stat` 可核）、`**验证**`（可复跑命令 + 日志路径，不写“已通过”）、`**未验证**`（显式列出没验的部分，无则写“无”）。自述≠事实，这三行是给下一个人核的。
 
+## 现役队列（2026-12-04 起唯一执行入口）
+
+> 本表是当前唯一执行/裁决队列；下方日期条目只作历史证据。**未列入本表的旧「待裁/pending/下一步」不得自动续做**；后续条目已完成的，以最新凭据为准。状态变化时同步本表，完成即移出并留在日期流水，不改写历史。
+
+### A. 采样 / 验证中
+
+| 事项 | 下一机械点 | 当前边界 |
+|---|---|---|
+| ① EXT RFC-220 前瞻 + M3/C10 + RFC-222 报价龄 | **12-08 cohort 起**；2027-02-28 或样本门到期结算 | 当前 n=0 是窗前正常态；只采证，不自动复活/放大/接实盘；历史补库已裁不做 |
+| ② RFC-188 staged_lock 经济样本 | 每日 06:39 结算；n≥120 或预注册时间分支 | 仪器/首轮自然日结已验收；当前 paired_n=0，经济证据未过 |
+| ③ entry-confirm forward（附 C2/SIM_PROBE 仪器） | 等自然样本与两臂覆盖率≥95% | 当前两臂约89%，只能INSUFFICIENT；不得提前切light-only或宣称PASS/FAIL |
+| ④ da_frequency_cap_pivot_shadow | 原 **12-28** 死线不变 | 当前10/30日且cap读数负；不追样、不改阈值 |
+| ⑤ be_half_at_arm_d | 12-18 复核部分平仓可行性设计 | 前瞻PASS（n89/t3.274/剔top3+$1.86）；仅设计，真实出场另批 |
+| RFC-221 夜盘新制度观察（永久测量，不占五槽） | **12-07 起**分 regime；≥30 行且 ≥10 ET 日 | ATS 首采已完成；不产生夜盘交易授权 |
+| 当前 HEAD 全仓验证债 | 单独跑一次全量并登记存量红基线 | 只保留这一项；638/1208 等消费方面不是全仓全绿 |
+| NVDA 新仓识别时序边缘 | **仅复发触发** | 护栏本体在；不列主动开发，不凭单次事件改生产 |
+| RFC-223 组合风控 Phase 0 | 一次性对账+owner契约；生产实施另批 | 已裁账户级3%/SIM-LIVE一致、Playbook纳入计量和停新；当前未改阈值/执行码 |
+| RFC-224 Playbook RTH 边界 | 契约/自然窗差分；激活另批 | 已裁设计方向；当前未加闸，不影响EXT/LIVE/退出链 |
+| fee_gate 层 2 | **12-05 执行已批准的 staged 停 cron** | 核六面引用→停45/47两行→观察一周；数据/代码暂留，生产fee_gate不动 |
+| GC P4 资源治理方案 | 仅低峰评估非生产dev资源上限/迁出/扩容 | P3已关闭；保留生产Hermes，不擅杀进程，具体运维变更另给回滚 |
+
+### B. 待用户一次性裁决（agent 不自动执行）
+
+**2026-12-04 九项已全部裁决，当前无遗留旧方向性待裁。** 裁决全文见 `docs/debates/DEB-20261204-active-queue-b-adjudication.md`。后续仅具体生产激活另批：RFC-223/224 实施、任何自动全平、BE-half 真实出场、EXT 转正/放大/实盘；不得把这些另批门解释为旧 B 项未完成。
+
+### C. 已关闭，不再作为待办继承
+
+11 月 §5 待结算；旧 12-21「MAT vs EXT」固定竞争日程；EXT RFC-220 待签/待实施；M3 专用入场追价 bps 落库；OpenD/SDK 升级；财报夜门及该 C17 复活路径；第 N 夜日结；RFC-188 仪器与首轮自然验收；TCA 首次日结；隔夜对冲 Part A；已入库旧 push/merge。2026-12-04 新增关闭：C10 历史补库、capital full 付费回放、GC P3、eod_depth/S1/risk-size 前瞻转正路径；QCOM EXT 黑名单已激活，fee_gate 仅待 12-05 已批准执行窗。完整后续凭据见 `docs/debates/DEB-20261204-historical-debt-and-task-cleanup-audit.md`。
+
+---
+
+## 2026-12-04 · 【用户「检查分析处理现役队列B」】九项一次性裁决完成：§6②EXT+12月五槽、3项终态归账、QCOM EXT禁令ON；FLAT/RTH仅RFC，fee_gate待12-05窗
+
+- **结论**：B队列九项已全裁。§6正式选②EXT、DA继续SIM；11月KR4未达标，12月五槽=EXT/RFC188/entry-confirm/frequency/BE-half。eod_depth/S1/risk-size已KILLED（采集不停）；BE-half PASS仅设计。FLAT_ALL账户级3%+Playbook计量停新+legacy不直接全平、Playbook独立循环RTH上界分别落RFC223/224，生产未改。C10不补库、capital不full、GC P3关闭/P4仅规划；QCOM `EXT_BLACKLIST_GUARD=1`已落.env；fee_gate批准12-05停cron但未提前执行。
+- **凭据**：起点HEAD=`43144be66`；生产改动=`app/playbook/shadow_registry.py`＋`.env.us`；测试=`tests/test_shadow_artifact_consumers.py`；新RFC223/224＋裁决DEB `docs/debates/DEB-20261204-active-queue-b-adjudication.md`＋原DEB/OKR回写。风险尺寸只读复现 `/tmp/risk_size_tier_forward_20261204.json` sha256=2f543e9f…；capital只读分析sha256=7855d0b6…。
+- **验证**：消费方/注册表/黑名单/OKR等同面357 passed（首跑354P/1F暴露latest.json basename误配，修根因后全绿）；棘轮44P/2F=既有906>897+3793>3700未抬基线；py_compile过；受控重启MainPID 979750+冒烟8/8；consumer/intent 0告警；7持仓intact。
+- **未验证/下一步**：QCOM下一EXT自然tick拦截记录待验（已有QCOM仓不强平）；fee_gate 12-05按批准路由停45/47 cron并观察一周；RFC223/224生产激活、自动全平、BE-half真实出场、EXT实盘均另批；全仓pytest未跑；未commit/push。**最后更新：2026-12-04。**
+
+## 2026-12-04 · 【用户「继续」】第一批治理清理落地：顶部唯一现役队列＋OKR届期入口＋对冲PartA状态纠偏；注册表/cron/配置未动
+
+- **结论**：现役队列已分为A采样验证/B待用户裁/C已关闭，旧pending不再自动继承；AGENT/AGENTS/宪章统一指向该队列，OKR-2026-11标为已届期且§5已冻结、§6/KR4待裁，新OKR前保留guardrails；对冲DEB修正为Part A `HEDGE_NOT_WORTH`已结、Part B待裁。B19原文要求「注册表状态变更须另裁」，故eod_depth_gate与S1实际状态归账列入B队列，本批不夹带。
+- **凭据**：HEAD=origin/main=`43144be66`；改动7个.md（handoff/AGENT/AGENTS/协作宪章/OKR-2026-11/对冲DEB/审计DEB），零.py/配置/cron变更；执行记录=`docs/debates/DEB-20261204-historical-debt-and-task-cleanup-audit.md` §7。
+- **验证**：本批文件 scoped `git diff --check`＋新文档尾随空白检查通过；入口过期指针检索零命中；`tests/test_okr_2026_11_scoring.py`＋`tests/test_startup_smoke_check.py` **81 passed**。队列每项均有最新DEB/RFC/OFFICIAL凭据；未运行settlement runner，OFFICIAL未覆盖。
+- **未验证/下一步**：未跑全仓pytest（无代码改动）；未重启。下一步由用户裁B队列；fee_gate层2仍按12-05路由另裁，不自动停采。**最后更新：2026-12-04。**
+
+## 2026-12-04 · 【用户「检查历史债务和任务」】只读时效/空耗审计：11月§5已结算不可重跑；KR4总超编+17个过期复看闹钟待收敛；建议短现役队列+逐项退役，非删历史/批量停采
+
+- **结论**：需要调整。①11月§5已于12-01冻结OFFICIAL（n159/KR1 −31.1761bps NOT_MET/KR2 MET），旧“待结算”关闭；§6正式Pivot与KR4总定性仍待用户裁。②注册表实载125项=OBSERVING68/KILLED51/GRADUATED2/SUPERSEDED4；68含21 PERM及dormant/挂账，**不等于68项都该砍**，但空reason可裁决桶37+过期复看17证明KR4未闭环。③明确旧任务关闭清单含EXT RFC220待实施、M3专用入场追价落库、OpenD升级、财报夜门、第N夜日结、RFC188仪器/首轮自然验收、对冲Part A待测等。④handoff已1.52MB/6146行/483条目，建议顶部短现役队列+保留历史，不再复制旧pending。
+- **凭据**：HEAD=origin/main=`43144be66`；新增 `docs/debates/DEB-20261204-historical-debt-and-task-cleanup-audit.md`＋本条，共2个.md；未改app/config/tests/cron/注册表。完整逐项证据、仍有效任务与7项用户裁决清单见该DEB。
+- **验证**：只读import `app/playbook/shadow_registry.py` 统计状态/ADJUDICATED；`crontab -l`只读核挂载；官方结算凭据=`data/reports/okr_2026_11_settlement_1130_official.json`+DEB-20261129:2147-2152；`git status/log`核旧push事项。未运行settlement runner、未覆盖OFFICIAL。
+- **未验证/下一步**：未跑全仓pytest（本批纯只读+.md，不构成新理由）；未执行任何eval写方、未停cron、未重启。下一步先批纯治理队列/状态纠偏，再一次性裁§6+KR4/FLAT_ALL PartB/盘后SIM/历史补库/capital pilot/QCOM/GC；fee_gate层2按12-05既定路由另裁。**最后更新：2026-12-04。**
+
 ## 2026-12-03 23:30 CST · 【用户「修复明确存在的异常」】FLAT_ALL/冲突平仓 SHORT 方向 bug 修复落地：4 处平空 BUY_BACK→BUY（富途只收 BUY/SELL），契约测试 4 绿+受控重启冒烟 8/8；FLAT_ALL 口径冲突与 NVDA 新仓识别时序边缘单列待裁未改
 
 - **结论**：开盘巡检抓到真实异常——09:51 ET FLAT_ALL 组合止损在账户回撤 3.10% 触发全平，NVDA SHORT 平仓被富途拒「下单方向仅支持 BUY/SELL」。根因=4 处 legacy/conflict 平空路径误用 `trd_side="BUY_BACK"`（富途只收 BUY/SELL，正常工作路径 broker_adapter:738 平空用 TrdSide.BUY）。修复=4 处平空 BUY_BACK→BUY（order_executor:1065/4895/5138 + position_monitor:216）。`_close_position` 本就有 playbook 护栏（is_playbook_open_position:4684，R-7b/c），playbook 仓由 dual_broker 自管，本修复不移除不削弱护栏。

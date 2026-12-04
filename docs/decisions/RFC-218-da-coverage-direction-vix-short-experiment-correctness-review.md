@@ -1720,3 +1720,11 @@ RFC-217 归档：10 条带标记指令、3 笔成交、仅 1 笔已平 CAT `+$9.
 - 凭据：`tests/test_da_chain_truth_table.py`（41 绿）；`data/shadow/da_chain_audit/2026-11-28/{truth_table,view_manifest,funnel_audit}.json`；探针 `/tmp/rfc218_s29_*.py`。
 - 未验证：独立性分歧历史发生数（台账 n=10 缺 challenger_tier）；合成真值表非收益证据。
 - 回滚：纯文档/影子产物/测试，删除即回滚，无生产影响。
+
+## 30. 2026-12-04 EXT 黑名单首命中后的正式裁决
+
+- 首个自然命中已发生：`data/shadow/ext_blacklist_first_hit_notified.json` 记录 US.QCOM=2026-12-03T07:02:10-05:00；当日 premarket/afterhours 均有影子台账。
+- 用户裁「全部按推荐」：启用 `EXT_BLACKLIST_GUARD=1`，使 EXT 与 Playbook 的全局禁止语义一致。依据是**禁止语义/风控一致性**，不是收益预测。
+- §17.4 的 4 笔 QCOM EXT 全盈利（合计 +$75.66）仍作为小样本反面披露，不改写、不据此主张收益改善。
+- 执行仅 `.env.us` 0→1；EXT cron fresh-import 下一 tick 生效，无需重启。`EXT_BLACKLIST_SHADOW=1` 保持，四锁/REAL 权限不变。
+- 回滚=`EXT_BLACKLIST_GUARD=0`，下一 tick 恢复旧供给面；历史影子/拦截记录保留。
