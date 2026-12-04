@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import Counter
 from datetime import datetime
@@ -88,6 +89,8 @@ CAVEATS = (
     "本器不计算任何收益/PnL/出场路径; 无成交假设就没有反事实净额。",
     "cycle 的 n_priced/n_would_trigger 按轮累加, 同一指令跨轮会重复计; "
     "指令级读数以 hits.n_dedup / n_new_hits 为准。",
+    "默认按 RFC-200 合法窗 09:30–09:45 ET 过滤: 盘前/深夜等窗外行剔除并隔离计入 "
+    "data_quality.n_excluded_* (原始 jsonl 不改写); --no-window-filter 复现未过滤旧读数。",
 )
 
 
@@ -117,6 +120,38 @@ def _min_to_hhmm(minute: int | None) -> str | None:
     if minute is None or minute < 0:
         return None
     return f"{minute // 60:02d}:{minute % 60:02d}"
+
+
+# ── A2 (2026-12-04, DEB-20261204-blackout-shadow-window-pollution): RTH 开盘窗过滤 ──
+# 黑窗观测的合法窗 = 09:30–09:45 ET (RFC-200 §6 的 0945 开盘禁入窗)。12-02 宿主迁移后
+# 独立循环跨相位运行, open-floor 分支对任何 09:45 前时刻为真 ⇒ 盘前(08:40)/深夜也 append,
+# 污染命中读数。本过滤把窗外行剔除并隔离上报 (原始 jsonl 不改写); --no-window-filter 复现旧读数。
+#
+# 窗界用 RFC-200 规格固定值 [09:30, 09:45), 不逐行取 blackout_hhmm 推上界:
+#   · 生产 663 行 blackout_hhmm 全 = 945, 固定上界与逐行上界等价;
+#   · 逐行上界会把「盘中改配置」的混合 hhmm 行 (blackout_hhmm_mixed 契约) 误剔,
+#     配置漂移仍由 cycle.blackout_hhmm_seen / blackout_hhmm_mixed 单独可见, 不靠剔行表达。
+RTH_OPEN_MIN = 570        # 09:30 ET 窗下界 (RTH 开盘)
+RTH_OPEN_END_MIN = 585    # 09:45 ET 窗上界 (RFC-200 entry_open_blackout_hhmm=0945)
+
+
+def _row_et_min(row: dict) -> int | None:
+    """窗成员判定用权威 ts (ET-local ISO) 推导分钟; 缺 ts 回退 et_min 字段。
+
+    为什么用 ts 而非 et_min: hit 行的 et_min 字段在历史夹具/部分写方可能缺省/失真,
+    ts 是写方落盘的真实 ET 时刻, 更权威。生产污染行 ts=08:40 ⇒ 520 < 570 被剔。
+    """
+    m = re.search(r"T(\d{2}):(\d{2})", str(row.get("ts") or ""))
+    if m:
+        return int(m.group(1)) * 60 + int(m.group(2))
+    return _as_int(row.get("et_min"))
+
+
+def _in_open_window(row: dict) -> bool:
+    m = _row_et_min(row)
+    if m is None:
+        return True  # 无 ts 也无 et_min 的旧行: 无法判定, 保留并单独计数
+    return RTH_OPEN_MIN <= m < RTH_OPEN_END_MIN
 
 
 def load_rows(path: Path) -> tuple[list[dict], dict]:
@@ -231,7 +266,7 @@ def _quote_denominator(cycle: dict) -> int:
 
 
 def evaluate(rows: list[dict], requested_date: str | None = None,
-             meta: dict | None = None) -> dict:
+             meta: dict | None = None, window_filter: bool = True) -> dict:
     """评估一个 ET 交易日。纯函数; 不读文件、不写文件。"""
     meta = dict(meta or {})
     date_str = _pick_date(rows, requested_date)
@@ -240,10 +275,17 @@ def evaluate(rows: list[dict], requested_date: str | None = None,
     rows_missing_date = sum(1 for r in rows if not _norm_date(r.get("date")))
     day_rows = ([r for r in rows if _norm_date(r.get("date")) == date_str]
                 if date_str else [])
-    cycles_raw = [r for r in day_rows if str(r.get("kind") or "") == "cycle"]
-    hits_raw = [r for r in day_rows if str(r.get("kind") or "") == "hit"]
+    if window_filter:
+        scoped_rows = [r for r in day_rows if _in_open_window(r)]
+        excluded_rows = [r for r in day_rows if not _in_open_window(r)]
+    else:
+        scoped_rows, excluded_rows = day_rows, []
+    excluded_mins = [m for m in (_row_et_min(r) for r in excluded_rows)
+                     if m is not None]
+    cycles_raw = [r for r in scoped_rows if str(r.get("kind") or "") == "cycle"]
+    hits_raw = [r for r in scoped_rows if str(r.get("kind") or "") == "hit"]
     known = {"cycle", "hit"}
-    unknown_kind = sum(1 for r in day_rows if str(r.get("kind") or "") not in known)
+    unknown_kind = sum(1 for r in scoped_rows if str(r.get("kind") or "") not in known)
 
     cycles = sorted((_cycle_view(r) for r in cycles_raw), key=_cycle_time_key)
 
@@ -302,8 +344,9 @@ def evaluate(rows: list[dict], requested_date: str | None = None,
                         "文件缺失或无任何有效行 (R1 起每轮均应落 cycle，按停摆处理)"))
     elif not cycles:
         status = STATUS_NO_CYCLES
-        detail = (f"{date_str} 有 {len(day_rows)} 行但没有 kind=cycle ⇒ "
-                  f"无法证明观测活着 (R1 起每轮均应落 cycle)")
+        detail = (f"{date_str} 窗内 {len(scoped_rows)} 行没有 kind=cycle ⇒ "
+                  f"无法证明观测活着 (R1 起每轮均应落 cycle)"
+                  + (f"; 另有 {len(excluded_rows)} 窗外行已隔离" if excluded_rows else ""))
     elif quote_all_failed:
         status = STATUS_QUOTE_ALL_FAIL
         detail = (f"{len(cycles_with_inst)} 个含指令轮次全部 n_priced=0 ⇒ "
@@ -388,6 +431,17 @@ def evaluate(rows: list[dict], requested_date: str | None = None,
             "rows_other_dates": sum(v for k, v in all_dates.items() if k != date_str),
             "unknown_kind_rows": unknown_kind,
             "dates_seen": sorted(all_dates),
+            "window_filter_applied": window_filter,
+            "window_et_min_lower": RTH_OPEN_MIN,
+            "window_et_min_upper": RTH_OPEN_END_MIN,
+            "n_excluded_out_of_window": len(excluded_rows),
+            "n_excluded_cycles": sum(1 for r in excluded_rows
+                                     if str(r.get("kind") or "") == "cycle"),
+            "n_excluded_hits": sum(1 for r in excluded_rows
+                                   if str(r.get("kind") or "") == "hit"),
+            "excluded_et_min_range": ([min(excluded_mins), max(excluded_mins)]
+                                      if excluded_mins else None),
+            "n_rows_missing_time": sum(1 for r in day_rows if _row_et_min(r) is None),
         },
         "mounting": {
             "data_path_exists": bool(meta.get("file_exists")),
@@ -422,6 +476,12 @@ def _render_text(result: dict) -> str:
          f"OTHER={hits['n_by_decision_source']['OTHER']} (空did={hits['n_empty_decision_id']}) | "
          f"路径={hits['n_by_entry_path']}"),
     ]
+    if dq.get("window_filter_applied"):
+        lines.append(
+            f"窗过滤: 09:30–09:45 ET 内保留; 窗外隔离={dq.get('n_excluded_out_of_window')} "
+            f"(cycle={dq.get('n_excluded_cycles')} hit={dq.get('n_excluded_hits')}) "
+            f"窗外ET分钟范围={dq.get('excluded_et_min_range')} "
+            f"缺时间保留={dq.get('n_rows_missing_time')} (--no-window-filter 复现旧读数)")
     if dq.get("bad_lines") or dq.get("non_dict_lines"):
         lines.append(f"⚠️ 数据质量: 坏行={dq.get('bad_lines')} "
                      f"非对象行={dq.get('non_dict_lines')} (见 data_quality.bad_line_samples)")
@@ -438,11 +498,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="输出机器可读 JSON")
     parser.add_argument("--out", default=str(DEFAULT_OUT), help="latest.json 产物路径")
     parser.add_argument("--no-write", action="store_true", help="只打印, 不落 latest.json")
+    parser.add_argument("--no-window-filter", action="store_true",
+                        help="关闭 09:30–09:45 ET 窗过滤, 复现未过滤旧读数 (A2 回滚开关)")
     args = parser.parse_args(argv)
 
     path = Path(args.path)
     rows, meta = load_rows(path)
-    result = evaluate(rows, requested_date=args.date, meta=meta)
+    result = evaluate(rows, requested_date=args.date, meta=meta,
+                      window_filter=not args.no_window_filter)
     result["path"] = str(path)
     result["generated_at"] = datetime.now(ET).isoformat(timespec="seconds")
 

@@ -234,6 +234,10 @@ class TestChainExecuteStage:
             #   委托数归零)。生产语义正确, 泄漏的是夹具不是门。门自身 36 例见
             #   tests/test_entry_confirm_gate.py (含 arm→sweep→CONFIRMED/ABANDONED 全路径)。
             "entry_confirm_enabled": False,
+            # RFC-224: 同类 wall-clock 门；离线冻结材料无真实市场相位，显式关闭。
+            # force=True 在生产语义下也不能绕过RTH；本夹具改配置而非钻force后门。
+            # RTH各相位/异常/force契约由 test_auto_execute_open_floor.py 独立覆盖。
+            "entry_rth_phase_gate_enabled": False,
             "earnings_blackout_gate_enabled": False,
             "low_atr_gate_enabled": True,
             "low_atr_gate_min_atr_pct": 0.03,

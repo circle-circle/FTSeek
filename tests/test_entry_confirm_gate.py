@@ -1592,8 +1592,25 @@ def test_tail_objective_never_turns_unresolved_trades_into_zero():
     assert report["arms"]["holdout"]["resolved_n"] == 18
     assert report["arms"]["holdout"]["resolution_coverage"] == 0.9
     assert report["arms"]["holdout"]["net_sum"] == -992.0
+    assert report["unresolved_reasons"]["holdout"] == {
+        "confirmed_no_trade": 2,
+    }, "无成交的 CONFIRMED/holdout 必须显式归因，不得混成身份冲突"
     assert report["sample_gate"]["coverage_ok"] is False
     assert report["verdict"] == "INSUFFICIENT"
+
+
+def test_tail_objective_distinguishes_open_trade_from_missing_trade():
+    from scripts import settle_entry_confirm_forward as st
+
+    rows, joined = _tail_objective_fixture()
+    joined.pop("h-0-0")
+    actual_trade_ids = set(joined) | {"h-0-0"}  # 有真实仓但尚未平仓
+    report = st.tail_objective(rows, joined, actual_trade_ids)
+
+    holdout = report["assignment_integrity"]["holdout"]
+    assert holdout["open_trade_unresolved_n"] == 1
+    assert report["unresolved_reasons"]["holdout"] == {"open_trade": 1}
+    assert report["arms"]["holdout"]["resolved_n"] == 19
 
 
 def test_main_uses_tail_objective_instead_of_legacy_winner_and_opp_gates(tmp_path, monkeypatch):

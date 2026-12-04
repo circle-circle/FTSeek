@@ -327,3 +327,17 @@
    这说明**历史窗的分层结论不能当前瞻预期**，更不能据此提前设门。
 2. **该口径与 §3.1 判据正交**：即使将来该格持续为正/为负，也不能替代 treatment/control 的主读数。
 3. **不得用于 holdout 再分配**：SHA1 分流保持不变（§9 同款约束）。
+
+## 11. 2026-12-04 unresolved 覆盖率归因补丁（判据不变）
+
+- 当前 treatment/holdout 覆盖率仍分别为 **89.44%/89.09%**，所以 verdict 继续 `INSUFFICIENT`，95% 门不降低。
+- 全量逐 assignment 只读归因：treatment 17 个 `confirmed_no_trade` + 2 个真实 `open_trade`；holdout 6 个 `confirmed_no_trade`；**identity_conflict=0**。11-20 已知零执行日贡献了集中的一批无成交记录。
+- `confirmed_no_trade` 表示确认/对照后没有任何 PLAYBOOK_SIM 成交记录，无法区分未成交与链路漏记；不得事后补成净 0。真实未平仓也不得提前记 0。
+- 结算器新增顶层 `unresolved_reasons`（treatment/holdout/total），只补原因分类，不改变 assigned/resolved 分母、净值、阈值或交易行为；既有 assignment_integrity 数值结构保持不变。
+- 契约：85 例 entry-confirm 文件绿；最终执行面 443 passed/3 存量红。生产最新产物已刷新，verdict 仍 INSUFFICIENT。
+- 后续真正需要减少的是新产生的 `confirmed_no_trade` 未知态；旧样本不洗白，不为提高覆盖率而改判据。
+
+### 11.1 2026-12-04 独立复核注（reviewer，只读）
+- 自行重算（jsonl＋DB mode=ro，不调结算器函数）与生产 `data/shadow/entry_confirm_forward_latest.json`（mtime 13:29，未被复核覆盖）逐字一致：treatment assigned=180/resolved=161/cov=0.8944、holdout 55/49/0.8909；`unresolved_reasons`=treatment{confirmed_no_trade:17,open_trade:2}/holdout{confirmed_no_trade:6}/total{23,2}；identity_conflict=0；verdict=INSUFFICIENT（cov<95%、paired_days=16≥10、n 门满足）。
+- 补丁仅在 `current_cohort.tail_objective` 下新增 `unresolved_reasons`，assigned/resolved 分母/净值/阈值/交易行为不变 ⇒ **合理有效**。`tests/test_entry_confirm_gate.py` 85 passed。
+- 次要：L337「443 passed/3 存量红」与 RFC-224 §5 同缺可复跑命令/文件清单，无法按字面独立复现（两离线夹具红已证存量）。详见 RFC-224 §6.4。

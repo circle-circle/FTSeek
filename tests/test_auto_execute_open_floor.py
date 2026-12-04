@@ -95,7 +95,7 @@ def frozen():
     return _set
 
 
-def _run(monkeypatch, reached, frozen):
+def _run(monkeypatch, reached, frozen, force=False, playbook_cfg=None):
     import pytz
 
     def _mark(name):
@@ -106,7 +106,7 @@ def _run(monkeypatch, reached, frozen):
 
     return aef.run_playbook_auto_execute(
         scheduler=object(),
-        force=False,
+        force=force,
         datetime_cls=frozen.datetime_cls,
         _now_et=lambda: pytz.timezone("America/New_York"),
         _today_et_str=lambda: "2026-11-12",
@@ -127,7 +127,7 @@ def _run(monkeypatch, reached, frozen):
         _load_execution_budget=_mark("budget"),
         _mirror_instruction_to_live_if_allowed=_mark("mirror"),
         _normalize_regime_str=lambda x: x,
-        _playbook_cfg=lambda k, d=None: (True if k == "auto_execute" else d),
+        _playbook_cfg=playbook_cfg or (lambda k, d=None: (True if k == "auto_execute" else d)),
         _positive_finite_atr=_mark("atr"),
         _resolve_sizing_base=_mark("sizing"),
         _shadow_dedup_claim=_mark("sc"),
@@ -166,6 +166,78 @@ def test_rollback_0935_reproduces_legacy_floor(monkeypatch, frozen):
     reached2 = []
     _run(monkeypatch, reached2, frozen)
     assert "preflight" not in reached2
+
+
+# ── RFC-224: Playbook 新入场仅限 RTH（独立开关，force 不绕过） ─────────────
+def _rth_playbook_cfg(key, default=None, enabled=True):
+    if key == "auto_execute":
+        return True
+    if key == "entry_rth_phase_gate_enabled":
+        return enabled
+    return default
+
+
+@pytest.mark.parametrize("phase_name", ["PRE_MARKET", "AFTER_HOURS", "OVERNIGHT", "WEEKEND"])
+@pytest.mark.parametrize("force", [False, True])
+def test_rth_gate_blocks_all_non_trading_phases_even_with_force(
+        monkeypatch, frozen, phase_name, force):
+    from app.core.scheduler_triggers import MarketPhase
+
+    monkeypatch.setattr("app.core.scheduler_triggers.get_market_phase",
+                        lambda: MarketPhase[phase_name])
+    frozen(2026, 11, 12, 16, 30)
+    reached = []
+    out = _run(monkeypatch, reached, frozen, force=force,
+               playbook_cfg=lambda k, d=None: _rth_playbook_cfg(k, d, True))
+    assert out["reason"] == "entry_phase_not_trading"
+    assert out["market_phase"] == MarketPhase[phase_name].value
+    assert reached == [], "非RTH不得进入bridge/preflight/预算或券商链"
+
+
+def test_rth_gate_allows_normal_trading_phase(monkeypatch, frozen):
+    from app.core.scheduler_triggers import MarketPhase
+
+    monkeypatch.setattr("app.core.scheduler_triggers.get_market_phase",
+                        lambda: MarketPhase.TRADING)
+    frozen(2026, 11, 12, 10, 0)
+    reached = []
+    _run(monkeypatch, reached, frozen,
+         playbook_cfg=lambda k, d=None: _rth_playbook_cfg(k, d, True))
+    assert reached[:2] == ["bridge", "preflight"]
+
+
+def test_rth_gate_phase_error_fails_closed(monkeypatch, frozen):
+    monkeypatch.setattr("app.core.scheduler_triggers.get_market_phase",
+                        lambda: (_ for _ in ()).throw(RuntimeError("phase unavailable")))
+    frozen(2026, 11, 12, 10, 0)
+    reached = []
+    out = _run(monkeypatch, reached, frozen,
+               playbook_cfg=lambda k, d=None: _rth_playbook_cfg(k, d, True))
+    assert out["reason"] == "entry_phase_not_trading"
+    assert out["market_phase"] == "ERROR"
+    assert reached == []
+
+
+def test_rth_gate_config_false_restores_legacy_afterhours_path(monkeypatch, frozen):
+    from app.core.scheduler_triggers import MarketPhase
+
+    monkeypatch.setattr("app.core.scheduler_triggers.get_market_phase",
+                        lambda: MarketPhase.AFTER_HOURS)
+    frozen(2026, 11, 12, 16, 30)
+    reached = []
+    _run(monkeypatch, reached, frozen,
+         playbook_cfg=lambda k, d=None: _rth_playbook_cfg(k, d, False))
+    assert reached[:2] == ["bridge", "preflight"]
+
+
+def test_rth_gate_production_config_enabled():
+    import yaml
+    from app.playbook.pipeline_parts.runtime_context import _playbook_cfg
+
+    cfg = yaml.safe_load((REPO / "config" / "unified_config.yaml").read_text(encoding="utf-8"))
+    assert cfg["playbook"]["entry_rth_phase_gate_enabled"] is True
+    # 钉实际运行回调，而非只钉YAML层级：此前错放execution_parameters曾导致线上仍走旧分支。
+    assert _playbook_cfg("entry_rth_phase_gate_enabled", False) is True
 
 
 # ── 3. 源码契约: 硬编码不得回归 ─────────────────────────────────────

@@ -5118,7 +5118,14 @@ REGISTRY: list[ShadowItem] = [
               "停摆检查 = check_mounting 的产出缺失/超龄 (14d) 哨兵; eval_on_demand=True "
               "表示评估器按需手跑、不要求 cron 挂载。R1 起每轮必写 cycle（含零候选/零报价），"
               "周末/假日停在上一交易日属预期 (<14d)。"
-              "回滚: config 置 false (真停写方) + 删本条目/evaluator; 产物留档。",
+              "回滚: config 置 false (真停写方) + 删本条目/evaluator; 产物留档。"
+              "【代际边界 2026-12-04, RFC-224 + DEB-20261204-blackout-shadow-window-pollution】"
+              "RFC-224 RTH 相位闸 (auto_execute_flow.py L405 早退) 位于 open-floor/emit_blackout_shadow "
+              "(L436) 之前 ⇒ PRE_MARKET/OVERNIGHT/AFTER_HOURS 相位下影子不再 append; 合法窗 "
+              "09:30–09:45 ET 属 TRADING, 闸放行, 窗内 emit 不受影响。12-02 宿主迁移后至 12-04 "
+              "部署前, 独立循环跨相位运行曾把盘前(08:40 ET)/深夜行写入 jsonl (历史污染, 原始行保留不改写)。"
+              "evaluator 自 2026-12-04 起默认按 09:30–09:45 ET 窗过滤, 窗外行剔除并隔离计入 "
+              "data_quality.n_excluded_*; --no-window-filter 复现未过滤旧读数。读数代际以 12-04 为界。",
     ),
     ShadowItem(
         id="us_overnight_shadow",

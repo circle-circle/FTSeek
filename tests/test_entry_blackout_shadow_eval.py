@@ -277,3 +277,109 @@ def test_mount_sentinel_surfaces_missing_output(monkeypatch, tmp_path):
     assert any("产出缺失" in w and "entry_blackout_shadow" in w for w in warnings)
     assert not any("悬空观察" in w for w in warnings), (
         "eval_on_demand=True 的按需评估器不应被报 eval 悬空")
+
+
+# ── A2 (2026-12-04, DEB-20261204-blackout-shadow-window-pollution): 窗过滤契约 ──
+def test_a2_out_of_window_rows_excluded_and_quarantined():
+    """盘前(08:40)/深夜(00:10) 污染行剔除并隔离上报; 窗内 cycle/hit 保留。"""
+    d = "2026-12-03"
+    rows = [
+        _cycle(d, f"{d}T09:35:00-05:00", 575, 3, 3),       # 窗内
+        _cycle(d, f"{d}T08:40:00-05:00", 520, 9, 9),       # 盘前污染
+        _cycle(d, f"{d}T00:10:00-05:00", 10, 9, 9),        # 深夜污染
+        _hit(d, f"{d}T09:36:00-05:00", 1),                 # 窗内 hit
+        _hit(d, f"{d}T08:40:00-05:00", 2),                 # 盘前 hit 污染
+    ]
+    res = ev.evaluate(rows)
+    assert res["status"] == ev.STATUS_OK
+    assert res["cycle"]["n_cycles"] == 1
+    assert res["hits"]["n_rows_raw"] == 1
+    assert res["hits"]["n_dedup"] == 1
+    dq = res["data_quality"]
+    assert dq["window_filter_applied"] is True
+    assert dq["window_et_min_lower"] == 570
+    assert dq["window_et_min_upper"] == 585
+    assert dq["n_excluded_out_of_window"] == 3
+    assert dq["n_excluded_cycles"] == 2
+    assert dq["n_excluded_hits"] == 1
+    assert dq["excluded_et_min_range"] == [10, 520]
+
+
+def test_a2_no_window_filter_reproduces_legacy_counts():
+    """--no-window-filter / window_filter=False 复现未过滤旧读数 (A2 回滚开关)。"""
+    d = "2026-12-03"
+    rows = [
+        _cycle(d, f"{d}T09:35:00-05:00", 575, 3, 3),
+        _cycle(d, f"{d}T08:40:00-05:00", 520, 9, 9),
+        _hit(d, f"{d}T09:36:00-05:00", 1),
+        _hit(d, f"{d}T08:40:00-05:00", 2),
+    ]
+    legacy = ev.evaluate(rows, window_filter=False)
+    assert legacy["cycle"]["n_cycles"] == 2
+    assert legacy["hits"]["n_rows_raw"] == 2
+    assert legacy["data_quality"]["window_filter_applied"] is False
+    assert legacy["data_quality"]["n_excluded_out_of_window"] == 0
+    scoped = ev.evaluate(rows, window_filter=True)
+    assert scoped["cycle"]["n_cycles"] == 1
+    assert scoped["hits"]["n_rows_raw"] == 1
+
+
+def test_a2_cli_no_window_flag(capsys, tmp_path):
+    d = "2026-12-03"
+    p = tmp_path / "shadow.jsonl"
+    _write(p, [
+        _cycle(d, f"{d}T09:35:00-05:00", 575, 3, 3),
+        _cycle(d, f"{d}T08:40:00-05:00", 520, 9, 9),
+    ])
+    _, res_on = _run_json(capsys, p, "--date", d)
+    assert res_on["cycle"]["n_cycles"] == 1
+    assert res_on["data_quality"]["window_filter_applied"] is True
+    _, res_off = _run_json(capsys, p, "--date", d, "--no-window-filter")
+    assert res_off["cycle"]["n_cycles"] == 2
+    assert res_off["data_quality"]["window_filter_applied"] is False
+
+
+def test_a2_legacy_missing_time_rows_kept_and_counted():
+    """无 ts 也无 et_min 的旧行无法判定窗成员 ⇒ 保留并单独计数, 不静默丢弃。"""
+    d = "2026-11-12"
+    cyc = _cycle(d, "", 575, 3, 3)
+    cyc.pop("et_min")
+    hit = _hit(d, "", 1)
+    hit.pop("et_min")
+    res = ev.evaluate([cyc, hit])
+    assert res["cycle"]["n_cycles"] == 1
+    assert res["hits"]["n_dedup"] == 1
+    assert res["data_quality"]["n_rows_missing_time"] == 2
+    assert res["data_quality"]["n_excluded_out_of_window"] == 0
+
+
+def test_a2_mixed_blackout_hhmm_not_excluded_by_upper_bound():
+    """窗上界用 RFC-200 固定 0945, 不逐行取 blackout_hhmm; 盘中改配置混合行不被误剔。"""
+    d = "2026-11-12"
+    rows = [
+        _cycle(d, f"{d}T09:35:00-05:00", 575, 3, 0),            # hhmm 945
+        _cycle(d, f"{d}T09:40:00-05:00", 580, 3, 0, hhmm=935),  # hhmm 935, 09:40 仍保留
+    ]
+    res = ev.evaluate(rows)
+    assert res["cycle"]["n_cycles"] == 2
+    assert res["cycle"]["blackout_hhmm_mixed"] is True
+    assert res["data_quality"]["n_excluded_out_of_window"] == 0
+
+
+def test_a2_window_boundaries():
+    """09:30 含 / 09:45 不含 / 09:29 剔 / 09:44 留。"""
+    d = "2026-12-03"
+    rows = [
+        _cycle(d, f"{d}T09:30:00-05:00", 570, 1, 1),
+        _cycle(d, f"{d}T09:44:00-05:00", 584, 1, 1),
+        _cycle(d, f"{d}T09:45:00-05:00", 585, 1, 1),
+        _cycle(d, f"{d}T09:29:00-05:00", 569, 1, 1),
+    ]
+    res = ev.evaluate(rows)
+    assert res["cycle"]["n_cycles"] == 2
+    assert res["data_quality"]["n_excluded_out_of_window"] == 2
+
+
+def test_a2_window_caveat_present():
+    res = ev.evaluate([_cycle("2026-11-12", "2026-11-12T09:35:00-05:00", 575, 1, 1)])
+    assert any("09:30–09:45" in c and "--no-window-filter" in c for c in res["caveats"])

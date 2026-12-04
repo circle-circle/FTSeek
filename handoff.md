@@ -12,14 +12,14 @@
 |---|---|---|
 | ① EXT RFC-220 前瞻 + M3/C10 + RFC-222 报价龄 | **12-08 cohort 起**；2027-02-28 或样本门到期结算 | 当前 n=0 是窗前正常态；只采证，不自动复活/放大/接实盘；历史补库已裁不做 |
 | ② RFC-188 staged_lock 经济样本 | 每日 06:39 结算；n≥120 或预注册时间分支 | 仪器/首轮自然日结已验收；当前 paired_n=0，经济证据未过 |
-| ③ entry-confirm forward（附 C2/SIM_PROBE 仪器） | 等自然样本与两臂覆盖率≥95% | 当前两臂约89%，只能INSUFFICIENT；不得提前切light-only或宣称PASS/FAIL |
+| ③ entry-confirm forward（附 C2/SIM_PROBE 仪器） | 等自然样本与两臂覆盖率≥95% | 当前约89%仍INSUFFICIENT；已归因23个confirmed_no_trade+2个真实open、身份冲突0；不降门/不补0 |
 | ④ da_frequency_cap_pivot_shadow | 原 **12-28** 死线不变 | 当前10/30日且cap读数负；不追样、不改阈值 |
 | ⑤ be_half_at_arm_d | 12-18 复核部分平仓可行性设计 | 前瞻PASS（n89/t3.274/剔top3+$1.86）；仅设计，真实出场另批 |
 | RFC-221 夜盘新制度观察（永久测量，不占五槽） | **12-07 起**分 regime；≥30 行且 ≥10 ET 日 | ATS 首采已完成；不产生夜盘交易授权 |
 | 当前 HEAD 全仓验证债 | 单独跑一次全量并登记存量红基线 | 只保留这一项；638/1208 等消费方面不是全仓全绿 |
 | NVDA 新仓识别时序边缘 | **仅复发触发** | 护栏本体在；不列主动开发，不凭单次事件改生产 |
 | RFC-223 组合风控 Phase 0 | 一次性对账+owner契约；生产实施另批 | 已裁账户级3%/SIM-LIVE一致、Playbook纳入计量和停新；当前未改阈值/执行码 |
-| RFC-224 Playbook RTH 边界 | 契约/自然窗差分；激活另批 | 已裁设计方向；当前未加闸，不影响EXT/LIVE/退出链 |
+| RFC-224 Playbook RTH 边界 | **已实施**；下一AFTER_HOURS自然窗复核 | OVERNIGHT真实拦截、force不绕过、fail-close、不影响EXT/LIVE/退出链；复核§6核心有效；A1代际边界注/A2评估器窗过滤+污染隔离/M1可复跑凭据已落地(用户「全部」,DEB-20261204-blackout-shadow-window-pollution) |
 | fee_gate 层 2 | **12-05 执行已批准的 staged 停 cron** | 核六面引用→停45/47两行→观察一周；数据/代码暂留，生产fee_gate不动 |
 | GC P4 资源治理方案 | 仅低峰评估非生产dev资源上限/迁出/扩容 | P3已关闭；保留生产Hermes，不擅杀进程，具体运维变更另给回滚 |
 
@@ -27,11 +27,35 @@
 
 **2026-12-04 九项已全部裁决，当前无遗留旧方向性待裁。** 裁决全文见 `docs/debates/DEB-20261204-active-queue-b-adjudication.md`。后续仅具体生产激活另批：RFC-223/224 实施、任何自动全平、BE-half 真实出场、EXT 转正/放大/实盘；不得把这些另批门解释为旧 B 项未完成。
 
+> **2026-12-04 复核新增三建议已批准落地（用户「全部」）**：A1 注册表代际边界注 / A2 评估器 09:30–09:45 窗过滤＋窗外污染隔离 / M1 可复跑凭据（5 文件面 187/2，C2 通过）。详见 RFC-224 §6.3–6.4、`docs/debates/DEB-20261204-blackout-shadow-window-pollution.md`。原始 jsonl 不改写、未重启。
+
 ### C. 已关闭，不再作为待办继承
 
 11 月 §5 待结算；旧 12-21「MAT vs EXT」固定竞争日程；EXT RFC-220 待签/待实施；M3 专用入场追价 bps 落库；OpenD/SDK 升级；财报夜门及该 C17 复活路径；第 N 夜日结；RFC-188 仪器与首轮自然验收；TCA 首次日结；隔夜对冲 Part A；已入库旧 push/merge。2026-12-04 新增关闭：C10 历史补库、capital full 付费回放、GC P3、eod_depth/S1/risk-size 前瞻转正路径；QCOM EXT 黑名单已激活，fee_gate 仅待 12-05 已批准执行窗。完整后续凭据见 `docs/debates/DEB-20261204-historical-debt-and-task-cleanup-audit.md`。
 
 ---
+
+## 2026-12-04 · 【用户「全部」批准】RFC-224/158 整批 commit+push＋复核三建议 A1/A2/M1 全落地：评估器窗过滤去污染（影子差分实证）、注册表代际边界注、M1 可复跑凭据；原始 jsonl 不改写、未重启
+
+- **结论**：用户「全部」= ①整批 RFC-224/158（实施 .py/config/tests/docs＋复核回写）commit+push（排除他人 WIP）；②复核三建议全收。**A2**（行为变更，读侧）：`entry_blackout_shadow_eval.py` 默认按 09:30–09:45 ET 窗过滤＋窗外行隔离上报（`data_quality.n_excluded_*`），`--no-window-filter` 复现旧读数；窗界用 RFC-200 固定 [570,585) 不逐行取 blackout_hhmm（保混合配置契约）；缺时间旧行保留计数。**A1**：`shadow_registry.py` entry_blackout_shadow `notes` 追加代际边界注（RFC-224 停窗外 emit、12-04 为读数代际界）。**M1**：RFC-224 §6.4 补可复跑命令＋5 文件面 **187/2**＋精确红身份（2 离线夹具 `trigger_context: query_failed`，干净 HEAD 同失败；C2 通过）。
+- **影子先行差分（生产 jsonl 实跑）**：12-02 hit 21→4 / 12-03 hit 21→6（窗外盘前 hit 隔离）；12-04 旧凭深夜 cycle 误报 OK → 新正确报 NO_CYCLES（窗内未开盘）；窗内每日 5 轮 cycle 全保留。原始 663 行 jsonl **逐字不改写**，历史污染留档。
+- **凭据**：变更面 = 评估器 .py＋其测试（23P：16 既有+7 新 A2 契约）＋注册表 notes＋`DEB-20261204-blackout-shadow-window-pollution`＋RFC-224 §6.4(M1)＋本条；整批另含 RFC-224/158 实施 .py/config/tests/docs＋复核 §6/§11.1。**排除他人 WIP**：obsidian_vault/* 与 4 个未跟踪 probe 脚本（da_chain_improvement_probe/da_forward_edge_scorecard/validation_ruler_probe/test_da_forward_edge_scorecard）未纳入。
+- **验证**：评估器 23P、注册表消费方+评估器注册表契约合跑 41P、M1 5 文件面 187/2（2 红存量、C2 绿）；py_compile 评估器/注册表过；`git diff --check` 净。**未重启**：评估器 eval_on_demand=True 无 cron 不被服务 import；A1 仅 notes 文本；RFC-224 写方 .py 已运行（MainPID=985420）。冒烟单发 8/8（无新重启）。
+- **未验证/下一步**：下一 AFTER_HOURS 自然窗仍待自然复核；窗内 hit 仍只是带几何上限（不算收益）；本过滤不回填历史污染经济含义。本批 commit+push 见 git log（`[DEB-20261204] [RFC-224/RFC-158]`，用户「全部」）。**最后更新：2026-12-04。**
+
+## 2026-12-04 · 【用户「检查 RFC-158 §11 / RFC-224 回执 / handoff 最新优化是否合理有效」】独立复核：核心合理有效（已自核）；RFC-224 一处未披露黑窗影子写面副作用＋既有污染待另裁；443/3 无可复跑凭据
+
+- **结论**：①RFC-158 §11 归因补丁**合理有效**——自行重算与生产 latest.json 逐字一致（treatment 180/161/0.8944、holdout 55/49/0.8909、unresolved_reasons 17+2/6、identity_conflict=0、verdict INSUFFICIENT），仅新增 unresolved_reasons，分母/净值/阈值/行为不变。②RFC-224 RTH 闸**核心合理有效**——代码次序（L405 早退在 open-floor/bridge 前）、配置根层 true、force 不绕过、相位异常 fail-close、自然 OVERNIGHT 拦截、MainPID=985420 冒烟单发 8/8、7 持仓 intact、49 例绿均自核；12-03 盘后 5 笔属 EXT 臂非 Playbook 遗留。③**攻击点 A1**：RTH 闸早退使 `emit_blackout_shadow`（L436）在 PRE_MARKET/OVERNIGHT 不再 append，§3「无其他输入/退出变化」差分承诺不完整、§5 未披露（合法窗 09:30–09:45 属 TRADING 仍正常 emit，副作用偏有益但代际边界未落档）。④**攻击点 A2（数据质量待另裁）**：注册 OBSERVING 影子 entry_blackout_shadow 既有窗外污染（自算 663 行：overnight 114/pre_market 220 cycle、32 笔盘前 hit@08:40 ET，最早 12-02T08:40:47），评估器无 09:30–09:45 窗过滤 ⇒ 命中读数被污染；RFC-224 停未来污染但未处理历史污染/评估器缺口/代际边界。⑤次要 M1：443/3 无可复跑命令/文件清单，无法按字面独立复现（两离线夹具红已证存量）。
+- **凭据**：纯只读＋纯 .md 回写（RFC-224 新增 §6 / RFC-158 §11.1 复核注 / 本条）；起点 HEAD=677f90b80（本批未 commit）；零 .py/config/cron/注册表改动。
+- **验证**：代码次序/配置根层(yaml 解析)/相位边界(TRADING 09:30–16:00)自核；jsonl 污染自行重算；冒烟单发 `startup_smoke_check.py` 8/8 exit=0（--wait 7/8 系陈旧守卫误报，无新重启）；`test_auto_execute_open_floor.py` 49P、`test_entry_confirm_gate.py` 85P；latest.json mtime 13:29 未覆盖。
+- **未验证/下一步**：广面 443/3 未独立复跑（回执无命令）；下一 AFTER_HOURS 自然窗仍待自然复核；A2 修复（评估器加窗过滤＋隔离 12-04 部署前窗外行＋注册表代际标注）仅建议、未实施、**待用户另批**；未 commit/push。**最后更新：2026-12-04。**
+
+## 2026-12-04 · 【用户「同意，按照建议执行」】entry-confirm覆盖率归因＋RFC-224 RTH小补丁已部署：自然OVERNIGHT拦截实证；判据/净值口径不变
+
+- **结论**：①entry-confirm未解析项已逐assignment归因为treatment 17 confirmed_no_trade+2真实open、holdout 6 confirmed_no_trade，identity_conflict=0；新增`unresolved_reasons`但**95%门/分母/净值/交易行为均不变**，verdict仍INSUFFICIENT，旧零执行日不补0洗白。②RTH闸已在`run_playbook_auto_execute`最外层实现并启用：仅TRADING放行，其他相位/异常拒绝，force不绕过；不影响EXT/退出/scan_loop。
+- **凭据**：生产`auto_execute_flow.py`+根层`playbook.entry_rth_phase_gate_enabled=true`+`settle_entry_confirm_forward.py`；测试3文件；回写RFC-158§11/RFC-224实施回执。首把配置误放execution_parameters时自然日志仍走open-floor，已改根层并新增实际runtime回调读值契约，防纸面配置。
+- **验证**：最终执行面**443 passed/3 failed**；3红已在干净HEAD worktree逐字复现（两个离线夹具+C2 equivalence），非本批新增；棘轮44P/2既有红（906>897/3793>3700）；py_compile+scoped diff-check过。重启MainPID=985420、冒烟8/8、7持仓intact；自然日志2次`非RTH不执行新入场 (phase=overnight)`。
+- **未验证/下一步**：下一AFTER_HOURS窗仍需自然复核（不把OVERNIGHT冒充全相位）；全仓pytest未跑；entry覆盖率没有被人工提高，后续只减少新增confirmed_no_trade未知态；未commit/push。**最后更新：2026-12-04。**
 
 ## 2026-12-04 · 【用户「检查分析处理现役队列B」】九项一次性裁决完成：§6②EXT+12月五槽、3项终态归账、QCOM EXT禁令ON；FLAT/RTH仅RFC，fee_gate待12-05窗
 

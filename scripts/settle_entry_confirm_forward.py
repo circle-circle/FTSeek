@@ -549,6 +549,7 @@ def tail_objective(rows, joined, actual_trade_ids=None):
         actual_trade_ids = set(joined)
     arms = {}
     integrity = {}
+    unresolved_by_arm = {}
     resolved_by_arm_day = {"treatment": defaultdict(list), "holdout": defaultdict(list)}
     for arm in ("treatment", "holdout"):
         groups = {}
@@ -558,6 +559,7 @@ def tail_objective(rows, joined, actual_trade_ids=None):
         assigned = list(groups.values())
         resolved = []
         unresolved_n = 0
+        unresolved_reasons = Counter()
         counters = {"duplicate_assignment_n": 0, "duplicate_extra_rows_n": 0,
                     "terminal_conflict_n": 0, "terminal_conflict_resolved_by_trade_n": 0,
                     "terminal_conflict_unresolved_n": 0, "identity_conflict_n": 0,
@@ -574,11 +576,28 @@ def tail_objective(rows, joined, actual_trade_ids=None):
             counters["terminal_state_invalid_n"] += int(flags["terminal_state_invalid"])
             if item is None:
                 unresolved_n += 1
+                # 2026-12-04 覆盖率归因：只给既有 unresolved 加原因，不改 95% 门/分母/净值。
+                # 实际 open 优先于终态文案；无任何成交且全 CONFIRMED/holdout 单独成桶，
+                # 防止把 11-20 零执行日误读成 decision_id 身份冲突。
+                if flags["open_trade_unresolved"]:
+                    reason = "open_trade"
+                elif flags["identity_conflict"]:
+                    reason = "identity_conflict"
+                elif flags["terminal_state_invalid"]:
+                    reason = "terminal_state_invalid"
+                elif flags["terminal_conflict"]:
+                    reason = "terminal_conflict"
+                elif {r.get("still_triggers") for r in group} == {True}:
+                    reason = "confirmed_no_trade"
+                else:
+                    reason = "other_unresolved"
+                unresolved_reasons[reason] += 1
                 continue
             resolved.append(item)
             resolved_by_arm_day[arm][item["date"]].append(item)
         arms[arm] = _tail_arm_stats(assigned, resolved, unresolved_n)
         integrity[arm] = counters
+        unresolved_by_arm[arm] = dict(sorted(unresolved_reasons.items()))
 
     treatment = arms["treatment"]
     holdout = arms["holdout"]
@@ -679,6 +698,13 @@ def tail_objective(rows, joined, actual_trade_ids=None):
             "rule": ("assignment=(inst_id,arm) fallback decision_id; closed-trade ground truth "
                      "priority; open trade or non-bool terminal state => unresolved; terminal "
                      "conflict without closed trade => unresolved + sentinel; DEB-20261128 §15"),
+        },
+        "unresolved_reasons": {
+            **unresolved_by_arm,
+            "total": dict(sorted((
+                Counter(unresolved_by_arm["treatment"])
+                + Counter(unresolved_by_arm["holdout"])
+            ).items())),
         },
         "resolution_contract": (
             "resolved assignment (not jsonl rows): dedup by (inst_id,arm); closed PLAYBOOK_SIM "

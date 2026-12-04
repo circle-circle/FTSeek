@@ -1104,6 +1104,10 @@ playbook:
   #   恢复时累计净-5168.86 仍低于止损线; monitor state tripped=true ⇒ 不再自动
   #   重触发, 后续回撤风险归人工盯盘+其他闸门, 不再由本监控兜底。
   auto_execute: true
+  # RFC-224 (2026-12-04 用户裁「按照建议执行」): 仅TRADING允许Playbook新入场，恢复旧宿主RTH上界。
+  # 必须在playbook根层：auto_execute_flow经runtime_context读playbook.<key>，不是execution_parameters。
+  # 相位异常fail-close；force不绕过；不影响EXT/退出/scan_loop。回滚=false + 重启冒烟。
+  entry_rth_phase_gate_enabled: true
   mom_etf_v1_entries_enabled: true
   # 2026-08-16 减法: premarket_shadow/after_hours_shadow 采集器已删除 —
   #   0产出+0消费方+DEB窗口过期(DEB-20260805 C1/门E), 见 obsidian 2026-08-16_change_review_audit.md

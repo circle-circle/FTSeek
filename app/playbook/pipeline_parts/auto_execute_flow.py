@@ -386,6 +386,31 @@ def run_playbook_auto_execute(
             logger.info(f"[playbook] {today} 非交易日, 跳过自动执行")
             return None
 
+        # RFC-224 (2026-12-04 用户裁「按照建议执行」): Playbook 新入场只允许 RTH。
+        # 独立循环此前在 AFTER_HOURS 仍会复评 RTH 遗留 triggered 指令；此闸恢复旧宿主语义。
+        # force 不绕过；相位异常 fail-close。只影响本入场函数，不碰 EXT/退出/scan_loop。
+        try:
+            _rth_gate_enabled = bool(_playbook_cfg("entry_rth_phase_gate_enabled", False))
+        except Exception as _rth_cfg_err:
+            _rth_gate_enabled = True  # 安全闸配置读取失败时保持拦截，不静默放开
+            logger.warning(f"[playbook] RTH相位闸配置读取失败，按启用处理: {_rth_cfg_err}",
+                           exc_info=True)
+        if _rth_gate_enabled:
+            try:
+                from app.core.scheduler_triggers import get_market_phase, MarketPhase
+                _market_phase = get_market_phase()
+                _market_phase_name = str(getattr(_market_phase, "value", _market_phase))
+                if _market_phase != MarketPhase.TRADING:
+                    logger.info(f"[playbook] 非RTH不执行新入场 (phase={_market_phase_name})")
+                    return {"date": today, "executed": 0, "skipped": 0,
+                            "reason": "entry_phase_not_trading",
+                            "market_phase": _market_phase_name}
+            except Exception as _rth_phase_err:
+                logger.warning(f"[playbook] 市场相位读取失败，拒绝本轮新入场: {_rth_phase_err}",
+                               exc_info=True)
+                return {"date": today, "executed": 0, "skipped": 0,
+                        "reason": "entry_phase_not_trading", "market_phase": "ERROR"}
+
         # 2026-06-24: 开盘后不立即执行 — 避开开盘最大噪声 (gap fill + 做市商调仓)
         # 数据依据: 6/23 shadow 22笔中21笔在 9:31:14 批量执行, 2笔瞬间止损 (78ms/473ms)
         # 2026-11-12 (用户令「开盘后延后15分钟」): 本闸原是硬编码 `+5` (=09:35),
