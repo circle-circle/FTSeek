@@ -7,7 +7,8 @@
 预注册（RFC-209 §3，窗内冻结，改=重裁）：
   cohort 起点 2026-11-16（前瞻，不复用探索窗）；人群 owner_strategy=playbook_sim ∧ A9 干净；
   动作=每日按 entry_time 取前 N 笔，N∈{2,3}（固定）；对照=不限频；
-  样本门 n≥30 交易日；毕业=任一 N 的 capped 绝对笔均净 bps>0，且「capped−uncapped」
+  样本门 n≥30 交易日（[批次4]只数**已结齐**交易日；未平早单所在日期单列 pending_days 待结，
+  不计入门、不入 capped/uncapped 统计；排名按真实入场顺序含未平早单，审计 #17）；毕业=任一 N 的 capped 绝对笔均净 bps>0，且「capped−uncapped」
   日聚类 80% CI 下界>0、mean>MDE80 → 提请设生产频帽（另立 DEB+用户裁）；
   两 N 的差值 CI 均显著为负 → FREQUENCY_CAP_HARMFUL；其余不可分辨。
 人群精化（2026-11-14 复查修正，cohort 未起 days=0）：恢复补录的 MFE/regime 虽受污染，
@@ -63,12 +64,34 @@ def _day_cluster(daily_delta):
     }
 
 
+def _is_settled(row):
+    """[批次4 2026-12-04] 该笔是否已结 (有净盈亏证据)。未平仓行 pnl_net/realized_pnl 双缺。
+
+    降频反事实「每日按 entry_time 取前 N」必须看见未平早单, 否则 B/C 会冒充 A/B
+    (审计 #17)。未结齐日期单列待结, 不计入 30 日门, 不入 capped/uncapped 统计。
+    """
+    return row.get("pnl_net") is not None or row.get("realized_pnl") is not None
+
+
 def settle(rows):
     signal, excluded = split_frequency_population(rows)
     recovery_included = sum((r.get("entry_reason") or "") == "sync_recovery_backfill" for r in signal)
-    by_day = defaultdict(list)
+    by_day_all = defaultdict(list)
     for row in signal:
-        by_day[row["trade_date"]].append(row)
+        by_day_all[row["trade_date"]].append(row)
+    # [批次4] 按真实入场顺序排名 (含未平早单); 任一未结 ⇒ 该日单列待结, 不入判据。
+    by_day, pending_days = {}, {}
+    for day, trades in by_day_all.items():
+        ordered = sorted(trades, key=lambda r: str(r.get("entry_time") or ""))
+        open_rows = [r for r in ordered if not _is_settled(r)]
+        if open_rows:
+            pending_days[day] = {
+                "n_trades": len(ordered), "n_open": len(open_rows),
+                "open_symbols": [r.get("symbol") for r in open_rows],
+                "open_entry_times": [r.get("entry_time") for r in open_rows],
+            }
+        else:
+            by_day[day] = ordered
     uncapped_day_bps = {d: sum(_A._bps(r) for r in v) / len(v) for d, v in by_day.items()}
     uncapped_day_usd = {d: sum(_A._net(r) for r in v) for d, v in by_day.items()}
     days = len(by_day)
@@ -119,20 +142,26 @@ def settle(rows):
         "uncapped": {
             "days": days,
             "n_trades": len(signal),
+            "n_settled_trades": sum(len(v) for v in by_day.values()),
             "day_mean_bps": round(sum(uncapped_day_bps.values()) / days, 2) if days else None,
             "day_mean_usd": round(sum(uncapped_day_usd.values()) / days, 2) if days else None,
         },
         "n_artifact_excluded": len(excluded),
         "n_recovery_included": recovery_included,
+        "n_pending_days": len(pending_days),
+        "pending_days": dict(sorted(pending_days.items())),
         "caps": caps,
         "verdict": verdict,
-        "note": "RFC-209 record-only 前瞻反事实；人群=真实信号+恢复补录真实PnL(剔除补偿/人工收养)；n<30 只观察；毕业须 capped>0 且改善显著，另立 DEB+用户裁。",
+        "note": "RFC-209 record-only 前瞻反事实；人群=真实信号+恢复补录真实PnL(剔除补偿/人工收养)；"
+                "[批次4]按真实入场顺序排名, 未结齐日期单列 pending_days 不计入 30 日门 (审计 #17)；"
+                "n<30 只观察；毕业须 capped>0 且改善显著，另立 DEB+用户裁；12-28 死线不挪。",
     }
 
 
 def main():
     conn = _A._connect()
-    rows = _A._load(conn, COHORT_START, SOURCE)
+    # [批次4] 载入含未平早单 ⇒ 按真实入场顺序排名 + 识别未结齐日期 (审计 #17)。
+    rows = _A._load(conn, COHORT_START, SOURCE, include_open=True)
     report = settle(rows)
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     tmp = OUTPUT.with_suffix(".json.tmp")
@@ -141,6 +170,7 @@ def main():
     print("verdict=%s days=%d caps=%s" % (
         report["verdict"], report["uncapped"]["days"],
         [(c["cap"], c["cap_day_mean_bps"], c["mean_delta_bps"], c["ci80"]) for c in report["caps"]]))
+    print("pending_days=%d (未结齐, 不计入 30 日门)" % report["n_pending_days"])
     print("wrote", OUTPUT)
 
 

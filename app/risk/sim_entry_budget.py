@@ -20,8 +20,12 @@ from app.execution.fee_model import estimate_fee, estimate_round_trip
 
 _THREAD_LOCK = threading.Lock()
 _CURRENT_GUARD = contextvars.ContextVar("sim_entry_account_guard", default=None)
-_TERMINAL = frozenset({"FILLED_ALL", "CANCELLED_ALL", "CANCELLED_PART", "FAILED", "DISABLED", "DELETED"})
-_ZERO_TERMINAL = frozenset({"CANCELLED_ALL", "FAILED", "DISABLED", "DELETED", "DEFINITIVE_REJECT"})
+# [审计批次2] SUBMIT_FAILED/TIMEOUT 是券商终态回执 (lifecycle TERMINAL_ORDER_STATUSES 已含),
+# 此前遗漏 ⇒ 一条失败/超时单被全账户预检当在途, 拒绝无关标的新仓。零成交终态同样识别。
+_TERMINAL = frozenset({"FILLED_ALL", "CANCELLED_ALL", "CANCELLED_PART", "FAILED", "DISABLED", "DELETED",
+                       "SUBMIT_FAILED", "TIMEOUT"})
+_ZERO_TERMINAL = frozenset({"CANCELLED_ALL", "FAILED", "DISABLED", "DELETED", "DEFINITIVE_REJECT",
+                            "SUBMIT_FAILED", "TIMEOUT"})
 
 
 class BudgetUnavailable(ValueError):
@@ -560,6 +564,43 @@ def reject_sim_submission(*, submit_state, dealt_qty):
         marker = guard.marker()
         if marker is not None and guard.submission_identity and marker.get("identity") == guard.submission_identity:
             guard.clear_marker()
+
+
+def provably_not_sent(marker, instruction_id, env, attempt):
+    """[审计批次2] 「可证明尚未发出」的本地证明 (仅 SIM, 纯函数, 不触网/库)。
+
+    begin_sim_submission 在 SDK 调用前 fsync durable marker。据此:
+      · env != sim ⇒ False (LIVE 无 marker 协议, 绝不据此释放);
+      · marker is None ⇒ begin 未完成 fsync ⇒ 可证明未到达 SDK ⇒ True;
+      · marker 损坏/非 sim/缺 env ⇒ 不确定 ⇒ False (保守保留, 继续对账);
+      · marker 引用本指令 (instruction_id 相同, 无论 attempt) 或本 attempt 的
+        client_order_id (pb_{iid}_sim_{attempt}) ⇒ 可能已发出 ⇒ False;
+      · marker 明确引用其它指令 ⇒ 本行仍可证明未发出 ⇒ True。
+    释放与否绝不以券商空查询/超时为依据 — 那些只说明「查不到」, 不证明「未发出」。
+    """
+    if str(env or "").strip().lower() != "sim":
+        return False
+    if marker is None:
+        return True
+    if not isinstance(marker, dict) or str(marker.get("env") or "") != "sim":
+        return False
+    try:
+        iid = int(instruction_id)
+    except (TypeError, ValueError):
+        return False
+    marker_iid = marker.get("instruction_id")
+    client_order_id = str(marker.get("client_order_id") or "")
+    if marker_iid is None and not client_order_id:
+        return False  # 无身份字段 ⇒ 无法归属 ⇒ 不确定保留
+    if marker_iid is not None:
+        try:
+            if int(marker_iid) == iid:
+                return False
+        except (TypeError, ValueError):
+            return False  # 身份损坏 ⇒ 不确定保留
+    if client_order_id and client_order_id == f"pb_{iid}_sim_{attempt}":
+        return False
+    return True
 
 
 def finish_sim_submission(owner, *, db_path=None):

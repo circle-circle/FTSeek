@@ -1127,20 +1127,32 @@ def run_playbook_auto_execute(
                         #   为 1.0 中性基准, 限幅 [0.6, 1.4] 防止单点误判造成极端仓位.
                         #   max_position_pct 仍是硬上限, confidence 只在其内部分配.
                         _inst_ps = inst.get("position_size") or 0
-                        # RFC-218 §22 (P1-C): NO_TRADE 实验轮 + SHORT + 跨轮携带正股数
-                        #   (上一轮 reprice 已写 position_size 但暂缓未下单, 本轮 SELECT * 回读)
-                        #   ⇒ 原 `ps<=0` 条件会整块跳过 regime 重评/实验 sizing/cohort 写入,
-                        #   携带股数绕过实验数量与标记。现强制走下方同一 SSOT 重算 —
-                        #   **不是把携带股数再乘 0.3** (上轮可能已按 RISK_OFF/实验缩过,
-                        #   再乘=双重缩小); compute_position_size 从风险基数重算天然幂等。
-                        #   非实验轮 (_nt_short_exp=False) 逐字节零变化。
-                        _nt_exp_resizing = (_nt_short_exp and _inst_ps > 0
-                                            and str(_dir).upper() in ("SELL_SHORT", "SHORT"))
-                        if (_inst_ps <= 0 or _nt_exp_resizing) and _new_sl > 0:
-                            if _nt_exp_resizing:
+                        # [DEB-20261204 后续批次1] RFC-218 §22 (P1-C) 泛化到全部自动股数:
+                        #   上一轮 reprice 已写 position_size 但暂缓未下单, 本轮 SELECT * 回读
+                        #   ⇒ 原 `ps<=0` 门让携带股数整块跳过 sizing: 风险变严/止损变宽后
+                        #   仍沿用旧股数 (审计夹具 60 股应为 38, 计划风险 $300 vs $190)。
+                        #   现除「显式人工股数」(metadata_json.size_source=="manual"; 当前
+                        #   无生产写入路径, 前瞻契约, 人工语义优先) 外, 携带股数一律走下方
+                        #   同一 SSOT 重算 — **不是把携带股数再乘系数** (上轮可能已按
+                        #   RISK_OFF/实验缩过, 再乘=双重缩小); compute_position_size 从
+                        #   风险基数×当轮乘数重算, 输入不变时天然幂等 (RFC-218 12→12 契约保留)。
+                        #   市场状态口径 = 本块 live regime/water SSOT; 主路径独有的
+                        #   market_state_overlay 不在此路径 (维持现状, 不夹带 sizing 策略变更)。
+                        _manual_size = False
+                        try:
+                            _meta_sz = inst.get("metadata_json")
+                            if isinstance(_meta_sz, str) and _meta_sz:
+                                _meta_sz = json.loads(_meta_sz)
+                            if isinstance(_meta_sz, dict):
+                                _manual_size = str(_meta_sz.get("size_source") or "").lower() == "manual"
+                        except Exception:
+                            _manual_size = False  # metadata 损坏 ⇒ 按自动股数重算 (保守)
+                        if (_inst_ps <= 0 or not _manual_size) and _new_sl > 0:
+                            if _inst_ps > 0:
                                 logger.info(
-                                    f"[playbook] {inst['symbol']} NO_TRADE实验轮跨轮携带 "
-                                    f"position_size={_inst_ps} → 同源重算 (防绕过实验sizing/cohort)"
+                                    f"[playbook] {inst['symbol']} 跨轮携带 "
+                                    f"position_size={_inst_ps} → 同源重算 "
+                                    f"(最终价/SL/水位/regime 统一重评, 非旧股数×系数)"
                                 )
                             _risk_base = _resolve_sizing_base(pb_cfg)  # R4 SSOT: 富途实时净值
                             _risk_pct = float(pb_cfg.get("risk_pct", 0.5))
@@ -1913,10 +1925,15 @@ def run_playbook_auto_execute(
                     if _reprice_params is None:
                         _reprice_params = {}
                     _reprice_params["position_size"] = _size
-            if _bp_limit > 0 and (_max_deploy + _new_notional) > _bp_limit:
+            # 首批B (2026-12-04): 预算<=0 不再"跳过比较" — fail-close 拒新仓.
+            #   病灶: 旧条件 `_bp_limit > 0` 才比较, 零预算会静默放行全部候选.
+            #   已确认耗尽的正常路径在 execution_flow 已早退 (broker_buying_power_exhausted);
+            #   此处是第二层防线 (含 unknown 回填失败/异常归零等边缘), 不影响退出/撤单/对账.
+            if _bp_limit <= 0 or (_max_deploy + _new_notional) > _bp_limit:
                 logger.info(
                     f"[playbook] {inst['symbol']} 跳过 — 购买力上限 "
-                    f"(已用=${_max_deploy:,.0f} + 新=${_new_notional:,.0f} > 限=${_bp_limit:,.0f})"
+                    f"(已用=${_max_deploy:,.0f} + 新=${_new_notional:,.0f}, 限=${_bp_limit:,.0f}"
+                    f"{'；预算<=0 fail-close' if _bp_limit <= 0 else ''})"
                 )
                 _emit_exec_gate_audit(inst, action="skipped_bp_cap", entry=_entry,
                                       size=_size, notional=_new_notional)

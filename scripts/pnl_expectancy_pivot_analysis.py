@@ -41,15 +41,19 @@ def _connect():
     return conn
 
 
-def _load(conn, start, source):
+def _load(conn, start, source, include_open=False):
+    # [批次4 2026-12-04] include_open=True 时保留未平仓行 (exit_price/pnl 缺), 供降频
+    #   结算器按真实入场顺序排名并识别「未结齐日期」; 默认 False ⇒ SQL 与旧版逐字一致,
+    #   其余消费者 (pnl_expectancy 本体等) 行为不变。
+    settled_filter = ("" if include_open else
+                      "AND exit_price>0 AND COALESCE(pnl_net, realized_pnl) IS NOT NULL")
     rows = [dict(r) for r in conn.execute(
-        """
+        f"""
         SELECT symbol, trade_date, entry_time, entry_price, quantity, pnl_net, realized_pnl,
                fees_est, mfe_pct, owner_strategy, entry_session, market_regime, exit_reason, entry_reason
           FROM trade_records
          WHERE source_type='PLAYBOOK_SIM' AND owner_strategy=?
-           AND trade_date>=? AND exit_price>0
-           AND COALESCE(pnl_net, realized_pnl) IS NOT NULL
+           AND trade_date>=? {settled_filter}
            AND COALESCE(json_extract(metadata_json,'$.exclusion_reason'),'')=''
          ORDER BY trade_date, entry_time
         """, (source, start)).fetchall()]

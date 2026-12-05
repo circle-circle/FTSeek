@@ -2514,7 +2514,7 @@ def _close_trade_record(conn, trade_id: int, exit_price: float, exit_reason: str
                         inst_id = None, symbol: str = None,
                         close_futu_order_id: str = None, *, exit_intent_id=None,
                         exit_owner=None, exit_metadata=None, exit_time=None,
-                        fee_broker=None) -> bool:
+                        fee_broker=None, exit_fill_legs=None) -> bool:
     """[阶段12] 本体迁 close_flow; 注入时间/分类/状态回调保 monkeypatch 缝。"""
     from app.playbook.pipeline_parts import close_flow as _cf
     return _cf._close_trade_record(
@@ -2522,6 +2522,7 @@ def _close_trade_record(conn, trade_id: int, exit_price: float, exit_reason: str
         inst_id=inst_id, symbol=symbol, close_futu_order_id=close_futu_order_id,
         exit_intent_id=exit_intent_id, exit_owner=exit_owner,
         exit_metadata=exit_metadata, exit_time=exit_time, fee_broker=fee_broker,
+        exit_fill_legs=exit_fill_legs,
         datetime_cls=datetime,
         _now_et=_now_et,
         logger=logger,
@@ -3402,12 +3403,32 @@ def _book_playbook_exit_result(dual, result, conn=None):
         if confirmed_at is None:
             raise ValueError("exit confirmation time missing")
         closed_at = datetime.fromtimestamp(confirmed_at, _now_et()).isoformat()
+        # [批次4d 2026-12-04] 审计 #16: 逐腿成交证据 → 逐订单估出场费。
+        #   读 exit lifecycle ledger 各腿确认成交量/额 (限价部分成交+市价补单 = 多张订单,
+        #   各收一次最低佣金)。零成交撤单不计一腿; 证据读不到 → None → close_flow
+        #   回退单订单 estimate_round_trip, 绝不阻断落账。
+        exit_fill_legs = None
+        try:
+            _leg_rows = dual._exit_lifecycle().ledger.legs(intent_id)
+            _legs_out = []
+            for _leg in _leg_rows:
+                _dq = number(_leg.get("dealt_qty"))
+                _da = number(_leg.get("dealt_amount"))
+                if _dq is not None and _dq > 0 and _da is not None and _da > 0:
+                    _legs_out.append({"qty": _dq, "price": _da / _dq,
+                                      "order_id": _leg.get("order_id") or "",
+                                      "kind": _leg.get("kind") or ""})
+            if _legs_out:
+                exit_fill_legs = _legs_out
+        except Exception as _leg_err:
+            logger.debug("[playbook] exit leg fee evidence unavailable intent=%s: %s",
+                         intent_id, _leg_err)
         booked = _close_trade_record(
             conn, owner["trade_id"], price, exit_reason, pnl, pnl / (entry * qty),
             decision.get("holding_hours", 0.0), inst_id=owner.get("instruction_id"),
             symbol=owner["symbol"], close_futu_order_id=result.get("futu_order_id"),
             exit_intent_id=intent_id, exit_owner=owner, exit_metadata=meta, exit_time=closed_at,
-            fee_broker=dual)
+            fee_broker=dual, exit_fill_legs=exit_fill_legs)
         # [RFC-195] 成功收口清该标的 pending 计时器/告警去重键 (状态见 close_alert_state.py)
         if booked:
             _clear_close_fail_state(owner["symbol"])
@@ -3612,12 +3633,40 @@ def _pb_exit_price_cache_update(quotes: Dict[str, Any], *, completed_at: float =
 
     completed_at 是取价线程实际完成时刻。迟到结果按完成时刻计龄，不得在下一轮
     收编时重新获得完整 TTL。
+
+    [批次3 2026-12-04] 重复/倒退的市场时间戳不算新报价: 新旧回包都带可解析市场
+    时间 (source_asof/update_time) 且新包不严格新于缓存 → 保留旧条目与旧取价时刻
+    (年龄继续增长, 120s 超龄闸照常触发)。任一侧时间缺失/不可解析 → 维持旧行为
+    接受 (不捏造时间戳, 也不误拒无时间戳的正常回包)。
     """
     now = time.time() if completed_at is None else float(completed_at)
     for sym, q in (quotes or {}).items():
         if isinstance(q, dict) and (q.get("last") or q.get("price")):
+            prev = _PB_EXIT_PRICE_CACHE.get(sym)
+            if prev is not None and not _pb_exit_quote_market_newer(q, prev, now):
+                continue
             _PB_EXIT_PRICE_CACHE[sym] = q
             _PB_EXIT_PRICE_CACHE_TS[sym] = now
+
+
+def _pb_exit_quote_market_newer(incoming: Dict[str, Any], cached: Dict[str, Any],
+                                now_epoch: float) -> bool:
+    """incoming 的市场时间戳是否严格新于 cached (复用入场侧 _source_time 解析器)。
+
+    任一侧无可解析市场时间 → True (保持"有正价即接受"旧契约); 解析异常同样
+    True — 兜底缓存不因解析器故障拒绝正常新价。同一市场时间戳反复回包 ⇒
+    年龄不刷新, 防"旧价被当新价"绕过超龄闸 (审计 #06)。
+    """
+    try:
+        from app.playbook.candidate_eligibility import _source_time
+        now_dt = datetime.fromtimestamp(now_epoch, tz=timezone.utc)
+        _, in_age = _source_time(incoming, now_dt)
+        _, cached_age = _source_time(cached, now_dt)
+        if in_age is None or cached_age is None:
+            return True
+        return in_age < cached_age
+    except Exception:
+        return True
 
 
 def _pb_exit_price_cache_view(symbols: List[str]) -> Dict[str, Any]:

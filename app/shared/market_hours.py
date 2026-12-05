@@ -170,7 +170,7 @@ def _phase_from_time(market: MarketType, t: time, d: date = None) -> MarketPhase
     Args:
         market: The market type.
         t: Local time (naive, no tzinfo needed — already in market TZ).
-        d: Date for half-day check (HK only).
+        d: Date for half-day check (HK lunch + US early close).
 
     Returns:
         MarketPhase for the given time.
@@ -178,7 +178,7 @@ def _phase_from_time(market: MarketType, t: time, d: date = None) -> MarketPhase
     if market == MarketType.HK:
         return _hk_phase_from_time(t, d)
     else:
-        return _us_phase_from_time(t)
+        return _us_phase_from_time(t, d)
 
 
 def _hk_phase_from_time(t: time, d: date = None) -> MarketPhase:
@@ -227,8 +227,26 @@ def _hk_phase_from_time(t: time, d: date = None) -> MarketPhase:
     return MarketPhase.CLOSED
 
 
-def _us_phase_from_time(t: time) -> MarketPhase:
-    """US phase mapping — no lunch break."""
+def _us_phase_from_time(t: time, d: date = None) -> MarketPhase:
+    """US phase mapping — no lunch break; early-close (half-day) aware.
+
+    [批次3 2026-12-04] 提前收盘日 (US_EARLY_CLOSE_DATES, 13:00 ET) t>=收盘时刻
+    必须判 AFTER_HOURS/OVERNIGHT, 与 scheduler_triggers.get_market_phase 对齐
+    (TRADING 570~close_mins / AFTER_HOURS close_mins~1200)。旧实现只有 HK 半日
+    检查, US 半日市 13:01 仍判 TRADING ⇒ 订阅模块与主调度相位分歧。
+    日历取值失败 fail-open 按常规 16:00 (与 HK 半日分支同约定, 失败可见带栈)。
+    """
+    close_t = time(16, 0)
+    if d is not None:
+        try:
+            from app.utils.holiday_calendar import get_us_close_minutes_et
+            close_mins = int(get_us_close_minutes_et(d))
+            close_t = time(close_mins // 60, close_mins % 60)
+        except Exception:
+            logger.warning("US early-close calendar unavailable, using normal 16:00 close",
+                           exc_info=True)
+    if t >= close_t:
+        return MarketPhase.AFTER_HOURS if t < time(20, 0) else MarketPhase.OVERNIGHT
     sessions = _get_session_boundaries(MarketType.US)
 
     name_to_phase = {
@@ -278,6 +296,11 @@ def get_market_phase(market: MarketType, at: Optional[datetime] = None) -> Marke
     now = at or datetime.now(tz)
     if now.tzinfo is None:
         now = tz.localize(now)
+    else:
+        # [批次3 2026-12-04] aware 输入先换算到市场时区再取 date/time:
+        #   同一瞬间传 ET 或 UTC 必须同相位 (旧实现直接用输入时区的墙钟,
+        #   UTC 18:01 被当 ET 18:01 → 与 ET 13:01 输入相位分歧)。
+        now = now.astimezone(tz)
 
     # Weekend check (works in local timezone)
     if now.weekday() >= 5:

@@ -46,6 +46,24 @@ def _row(conn, iid):
     ).fetchone()
 
 
+def _write_possibly_sent_marker(iid, attempt, symbol, qty):
+    """[审计批次2] 构造「可能已发出」态: durable 提交标记引用本指令/attempt。
+
+    发送路径 marker fsync 先于 SDK ⇒ 有 marker 引用 = 可能已发出, 恢复须继续对账
+    (remark/order_id 查询), 不走「可证明未发出」释放支。无 marker 的崩溃残留释放
+    由 tests/risk/test_sim_crash_lock_release.py 覆盖。
+    """
+    from app.risk import sim_entry_budget as budget
+    with budget.sim_entry_account_guard() as guard:
+        assert guard.acquired
+        guard.write_marker({
+            "env": "sim", "account_id": "SIM-1", "instruction_id": iid,
+            "client_order_id": f"pb_{iid}_sim_{attempt}", "order_id": "",
+            "symbol": symbol, "signed_qty": qty, "identity": "sealed-identity",
+            "created_at": "2026-09-10T14:00:00+00:00",
+        })
+
+
 def test_new_schema_and_safe_legacy_backfill():
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
@@ -253,6 +271,7 @@ def test_position_sync_recovers_missing_order_id_by_attempt_remark(tmp_path):
     iid = _instruction(db, "US.REMARK")
     attempt = db.try_claim_execution(iid)
     conn.close()
+    _write_possibly_sent_marker(iid, attempt, "US.REMARK", 4)
 
     sync = USPositionSync.__new__(USPositionSync)
     sync._backfill_playbook_trade_record = MagicMock(return_value=True)
@@ -283,8 +302,9 @@ def test_position_sync_does_not_adopt_order_without_matching_remark(tmp_path):
     db = PlaybookDB(conn=conn)
     db.ensure_tables()
     iid = _instruction(db, "US.NO_REMARK")
-    db.try_claim_execution(iid)
+    attempt = db.try_claim_execution(iid)
     conn.close()
+    _write_possibly_sent_marker(iid, attempt, "US.NO_REMARK", 10)
 
     sync = USPositionSync.__new__(USPositionSync)
     sync._backfill_playbook_trade_record = MagicMock(return_value=True)
@@ -396,6 +416,7 @@ def test_recovery_uses_exact_historical_identity_and_fill_time(tmp_path, monkeyp
         "order_id": "", "code": "US.B1", "qty": 10,
         "order_status": "SUBMITTING", "dealt_qty": None,
     }, requested_qty=10)
+    _write_possibly_sent_marker(iid, attempt, "US.B1", 10)
     if known_id:
         db.mark_execution_submitted(iid, attempt, "HIST-1", "sim")
     conn.execute("UPDATE playbook_instructions SET execution_time='wrong-later-time' WHERE id=?", (iid,))
@@ -436,6 +457,7 @@ def test_history_without_unique_valid_receipt_keeps_claim(tmp_path, monkeypatch,
     db.observe_execution_order(iid, attempt, "", "sim", {
         "order_id": "", "code": "US.B1", "qty": 10, "order_status": "SUBMITTING",
     }, requested_qty=10)
+    _write_possibly_sent_marker(iid, attempt, "US.B1", 10)
     receipt = {"order_id": "HIST-1", "remark": f"pb_{iid}_sim_{attempt}",
                "code": "US.B1", "qty": 10, "order_status": "FILLED_ALL",
                "dealt_qty": 10, "dealt_avg_price": 100.25}
@@ -475,6 +497,7 @@ def test_history_proven_zero_fill_terminal_unlocks(tmp_path, monkeypatch):
     db, _ = _new_db(conn)
     iid = _instruction(db)
     attempt = db.try_claim_execution(iid)
+    _write_possibly_sent_marker(iid, attempt, "US.B1", 10)
     receipt = {"order_id": "HIST-1", "remark": f"pb_{iid}_sim_{attempt}",
                "code": "US.B1", "qty": 10, "order_status": "FAILED",
                "dealt_qty": 0, "dealt_avg_price": 0}

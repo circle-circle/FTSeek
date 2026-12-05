@@ -442,8 +442,11 @@ def test_atr_units_and_field_priority_produce_identical_sl_tp(env, direction, fi
     assert params["entry_price"] == 200.0
     assert params["stop_loss"] == (195.2 if direction == "BUY" else 205.6)
     assert params["take_profit"] == (209.6 if direction == "BUY" else 188.8)
-    assert params["position_size"] == 40
-    assert params["risk_amount"] == (192.0 if direction == "BUY" else 224.0)
+    # [DEB-20261204 后续批次1] 携带自动股数(40)不再原样保留: 同一 SSOT 从风险基数
+    #   重算, entry=$200 ⇒ 6% 帽 $6000/200=30 股; 各 ATR 字段变体结果仍必须一致
+    #   (本测试主旨 = 单位/字段优先级不改变 SL/TP/sizing)。
+    assert params["position_size"] == 30
+    assert params["risk_amount"] == (144.0 if direction == "BUY" else 168.0)
 
 
 @pytest.mark.parametrize("direction", DIRECTIONS)

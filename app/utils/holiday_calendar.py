@@ -70,7 +70,11 @@ US_HOLIDAYS: Set[date] = {
     # 2026
     date(2026, 1, 1), date(2026, 1, 19), date(2026, 2, 16), date(2026, 4, 3),
     date(2026, 5, 25), date(2026, 6, 19), date(2026, 7, 3), date(2026, 9, 7),
-    date(2026, 11, 26), date(2026, 12, 24), date(2026, 12, 25),
+    # [批次3 2026-12-04] 2026-12-24 (平安夜, 周四) = NYSE 13:00 提前收盘交易日
+    #   (官方历表确认), 非整休 ⇒ 移出本表, 保留在 US_EARLY_CLOSE_DATES。
+    #   旧"保守标整休"与半日市表自相矛盾: 冷缓存判 WEEKEND/热缓存判 AFTER_HOURS,
+    #   退出快环在冷缓存日跳过持仓检查。2027-12-24 仍整休 (圣诞落周六→观察周五)。
+    date(2026, 11, 26), date(2026, 12, 25),
     # 2027
     # [2026-08-26 勘误·用户批准] 原 2027-04-02 为误标 (复活节2027=3/28 → 耶稣受难日
     #   =3/26, 算法核验+公开历表双确认); 原 2027-12-27 为误标 (圣诞2027=周六 →
@@ -94,11 +98,11 @@ _HOLIDAYS_BY_MARKET: Dict[str, Set[date]] = {
 # 2026-07-25 (隐患扫描修复): NYSE 提前收盘日 (13:00 ET) — 此前全仓硬编码 16:00,
 #   半日市 PRE_CLOSE_EXIT/EOD 不触发 → 日内仓被迫隔夜。
 #   口径: 感恩节次日恒半日; 平安夜仅当天为交易日时半日 (2027 圣诞观察在 12-24 周五整休, 无半日)。
-#   注: 2026-12-24 在上方 US_HOLIDAYS 被保守标为整休 (Futu API 为主真源会覆盖);
-#   若实际开市则本表兼容按 13:00 收。新增年份时同步维护本表。
+#   [批次3 2026-12-04] 2026-12-24 经 NYSE 官方历表确认为 13:00 提前收盘交易日,
+#   已从 US_HOLIDAYS 移除 (冷/热缓存相位一致)。新增年份时同步维护本表。
 US_EARLY_CLOSE_DATES: Set[date] = {
     date(2026, 11, 27),   # 感恩节次日 (周五)
-    date(2026, 12, 24),   # 平安夜 (周四, 若开市)
+    date(2026, 12, 24),   # 平安夜 (周四, 13:00 提前收盘, NYSE 官方确认)
     date(2027, 11, 26),   # 感恩节次日 (周五)
     date(2028, 11, 24),   # 感恩节次日 (周五)
 }
@@ -299,7 +303,12 @@ class TradingHolidayCalendar:
         with self._lock:
             trading_set = set(result)
             if market in self._trading_days_cache:
-                self._trading_days_cache[market].update(trading_set)
+                # [批次3 2026-12-04] 实际覆盖区间内以新回包为权威: 先撤销区间内
+                #   旧交易日再并入新集合 ⇒ 日历修订 (某日改临时休市) 能生效;
+                #   区间外日期保留旧值 (截断回包不误删未覆盖日期, 2026-08-26 勘误语义不变)。
+                kept = {d for d in self._trading_days_cache[market]
+                        if not (_act_lo <= d <= _act_hi)}
+                self._trading_days_cache[market] = kept | trading_set
             else:
                 self._trading_days_cache[market] = trading_set
             self._cache_ranges[market] = _merge_ranges(

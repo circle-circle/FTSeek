@@ -170,6 +170,9 @@ class TestGetDailyKlineGate:
         import app.data.futu_lv3_provider as _fp
         disk = tmp_path / "daily_kline_v1.json"
         monkeypatch.setattr(_fp, "_DAILY_DISK_PATH", str(disk))
+        # [批次3] 本测试锁合并/防回退机制, 不锁定稿闸; fetched_at=100.0 是合成戳
+        #   (1970), 与 bar 日期无物理关系 ⇒ 与 producer_during_flush 同法隔离定稿闸。
+        monkeypatch.setattr(_fp, "_session_final_bar", lambda *_args: True)
         bar = [{"time": "2026-10-24 00:00:00", "open": 1, "high": 1, "low": 1,
                 "close": 1, "volume": 1, "turnover": 1}]
 
@@ -205,6 +208,8 @@ class TestGetDailyKlineGate:
 
         disk = tmp_path / "daily_kline_v1.json"
         monkeypatch.setattr(_fp, "_DAILY_DISK_PATH", str(disk))
+        # [批次3] 并发机制测试, 合成 fetched_at (100+) 隔离定稿闸 (同上)。
+        monkeypatch.setattr(_fp, "_session_final_bar", lambda *_args: True)
         bar = [{"time": "2026-10-24 00:00:00", "open": 1, "high": 1, "low": 1,
                 "close": 1, "volume": 1, "turnover": 1}]
         second = FutuLV3Provider(host="127.0.0.1", port=1)
@@ -561,14 +566,24 @@ class TestDailyCacheHolidayAware:
 
     def _acceptable(self, last_bar, age_h, now_et):
         from app.data.futu_lv3_provider import daily_cache_acceptable
-        fetched = 1_000_000.0
-        return daily_cache_acceptable(last_bar, fetched, now_et, fetched + age_h * 3600.0)
+        # [批次3 2026-12-04] 原 fetched=1_000_000.0 (1970 合成戳) 与 bar 日期无物理
+        #   关系; 定稿闸锚定"bar 自身日期+拉取时刻"后必须用真实一致的时间轴:
+        #   fetched = now_et − age。断言语义 (跳假日/信任窗/硬底) 逐字保留。
+        from datetime import timedelta
+        from zoneinfo import ZoneInfo
+        if now_et.tzinfo is None:
+            now_et = now_et.replace(tzinfo=ZoneInfo("America/New_York"))
+        fetched = (now_et - timedelta(hours=age_h)).timestamp()
+        return daily_cache_acceptable(last_bar, fetched, now_et, now_et.timestamp())
 
     def test_thanksgiving_next_day_accepts_last_trading_day_bar(self):
-        # 回归钉子: 11-27 盘中, 末端=11-25(真实上一交易日), age 41.7h>20h。
+        # 回归钉子: 11-27 盘中, 末端=11-25(真实上一交易日), age 40.5h>20h。
         # 旧逻辑 prev=11-26(休市) → 拒; 新逻辑 prev=11-25 → 命中。
+        # [批次3] age 41.7→40.5: 拉取时刻须为 11-25 16:30 (收盘定稿后)。原 41.7h
+        #   对应 11-25 15:18 盘中拉取 = 半截 bar, 正是审计 #07 要拒的形态。
         from datetime import datetime
-        assert self._acceptable("2026-11-25", 41.7, datetime(2026, 11, 27, 9, 0)) is True
+        assert self._acceptable("2026-11-25", 40.5,
+                                datetime(2026, 11, 27, 9, 0)) is True
 
     def test_thanksgiving_next_day_genuinely_stale_still_rejected(self):
         from datetime import datetime
@@ -583,7 +598,9 @@ class TestDailyCacheHolidayAware:
     def test_normal_monday_weekend_skip_preserved(self):
         from datetime import datetime
         # 周一 11-23: 上一交易日=11-20(周五)跳周末; age 旧但末端=prev → 命中。
-        assert self._acceptable("2026-11-20", 70.0, datetime(2026, 11, 23, 9, 0)) is True
+        # [批次3] age 70→64.5: 拉取时刻须为 11-20 16:30 (收盘定稿后); 原 70h 对应
+        #   11-20 11:00 盘中半截 bar (审计 #07 拒收形态)。
+        assert self._acceptable("2026-11-20", 64.5, datetime(2026, 11, 23, 9, 0)) is True
 
     def test_hard_floor_unchanged(self):
         from datetime import datetime

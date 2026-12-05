@@ -379,7 +379,11 @@ def main():
     # 历史 161 笔只作假设生成, 裁决只看 2026-10-20 之后的前瞻样本 (n>=30)。
     d_pairs = []
     for t in trades:
-        if t["exit_reason"] != "SL_BREAKEVEN" or not t["entry_dt"]:
+        # [批次4 2026-12-04] 不再按最终 exit_reason==SL_BREAKEVEN 事后挑仓 (审计 #15):
+        #   「武装点卖半」反事实适用于**所有持仓期内武装过**的仓, 无论最终退出原因
+        #   (含武装后锁盈/超时退出者, 其 delta 可能为负)。事后只收 BE 出场会系统性
+        #   高估减半增益 (排除了同样武装过、后来却锁盈退出的仓)。
+        if not t["entry_dt"] or not t["exit_dt"]:
             continue
         if t["entry"] <= 0 or t["qty"] <= 0 or t["exit"] <= 0:
             continue
@@ -390,6 +394,7 @@ def main():
         if not bars:
             continue
         entry_naive = t["entry_dt"].replace(tzinfo=None)
+        exit_naive = t["exit_dt"].replace(tzinfo=None)
         arm = None
         for ts, px in bars:
             if ts[:10] != day:
@@ -399,7 +404,11 @@ def main():
             except ValueError:
                 BAD_BARS.append(f"{t['symbol']}:{ts}")
                 continue
-            if bar_dt >= entry_naive and profit_pct(t["direction"], t["entry"], px) >= BE_ARM_PCT_04:
+            # [批次4] 不时间穿越: 武装点必须落在持仓区间 [entry, exit] 内 (审计 #15);
+            #   平仓后的报价不得给已平仓算减半增益 (10:05 已平不得用 10:10 报价)。
+            if bar_dt < entry_naive or bar_dt > exit_naive:
+                continue
+            if profit_pct(t["direction"], t["entry"], px) >= BE_ARM_PCT_04:
                 arm = (ts, px)
                 break
         if arm is None:
@@ -486,10 +495,17 @@ def main():
         "flip_criteria": "prospective n>=30 AND conservative mean_delta>0 AND day_clustered_t>2 AND mean_excl_top3>0; historical sample only hypothesis-generating",
         "flip_verdict": d_verdict,
         "n_pairs": len(d_pairs),
-        "n_candidates": len([t for t in trades if t["exit_reason"] == "SL_BREAKEVEN"
-                             and t["entry_dt"]
+        # [批次4 2026-12-04] n_candidates 改为 era 内全部有效仓 (不再只数 SL_BREAKEVEN);
+        #   n_armed = 其中持仓期内武装过的仓数。两者一起看才能知道武装覆盖率。
+        "n_candidates": len([t for t in trades if t["entry_dt"] and t["exit_dt"]
+                             and t["entry"] > 0 and t["qty"] > 0 and t["exit"] > 0
                              and t["entry_dt"].strftime("%Y-%m-%d") >= BE04_ERA_START]),
-        "caveats": "raw uses first 1m close with MFE>=0.4%; conservative = 10bps adverse slip + 25% extra exit fee; remaining half unchanged; bar close approximation",
+        "n_armed": len(d_pairs),
+        "caveats": ("raw uses first 1m close with MFE>=0.4% WITHIN [entry,exit] holding window "
+                    "(no post-exit time travel); candidate set = ALL era trades regardless of "
+                    "final exit_reason (no post-hoc SL_BREAKEVEN selection, audit #15 fix 2026-12-04); "
+                    "conservative = 10bps adverse slip + 25% extra exit fee; remaining half unchanged; "
+                    "bar close approximation; pre-2026-12-04 readings used biased selection and are NOT comparable"),
         "pairs": d_pairs,
     }
 

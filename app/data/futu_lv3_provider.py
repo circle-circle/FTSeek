@@ -64,18 +64,28 @@ def _session_final_bar(last_bar_date: str, fetched_ts: float, now_et: datetime) 
 
     盘中拉到的当日 bar 是半截 bar (close=当时价)。若落盘并在次日沿用, ATR/MA/RSI 与
     prev_close 会整天吃一个错误收盘价 ⇒ 只有两类算定稿:
-      ① 末端 bar 早于今日 (历史交易日已收盘, 不再变);
-      ② 末端 bar = 今日 且 拉取时刻在今日 16:15 ET 之后 (收盘定稿后才拉的)。
+      ① 拉取时刻已晚于 bar 自身日期 (该日已收盘, bar 不再变);
+      ② 拉取时刻在 bar 自身日期当天且 >= 当日 16:15 ET (收盘定稿后才拉的)。
+
+    [批次3 2026-12-04] 旧实现只比"bar 日期 < 评估日今天": D 日 15:00 拉的半截
+    bar 跨到 D+1 评估即被判定稿 ⇒ 次日 prev_close/技术指标整天吃半截收盘价。
+    改为锚定 bar 自身日期 + 拉取时刻: 半截 bar 无论哪天评估都不定稿。
     """
     try:
         last = datetime.strptime(str(last_bar_date)[:10], "%Y-%m-%d").date()
     except Exception:
         return False
-    if last < now_et.date():
-        return True
     if last > now_et.date():
         return False
-    close_ts = now_et.replace(hour=16, minute=15, second=0, microsecond=0).timestamp()
+    try:
+        fetched_et = datetime.fromtimestamp(fetched_ts, tz=now_et.tzinfo)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return False
+    if fetched_et.date() > last:
+        return True
+    if fetched_et.date() < last:
+        return False   # 拉取早于 bar 日期 = 异常数据, 保守不定稿
+    close_ts = fetched_et.replace(hour=16, minute=15, second=0, microsecond=0).timestamp()
     return fetched_ts >= close_ts
 
 
@@ -98,6 +108,11 @@ def daily_cache_acceptable(last_bar_date: str, fetched_ts: float,
     today = now_et.date()
     if (today - last).days > 10:
         return False
+    # [批次3 2026-12-04] 早于今天的历史 bar 必须"已定稿"才可当昨收复用:
+    #   盘中拉到的半截 bar (拉取在 bar 当日 <16:15) 跨日评估也不定稿 ⇒ 拒绝。
+    #   内存命中路径 (get_daily_kline) 与磁盘装载/落盘共用同一判据。
+    if last < today and not _session_final_bar(last_bar_date, fetched_ts, now_et):
+        return False
     age = now_epoch - fetched_ts
     if (now_et.hour, now_et.minute) >= (16, 15):
         # 收盘后: 必须是"收盘后拉取且含当日 bar"的数据。盘中拉到的当日 bar 是
@@ -105,6 +120,10 @@ def daily_cache_acceptable(last_bar_date: str, fetched_ts: float,
         close_ts = now_et.replace(hour=16, minute=15, second=0, microsecond=0).timestamp()
         if last >= today and fetched_ts >= close_ts:
             return True
+        # [批次3] 15min 宽限只豁免"当日 bar 尚未发布"(last<today); 已含当日 bar
+        #   但拉取早于收盘定稿 ⇒ 那是半截 bar, 必须重拉, 不得走宽限放行。
+        if last >= today:
+            return False
         return age < _DAILY_ACCEPT_POSTCLOSE_SEC
     # [RFC-171 §6 hotfix 2026-11-27] 上一交易日须跳假日, 不能只跳周末:
     #   感恩节次日(11-27) 只跳周末 → prev=11-26(休市)恒无 bar → 含 11-25 定稿 bar 的

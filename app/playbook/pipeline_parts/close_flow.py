@@ -25,6 +25,7 @@ def _close_trade_record(
     exit_metadata=None,
     exit_time=None,
     fee_broker=None,
+    exit_fill_legs=None,
     datetime_cls: Callable,
     _now_et: Callable,
     logger: Any,
@@ -323,6 +324,10 @@ def _close_trade_record(
         # 2026-07-30 (DEB-fee-net-pnl D2 go-forward): 平仓时顺手估算往返费用 — 纯记账,
         #   失败只 debug 绝不阻断平仓链路。fee_breakdown 入 metadata (审计/未来 broker 升级逐项 diff),
         #   fees_est/pnl_net 列在主 UPDATE 后写 (列由 backfill_fee_net.py ALTER, 旧库无列时静默跳过)。
+        # [批次4d 2026-12-04] 审计 #16: 有逐腿成交证据 (exit_fill_legs) 时按订单逐腿估费 —
+        #   限价部分成交+市价补单 = 两张出场订单, 各收一次最低佣金; 单订单口径会少计。
+        #   证据不足 (None/量价不齐) → 回退原 estimate_round_trip, 不虚构逐腿费用。
+        #   fees_source 列仍为 'est' (消费方口径不变), 逐单标记在 fee_breakdown.source。
         _fees_total = None
         try:
             if _tr is not None and _meta_parse_ok and exit_price and float(exit_price) > 0:
@@ -331,10 +336,19 @@ def _close_trade_record(
                 _f_entry = float(_tr[2] or 0)
                 _f_edate = str(_tr[3] or "")[:10] or now_iso[:10]
                 if _f_qty > 0 and _f_entry > 0:
-                    _f_rt = _est_rt(_f_qty, _f_entry, float(exit_price), str(_tr[1] or ""),
-                                    trade_date=_f_edate, exit_date=now_iso[:10])
+                    _f_rt = None
+                    _f_src = "est"
+                    if exit_fill_legs:
+                        from app.execution.fee_model import estimate_multi_leg_exit as _est_ml
+                        _f_rt = _est_ml(_f_qty, _f_entry, float(exit_price), str(_tr[1] or ""),
+                                        exit_fill_legs, trade_date=_f_edate, exit_date=now_iso[:10])
+                        if _f_rt is not None:
+                            _f_src = "est_per_order"
+                    if _f_rt is None:
+                        _f_rt = _est_rt(_f_qty, _f_entry, float(exit_price), str(_tr[1] or ""),
+                                        trade_date=_f_edate, exit_date=now_iso[:10])
                     _fees_total = round(_f_rt["total"], 2)
-                    _meta["fee_breakdown"] = {**_f_rt, "source": "est", "recorded_at": now_iso}
+                    _meta["fee_breakdown"] = {**_f_rt, "source": _f_src, "recorded_at": now_iso}
                     _meta_dirty = True
         except Exception as _fee_err:
             logger.debug(f"[_close_trade_record] 费用估算失败 trade_id={trade_id}: {_fee_err}")

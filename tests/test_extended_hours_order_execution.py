@@ -381,7 +381,11 @@ def test_reconciliation_without_today_keeps_legacy_full_scan(tmp_path, monkeypat
     context = FakeTradeContext(rows=[
         {"order_id": "8185449", "code": "US.CTNT", "order_status": "FILLED_ALL",
          "qty": 68493, "dealt_qty": 68493, "dealt_avg_price": 0.072, "price": 0.073,
-         "remark": "ext_entry", "create_time": "2026-09-17 04:05:11"},
+         "remark": "ext_entry", "create_time": "2026-09-17 04:05:11",
+         # 2026-12-04 首批A: 真实券商回执必带 trd_side; 补录口现在显式核验方向,
+         #   缺方向的桩回执会被判 reconcile_side_unknown 冲突 (见
+         #   tests/test_ext_entry_reconcile_direction.py). 本夹具补上真实字段.
+         "trd_side": "BUY"},
     ])
 
     active_orders, conflicts = entry_executor._reconcile_broker_entry_orders(

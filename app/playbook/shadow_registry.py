@@ -4880,6 +4880,34 @@ REGISTRY: list[ShadowItem] = [
               "2027-02-28 (新死线不延长旧 11-13 窗), timed 窗起点>=12-08。回滚: 删本条目 + env 死线改回 + 产物留档。",
     ),
     ShadowItem(
+        id="afterhours_da_lane",
+        name="盘后 DA 覆盖车道记录仪 (DEB-20261205 §14/§15 S0, 2026-12-05 用户「如合理且有效可执行落地」)",
+        status=ShadowStatus.OBSERVING,
+        description="record-only: 盘后 EXT 候选按当日 DA 覆盖分车道 (A 同向活论点 / B 反向 / C1 分析后拒绝 / "
+                    "D 无 DA 分析含 bridge 未提名), 并对 DA 结构化失效条件按 RTH 收盘价求值 (零 bar)、"
+                    "记录确认条件 TTL 过期与盘后价对确认位偏离、真实/纸面结局。原料全为既有产物 "
+                    "(研究漏斗 + ext_entry_risk_shadow + playbook_instructions + 日K缓存 + trade_records), "
+                    "零新增采集、零下单、不改任何闸。scripts/afterhours_da_lane_shadow.py (只读 mode=ro), "
+                    "产物 data/shadow/afterhours_da_lane_latest.json。",
+        data_path="data/shadow/afterhours_da_lane_latest.json",
+        config_key=None,
+        min_n=20,
+        count_mode="json_key:summary.n_days",
+        graduation_criteria="DEB-20261205 §14.5/§15 预注册: 本项是描述性测量, **无显著性毕业门** "
+                            "(σ≈348bps ⇒ n=30 配对 MDE80≈113–252bps, 不可达)。≥20 个 ET 日读数供用户裁 S1; "
+                            "S1 (无论点不入场) 若获批另立预注册修订 + 新 cohort, 其流程门 = 盘后成交 100% A 车道 "
+                            "且带 DA decision_id ∧ B/C1/D 成交=0。20 个 ET 日内 A 类成交<5 笔 ⇒ 如实报告盘后臂实际暂停, "
+                            "不得放宽容差凑样本。纸面结局不扣费不模拟退出, 非可成交净值。",
+        eval_script="scripts/afterhours_da_lane_shadow.py",
+        eval_on_demand=False,
+        created="2026-12-05",
+        intent="afterhours_da_lane",
+        notes="S0 只记录不落闸; S1/S2 未获批未实施 (DEB §14.7 四项待裁)。人群依赖研究臂漏斗: 研究臂停摆日无行 "
+              "⇒ 该日盲, coverage 字段可见。与既有 ext_entry_risk_shadow 的分工: 后者只记 da_available/"
+              "direction_conflict (且把 DA=SKIP 也算冲突), 本项补 SKIP/未提名拆分、收盘失效求值、TTL/偏离与结局。"
+              "12-07 起 23 小时新制度为同期外生变化, 新旧制度样本不得混算。回滚: 删本条目 + 摘 cron 行 + 产物留档。",
+    ),
+    ShadowItem(
         id="backfill_fidelity_probe",
         name="孤儿仓补录保真度探针 (RFC-210 方案B 事前证据, 2026-11-14 用户「同意」)",
         status=ShadowStatus.OBSERVING,
