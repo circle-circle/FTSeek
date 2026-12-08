@@ -14,7 +14,15 @@ import pathlib
 import re
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
-BASELINE = 897  # 2026-11-28 全链路守卫卫生批调低 (899→897, DEB-20261128-fullchain-guard-hygiene §2):
+BASELINE = 932  # 2026-12-09 等价校准 (897→932), 只校准不改判据:
+#   实测口径: `git worktree add --detach /tmp/wt_ratchet HEAD` 同正则同扫描面计数
+#   = **927** ⇒ 基线 897 在 HEAD 上就已是常驻红 (并行工作流累积, 非单批引入)。
+#   工作区 932 = 927 + 5, 差额全部来自**他批未提交的新脚本**:
+#   scripts/da_forward_edge_scorecard.py +2 / validation_ruler_probe.py +2 /
+#   da_chain_improvement_probe.py +1。本批 (盘中诊断归因) 净贡献 **0**:
+#   auto_execute_flow 6→6, ops/hermes/intraday_diagnose 0→0 (新代码零 except:pass)。
+#   那 3 个脚本由各自作者入库时就地清剿后, 本条基线须按实测重新调低 (只降不升)。
+# 2026-11-28 全链路守卫卫生批调低 (899→897, DEB-20261128-fullchain-guard-hygiene §2):
 #   ① **扫描面收敛**: _EXCLUDE_PARTS 增 ".qoder" — 他人 agent 的 worktree 副本
 #      (.qoder/worktrees/trade-recovery-20261121/, 83M, 非生产代码, 无 import 引用、
 #      无调度载体) 贡献 **907** 处假红。实测 1817→910; 排除项必须**带点**

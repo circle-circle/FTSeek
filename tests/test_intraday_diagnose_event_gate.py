@@ -89,6 +89,8 @@ def _sandbox(tmp_path: Path, svc: str = "active") -> Path:
         "'/opt/ftseek/FTSeek-US/venv/bin/python3'": f"'{tmp_path}/no_python'",
         "'/opt/ftseek/FTSeek-US/scripts/trading_day_check.py'": f"'{tmp_path}/no_tdc.py'",
         "'/opt/ftseek/FTSeek-US/data/.intraday_diagnose_events.json'": f"'{tmp_path}/state.json'",
+        "'/opt/ftseek/FTSeek-US/data/shadow/exec_gate_audit.jsonl'": f"'{tmp_path}/exec_gate_audit.jsonl'",
+        "'/opt/ftseek/FTSeek-US/config/unified_config.yaml'": f"'{tmp_path}/unified_config.yaml'",
         "['systemctl', 'is-active', 'ftseek-us']": "['echo', '%s']" % svc,
         "if weekday >= 5:": "if False:  # 沙盒: 时钟无关化",
     }
@@ -180,6 +182,91 @@ def test_e2_pending_fires_once_after_aging(sbx):
     assert "⛔ US.TEST1" in r3.stdout and "chase_cap_enforced" in r3.stdout
     r4 = _run(carrier)
     assert r4.stdout.strip() == "", "同一 (symbol,原因) 应去重, 只报一次"
+
+
+def test_e2_attributes_budget_defer_over_db_label(sbx):
+    """E2 归因必须区分「价格门」与「下单被拒」(2026-12-09 缺陷修复).
+
+    病灶: DB `skip_reason` 每轮重评会被最后一道门覆盖; 12/08 实测 13 条挂单里
+    7 条已发出下单并被 `[SIM_ENTRY_BUDGET]` 拒绝, 报告却只显示 chase_cap/vwap/
+    slope ⇒ 被读成"追价帽拦的", 真实原因是账户风险预算已满。
+    修法: 同时读 exec_gate_audit(action=skipped_fail) 与日志预算拒行, 输出
+    「实拦=… · DB标签=…」, 并在当日首次预算拦截时附预算余额。
+    """
+    from datetime import datetime
+    carrier, tmp_path, today = sbx
+    _run(carrier)  # 首轮播种 state
+    db = sqlite3.connect(tmp_path / "ftseek_us.db")
+    db.execute("UPDATE playbook_instructions SET triggered=1, "
+               "skip_reason='chase_cap_enforced(reprice=1,cap=2)' WHERE symbol='US.TEST1'")
+    db.commit(); db.close()
+    # 执行侧证据: 审计 1 行 skipped_fail + 日志 1 行预算拒 (两者都要)
+    with (tmp_path / "exec_gate_audit.jsonl").open("w", encoding="utf-8") as f:
+        f.write(json.dumps({"date": today, "symbol": "US.TEST1",
+                            "action": "skipped_fail"}, ensure_ascii=False) + "\n")
+    with (tmp_path / "ftseek_us.log").open("a", encoding="utf-8") as f:
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        f.write(f"{ts},000 [X] [a.b] WARNING: [playbook] ⚠️ US.TEST1 自动执行未成功 "
+                f"(execution_state=PENDING): [SIM_ENTRY_BUDGET] "
+                f"remaining_budget_insufficient\n")
+    sp = tmp_path / "state.json"
+    s = json.loads(sp.read_text())
+    s["trig_pending_first_seen"] = {"US.TEST1": time.time() - 660}
+    sp.write_text(json.dumps(s))
+    r = _run(carrier)
+    assert "⛔ US.TEST1" in r.stdout, r.stdout
+    assert "实拦=账户风险预算不足 (下单被拒 1 次)" in r.stdout, (
+        f"预算拦截未被识别 (仍按价格门归因): {r.stdout!r}")
+    assert "DB标签=chase_cap_enforced" in r.stdout, r.stdout
+    assert "💰 SIM 入场风险预算剩余" in r.stdout, "预算余额行缺失"
+    # 括号内的参数是首轮命中值 (前缀去重后不再更新), 不得当当前值印出
+    assert "cap=2" not in r.stdout, f"陈旧参数值被当成当前值印出: {r.stdout!r}"
+
+
+def test_e2_budget_from_audit_when_log_rotated(sbx):
+    """日志每 CST 03:16 轮转后 12h 窗会丢上午的预算拒行 ⇒ 审计行 skip_why 才是主源.
+
+    修后 (2026-12-09) `skipped_fail` 行带 `skip_why`, 故即使日志里一行都没有,
+    归因仍必须判为预算拒绝 —— 否则轮转后归因静默退化成"价格门"。
+    """
+    carrier, tmp_path, today = sbx
+    _run(carrier)
+    db = sqlite3.connect(tmp_path / "ftseek_us.db")
+    db.execute("UPDATE playbook_instructions SET triggered=1, "
+               "skip_reason='vwap_gate_blocked(dev=-0.0045,逆BUY,下轮复评)' "
+               "WHERE symbol='US.TEST1'")
+    db.commit(); db.close()
+    with (tmp_path / "exec_gate_audit.jsonl").open("w", encoding="utf-8") as f:
+        f.write(json.dumps({"date": today, "symbol": "US.TEST1",
+                            "action": "skipped_fail",
+                            "skip_why": "[SIM_ENTRY_BUDGET] remaining_budget_insufficient"},
+                           ensure_ascii=False) + "\n")
+    sp = tmp_path / "state.json"
+    st = json.loads(sp.read_text())
+    st["trig_pending_first_seen"] = {"US.TEST1": time.time() - 660}
+    sp.write_text(json.dumps(st))
+    r = _run(carrier)
+    assert "实拦=账户风险预算不足 (下单被拒 1 次)" in r.stdout, r.stdout
+    assert "DB标签=vwap_gate_blocked" in r.stdout, r.stdout
+
+
+def test_e2_price_gate_still_reported_when_no_submission(sbx):
+    """无执行侧证据时仍按价格门归因 (不得把价格门说成预算)."""
+    carrier, tmp_path, today = sbx
+    _run(carrier)
+    db = sqlite3.connect(tmp_path / "ftseek_us.db")
+    db.execute("UPDATE playbook_instructions SET triggered=1, "
+               "skip_reason='vwap_gate_blocked(dev=-0.0045,逆BUY,下轮复评)' "
+               "WHERE symbol='US.TEST1'")
+    db.commit(); db.close()
+    sp = tmp_path / "state.json"
+    s = json.loads(sp.read_text())
+    s["trig_pending_first_seen"] = {"US.TEST1": time.time() - 660}
+    sp.write_text(json.dumps(s))
+    r = _run(carrier)
+    assert "实拦=价格门 vwap_gate_blocked" in r.stdout, r.stdout
+    assert "账户风险预算不足" not in r.stdout
+    assert "💰" not in r.stdout
 
 
 def test_e4_stuck_intent_fires_once(sbx):

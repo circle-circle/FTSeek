@@ -2172,6 +2172,10 @@ def run_playbook_auto_execute(
             # 自动执行
             _audit_action = "error"
             _budget_cycle_fence = False
+            # 2026-12-09: 失败原因必须落 exec_gate_audit — 否则审计只有
+            # action=skipped_fail 而无原因, 「下单被拒(风险预算不足)」与
+            # 「价格门拦截」在数据面上不可区分 (实测 12/08 UBER 39 行无原因)。
+            _fail_why = ""
             try:
                 result = service.execute_instruction(
                     instruction_id=inst["id"],
@@ -2406,6 +2410,7 @@ def run_playbook_auto_execute(
                         else:
                             skipped_count += 1
                             _audit_action = "skipped_fail"
+                            _fail_why = str(result.get("message") or "")[:200]
                             errors.append(f"{inst['symbol']}: {result.get('message', 'unknown')}")
                             logger.warning(
                                 f"[playbook] ⚠️ {inst['symbol']} 自动执行未成功 "
@@ -2447,6 +2452,7 @@ def run_playbook_auto_execute(
                                       "vol_bucket": inst.get("vol_bucket"),
                                       "atr_pct": inst.get("atr_pct"),
                                       **_sl_clamp_meta,
+                                      **({"skip_why": _fail_why} if _fail_why else {}),
                                   })
             if _budget_cycle_fence:
                 _fence_enabled = pb_cfg.get("async_budget_cycle_fence_enabled", False) is True

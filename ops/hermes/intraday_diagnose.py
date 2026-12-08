@@ -17,7 +17,14 @@ Job 36cc015242ee, */30 21-23 * * 1-5 (CST) = ET 09:00-11:30 每 30min 一轮。
      账户水位 + 隔夜持仓, 当日仅一次 (state 门控, 跨日必重推)。
   2. 其后各轮: 仅白名单事件才推, 每事件当日去重 (state 落盘, 跨进程持久):
      E1 ftseek-us 服务未运行 — 每轮重复 (重复提醒是特性, 不去重)
-     E2 触发未执行超10min (带 skip_reason/execution_state) — 每(symbol,原因)一次
+     E2 触发未执行超10min — 每(symbol,实拦类)一次。**归因分两层**:
+        DB `skip_reason` 只是「某一轮被哪道门拦过」的快照 (每轮重评会被最后一道门
+        覆盖), 真正让单子发不出去的是执行侧 — 2026-12-08 实测 13 条挂单里 7 条
+        已发出下单并被 `[SIM_ENTRY_BUDGET] remaining_budget_insufficient` 拒绝,
+        而旧版报告只显示价格门 ⇒ 误读成"追价帽拦的"。故 E2 同时读
+        `data/shadow/exec_gate_audit.jsonl` (skip_fail 次数) 与日志
+        `[SIM_ENTRY_BUDGET]` (预算拒次数), 输出 `实拦=...` + `DB标签=...`,
+        并在当日首次出现预算拦截时附一行预算余额 (equity − (1−阈值)×峰值)。
      E3 水位变非 green / is_locked 新出现 — 每次变化一次
      E4 退出账本 intent 非 BOOKED 超5min (卡单) — 每 intent_id 一次; 账本缺失也告警
      E5 日志 ERROR 突增 (本轮新增 ≥3 条) 或任意 CRITICAL — 每轮至多一条
@@ -58,6 +65,11 @@ STATE_PATH = '/opt/ftseek/FTSeek-US/data/.intraday_diagnose_events.json'
 ERR_PUSH_MIN = 3        # 单轮新增 ERROR ≥ 此数才推 (日常 0-5 条/日; 突发如 PEP 案 269 条/30min)
 STALE_EXEC_S = 600      # 触发未执行超 10min 才算事件 (避开正常执行延迟)
 STUCK_INTENT_S = 300    # intent 非 BOOKED 超 5min = 卡单
+
+# 执行侧证据源 (E2 归因用; 2026-12-09)
+EXEC_AUDIT_PATH = '/opt/ftseek/FTSeek-US/data/shadow/exec_gate_audit.jsonl'
+SIM_DD_CONFIG_PATH = '/opt/ftseek/FTSeek-US/config/unified_config.yaml'
+EXEC_EVIDENCE_WINDOW_S = 12 * 3600   # 日志时间戳是 CST: 12h 窗覆盖本 ET 交易日, 排除上一交易日 RTH
 
 # 8/27 时钟统一: 硬编码 -4 → zoneinfo 真实 ET (DST 自适); 极端环境落固定偏移兜底
 try:
@@ -111,6 +123,90 @@ def _save_state(s):
 
 state = _load_state()
 is_first_round = not state.get('morning_done')
+
+
+def _sim_peak_dd():
+    """SIM 峰值回撤阈值 — 与 risk.account.sim.max_peak_drawdown 同源 (读不到回落 0.05)."""
+    try:
+        with open(SIM_DD_CONFIG_PATH, encoding='utf-8') as f:
+            m = re.search(r'^\s*max_peak_drawdown:\s*([0-9]*\.?[0-9]+)', f.read(), re.M)
+        val = float(m.group(1)) if m else 0.05
+        return val if 0 < val < 1 else 0.05
+    except Exception as _e:
+        print(f"[warn] SIM 峰值回撤阈值读取失败, 回落 0.05: {_e}", file=sys.stderr)
+        return 0.05
+
+
+def _exec_evidence(today_str):
+    """执行侧证据 (2026-12-09 归因修复)。返回 (attempts, budget), 按标的计数。
+
+    attempts[sym]: 今日 `exec_gate_audit.jsonl` 中 action=skipped_fail 的行数
+                   = 已走到"下单"这一步却被拒/失败 (说明价格门已放行)。
+    budget[sym]:   日志中 `[SIM_ENTRY_BUDGET]` 行数 = 拒因是账户风险预算不足。
+    纯只读: 不写 DB、不改任何判定。
+    """
+    attempts, budget_audit = {}, {}
+    try:
+        size = os.path.getsize(EXEC_AUDIT_PATH)
+        with open(EXEC_AUDIT_PATH, encoding='utf-8', errors='replace') as f:
+            start = max(0, size - 32_000_000)
+            f.seek(start)
+            if start > 0:
+                f.readline()  # 丢弃被截断的半行
+            for ln in f:
+                if '"skipped_fail"' not in ln or ('"%s"' % today_str) not in ln:
+                    continue
+                m = re.search(r'"symbol":\s*"([A-Za-z0-9.]+)"', ln)
+                if m:
+                    _sym = m.group(1).rstrip('.')
+                    attempts[_sym] = attempts.get(_sym, 0) + 1
+                    if 'SIM_ENTRY_BUDGET' in ln:
+                        budget_audit[_sym] = budget_audit.get(_sym, 0) + 1
+    except FileNotFoundError:
+        attempts = {}   # 审计文件未生成 = 无证据, 不是告警项
+    except Exception as _e:
+        print(f"[warn] 执行审计读取失败: {_e}", file=sys.stderr)
+
+    hits = []
+    n_bad_ts = 0        # 坏行计数留痕 (不作时间窗判据, 但必须可见)
+    try:
+        size = os.path.getsize(LOG_PATH)
+        with open(LOG_PATH, 'r', encoding='utf-8', errors='replace') as f:
+            start = max(0, size - 32_000_000)
+            f.seek(start)
+            if start > 0:
+                f.readline()
+            for ln in f:
+                if '[SIM_ENTRY_BUDGET]' not in ln:
+                    continue
+                try:
+                    ts = datetime.strptime(ln[:19], '%Y-%m-%d %H:%M:%S')
+                except ValueError:
+                    n_bad_ts += 1
+                    continue
+                m = re.search(r'US\.[A-Za-z0-9.]+', ln)
+                if m:
+                    hits.append((ts, m.group(0).rstrip('.')))
+    except FileNotFoundError:
+        hits = []
+    except Exception as _e:
+        print(f"[warn] 预算拒日志扫描失败: {_e}", file=sys.stderr)
+    if n_bad_ts:
+        print(f"[warn] 预算拒扫描: {n_bad_ts} 行时间戳不可解析 (已跳过)", file=sys.stderr)
+    budget = {}
+    if hits:
+        # 时间基准取日志自身最新时间戳 —— 不依赖宿主时区 (日志是 CST)
+        cutoff = max(h[0] for h in hits) - timedelta(seconds=EXEC_EVIDENCE_WINDOW_S)
+        for ts, sym in hits:
+            if ts >= cutoff:
+                budget[sym] = budget.get(sym, 0) + 1
+    # 两源取最大值而非覆盖: 日志每 CST 03:16 轮转后 12h 窗会丢掉本交易日上午的
+    # 拒行 (审计行仍全在) ⇒ 取 max 才能既保住轮转前的完整计数, 又接住轮转后的新增。
+    # 审计行 skip_why 只有 2026-12-09 之后的行才带, 故不能单靠任一方。
+    for _sym, _n in budget_audit.items():
+        budget[_sym] = max(budget.get(_sym, 0), _n)
+    return attempts, budget
+
 
 lines = []
 events = []          # 盘中事件行
@@ -200,6 +296,8 @@ if db is not None:
         seen_tf = set(state.get('trig_fail_seen', []))
         first_seen = {k: v for k, v in (state.get('trig_pending_first_seen') or {}).items()
                       if isinstance(v, (int, float))}
+        attempts, budget = _exec_evidence(today)
+        budget_blocked = 0
         now_ts = time.time()
         pending_now = set()
         for r in rows:
@@ -210,13 +308,50 @@ if db is not None:
                 continue  # 本轮首次见到, 下轮起算龄
             if (now_ts - first_seen[sym]) < STALE_EXEC_S:
                 continue
-            reason = (r['skip_reason'] or '').strip() or f"无原因·state={r['execution_state'] or '?'}"
-            key = f"{sym}|{reason.split('(')[0]}"
+            # 归因分两层 (2026-12-09): DB skip_reason 只是"某轮被哪道门拦过",
+            # 每轮重评会被最后一道门覆盖; 真正让单发不出去的是下单被拒。
+            db_label = (r['skip_reason'] or '').strip()
+            # 括号里的参数是「该门首次命中那一轮」的值 (前缀去重后不再更新),
+            # 不是当前值 —— 读数面只印门名, 避免把陈旧数字当此刻。
+            db_gate = db_label.split('(')[0]
+            n_budget = budget.get(sym, 0)
+            n_attempt = attempts.get(sym, 0)
+            if n_budget:
+                kind = 'budget'
+                binding = f"实拦=账户风险预算不足 (下单被拒 {n_budget} 次)"
+                budget_blocked += 1
+            elif n_attempt:
+                kind = 'submit_fail'
+                binding = f"实拦=下单失败 {n_attempt} 次 (审计未记原因, 见日志)"
+            elif db_gate:
+                kind = db_gate
+                binding = f"实拦=价格门 {db_gate}"
+            else:
+                kind = 'unknown'
+                binding = f"无原因·state={r['execution_state'] or '?'}"
+            if kind in ('budget', 'submit_fail') and db_gate:
+                binding += f" · DB标签={db_gate}"
+            key = f"{sym}|{kind}"
             if key in seen_tf:
                 continue
             seen_tf.add(key)
             events.append(f"⛔ {sym} {r['direction']} 触发后持续未执行 "
-                          f"{int((now_ts - first_seen[sym])//60)}min: {reason}")
+                          f"{int((now_ts - first_seen[sym])//60)}min: {binding}")
+        # 预算已满时给一次余额读数, 避免只报现象不给算术 (当日一次)
+        if budget_blocked and state.get('budget_line_date') != today:
+            cap = db.execute("SELECT current_equity, drawdown_pct FROM capital_state "
+                             "ORDER BY rowid DESC LIMIT 1").fetchone()
+            if cap and cap['current_equity'] and cap['drawdown_pct'] is not None:
+                eq = float(cap['current_equity'])
+                dd = float(cap['drawdown_pct'])
+                peak = eq / (1 + dd) if (1 + dd) > 0 else eq
+                thr = _sim_peak_dd()
+                room = eq - (1 - thr) * peak
+                events.append(
+                    f"💰 SIM 入场风险预算剩余 ${room:,.0f} "
+                    f"(权益 ${eq:,.0f} − {1 - thr:.0%}×峰值 ${peak:,.0f}); "
+                    f"在仓风险+新单风险 ≤ 该值才可能成交")
+                state['budget_line_date'] = today
         # 已离开 pending 集 (执行掉/撤掉) 的清除计时
         state['trig_pending_first_seen'] = {k: v for k, v in first_seen.items() if k in pending_now}
         state['trig_fail_seen'] = sorted(seen_tf)
