@@ -11,18 +11,19 @@ INCONCLUSIVE 只作假设生成, 不入本判据 cohort (禁跨窗混算, 同 RF
   cohort = PULLBACK_LIMIT 指令关联 ∧ trade_date>=FORWARD_START(2026-12-09) ∧
            data_quality clean/real ∧ 非 POSITION_SYNC/MANUAL ∧ 已平 ∧ pnl_net 已知
            (缺费不填零: pnl_net 双缺行剔出单列, 同审计 #12 口径);
-  判定 known_at = fill 后第二根完整 5m 窗口 end + 1min (observed), 绝不时间穿越;
-  A = 实际退出; B = FAILED_RECLAIM → known_at 后下一根 1m bar 开盘 +3bps 不利滑点早退,
-      WAIT → 持到 planned_stop_loss 触碰或实际退出 (先到者); 费用同尺 estimate_round_trip;
+  known_at 来源 = RECONSTRUCTED_BAR_END_PLUS_1M，事后重建非实际到达证据;
+  A = 实际退出; B = planned_stop_loss / 实际退出 / FAILED_RECLAIM 可用下一1m开盘先到者;
+      END label−1min 是真实open，部分分钟排除，同bar SL优先，+3bps 不利滑点;
+      费用同尺 estimate_round_trip;
   parity 门: |模型A费−fees_est| 或 |模型A净−pnl_net| > $0.02 ⇒ FIDELITY_FAIL;
   五证据门 (DEB §3.3 逐字):
     ①降亏损: B avgL/左尾(<−$100 笔数/worst5) 较 A 下降;
     ②不伤赢家: 右尾(>+$50 笔数/top5) 不减 ∧ 赢家保留率≥90% (误杀≤10%);
     ③净增量: ΣΔ_net>0 ∧ 日聚类 CI80 下界>0 ∧ |mean|>MDE80 (t 分布, 同 12-05 测量);
     ④稳健: 0bps/剔最大|Δ|单笔/剔最大|ΣΔ|日/前后半窗 均与主读数同向;
-    ⑤样本: n≥30 独立仓 ∧ ≥10 ET 日。
-  verdict: n<30 或 days<10 ⇒ KEEP_SAMPLING; parity 破 ⇒ FIDELITY_FAIL;
-    五门全过 ⇒ PASS_FOR_USER_ADJUDICATION (上线仍须独立前瞻 n≥120/≥20 ET 日 + 用户另裁);
+    ⑤样本: FAILED_RECLAIM n≥30 独立trade_id ∧ 死组≥10 ET 日，WAIT不能凑数。
+  verdict: parity 破优先 FIDELITY_FAIL; 死组n<30 或 days<10 ⇒ KEEP_SAMPLING;
+    五门全过仍缺实际arrival/§3.4纯时间预注册 ⇒ DESIGN_INCOMPLETE，禁止PASS;
     ΣΔ≤0 ∧ CI80 上界<0 ⇒ NOT_WORTH; 其余 ⇒ INCONCLUSIVE。不自动部署、不换阈值救参。
 
 record-only: 交易库 mode=ro+query_only, 零下单/零交易DB写/零推送/零模型券商调用。
@@ -34,7 +35,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import os
 import sqlite3
 import statistics
 import sys
@@ -49,6 +49,7 @@ from app.playbook.pullback_failure import (  # noqa: E402
     aggregate_1m_to_5m, evaluate_pullback, _dt, _bar_key, _entry_window_end)
 from app.execution.fee_model import estimate_round_trip  # noqa: E402
 from scipy import stats as sst  # noqa: E402
+from scripts.shadow_runtime import env_flag  # noqa: E402
 
 DB = ROOT / "data" / "ftseek_us.db"
 BARS_DIR = ROOT / "data" / "replay_bars_1m"
@@ -63,7 +64,8 @@ MIN_DAYS = 10
 FLIP_CRITERIA = ("five prereg gates (DEB-20261205-thesis-invalidation §3.3): "
                  "avgL/left-tail down AND winner retention>=90% AND sum_delta>0 AND "
                  "day-clustered CI80 lo>0 AND |mean|>MDE80 AND robustness same-sign AND "
-                 "n>=30 trades AND >=10 ET days; deployment additionally requires "
+                 "n>=30 FAILED_RECLAIM distinct trade_id AND >=10 dead ET days; "
+                 "actual arrival + prereg pure-time control required for design PASS; deployment additionally requires "
                  "independent forward n>=120/>=20 ET days + separate user adjudication")
 
 COHORT_SQL = """
@@ -73,7 +75,6 @@ SELECT t.id, t.trade_date, t.symbol, t.direction, t.entry_time, t.exit_time,
   FROM trade_records t
  WHERE t.trade_date>=? AND t.data_quality IN ('clean','real')
    AND t.source_type NOT IN ('POSITION_SYNC','MANUAL')
-   AND t.exit_time IS NOT NULL AND t.exit_time!=''
  ORDER BY t.id
 """
 INSTR_SQL = """
@@ -111,6 +112,9 @@ def _load_cohort(conn, start):
         pid = md.get("playbook_instruction_id")
         if pid not in instr:
             continue
+        if not r["exit_time"]:
+            open_n += 1
+            continue
         if r["pnl_net"] is None:
             net_unknown.append({"trade_id": r["id"], "symbol": r["symbol"],
                                 "day": r["trade_date"]})
@@ -127,11 +131,6 @@ def _load_cohort(conn, start):
             "pivot": ins["pivot"], "psl": ins["psl"], "instr_dir": ins["instr_dir"],
             "sym_file": ins["symbol"].replace(".", "_") + ".json",
         })
-    for r in conn.execute(
-            "SELECT COUNT(*) FROM trade_records WHERE trade_date>=? AND data_quality IN ('clean','real') "
-            "AND source_type NOT IN ('POSITION_SYNC','MANUAL') AND (exit_time IS NULL OR exit_time='')",
-            (start,)):
-        open_n = r[0]
     return cohort, net_unknown, open_n
 
 
@@ -169,37 +168,62 @@ def day_bars(sym_file, day):
     return out
 
 
-def next_bar_after(sym_file, when_iso):
+def next_bar_after(sym_file, when_iso, actual_exit):
     rows = sym_bars(sym_file)
-    if rows is None:
+    known, exit_dt = _dt(when_iso), _dt(actual_exit)
+    if rows is None or known is None or exit_dt is None:
         return None
-    key = when_iso[:16].replace("T", " ")
     for t in rows:
-        if t[0] > key:
+        end = _dt(t[0])
+        if end is not None and end - timedelta(minutes=1) >= known and end <= exit_dt:
             return t
     return None
 
 
 def judge(rec):
-    """生产纯函数判定; known_at = fill 后第二根完整 5m end + 1min (不时间穿越)."""
-    entry = _dt(rec["entry_time"])
+    """复用纯函数；known_at 是事后 BAR_END_PLUS_1M 重建，非实际到达证据。"""
+    entry, actual_exit = _dt(rec["entry_time"]), _dt(rec["exit_time"])
     rec["entry_dt"] = entry.isoformat() if entry else None
-    if entry is None:
-        rec.update(decision="ABSTAIN", reason="entry_time_unparseable", cohort_tag="EXCLUDE_OTHER")
+    rec["known_at_source"] = "RECONSTRUCTED_BAR_END_PLUS_1M"
+    rec["known_at"] = None
+    if entry is None or actual_exit is None or actual_exit <= entry:
+        rec.update(decision="ABSTAIN", reason="invalid_trade_times", cohort_tag="EXCLUDE_OTHER")
+        return rec
+    validation = evaluate_pullback(direction=rec["direction"], pivot=rec["pivot"],
+                                   fill_price=rec["fill"], entry_time=rec["entry_time"],
+                                   bars_1m=[], observed_at=entry)
+    rec["plan_gap_pct"] = validation.get("plan_gap_pct")
+    if validation["reason"] in ("invalid_input", "unsupported_direction"):
+        rec.update(decision="ABSTAIN", reason=validation["reason"], cohort_tag="EXCLUDE_OTHER")
+        return rec
+    chase = validation["reason"] == "plan_gap_stale"
+    earliest = _entry_window_end(entry) + timedelta(minutes=11)
+    sl_event = _planned_sl_event(rec, SLIP_BPS, until=earliest)
+    if actual_exit <= earliest or sl_event is not None:
+        rec.update(decision="ABSTAIN", reason="plan_gap_stale" if chase else "terminal_before_observation",
+                   terminal_event="PLANNED_SL" if sl_event else "ACTUAL_EXIT",
+                   cohort_tag="NOT_PULLBACK_ABSTAIN" if chase else "TERMINAL_BEFORE_OBSERVATION")
         return rec
     day = entry.date().isoformat()
     db = day_bars(rec["sym_file"], day)
     if not db:
         rec.update(decision="ABSTAIN", reason="no_1m_bars", cohort_tag="NO_BAR_COVERAGE")
         return rec
-    eod = entry.replace(hour=23, minute=59, second=0, microsecond=0)
-    windows = aggregate_1m_to_5m(db, observed_at=eod)
+    windows = aggregate_1m_to_5m(db, observed_at=actual_exit)
     ewe = _bar_key(_entry_window_end(entry))
     w_after = [w for w in windows if w["end"] > ewe]
     if len(w_after) < 2:
         rec.update(decision="ABSTAIN", reason="insufficient_complete_5m", cohort_tag="EXCLUDE_OTHER")
         return rec
     observed = _dt(w_after[1]["end"]) + timedelta(minutes=1)
+    rec["known_at"] = observed.isoformat()
+    rec["bar2_end"] = w_after[1]["end"]
+    sl_event = _planned_sl_event(rec, SLIP_BPS, until=observed)
+    if observed >= actual_exit or sl_event is not None:
+        rec.update(decision="ABSTAIN", reason="plan_gap_stale" if chase else "terminal_before_observation",
+                   terminal_event="PLANNED_SL" if sl_event else "ACTUAL_EXIT",
+                   cohort_tag="NOT_PULLBACK_ABSTAIN" if chase else "TERMINAL_BEFORE_OBSERVATION")
+        return rec
     out = evaluate_pullback(direction=rec["direction"], pivot=rec["pivot"],
                             fill_price=rec["fill"], entry_time=rec["entry_time"],
                             bars_1m=db, observed_at=observed.isoformat())
@@ -228,39 +252,57 @@ def _slip(px, direction, bps):
     return px * (1 + bps) if short else px * (1 - bps)
 
 
-def arm_B(rec, bps):
-    dr = rec["direction"]
-    dec = rec.get("diag_decision") if rec["cohort_tag"] == "NOT_PULLBACK_ABSTAIN" else rec["decision"]
-    if dec == "FAILED_RECLAIM":
-        nb = next_bar_after(rec["sym_file"], rec["known_at"])
-        if nb is None:
-            return {"path": "EARLY_NO_BAR", "exit_time": None, "exit_px": None}
-        return {"path": "EARLY_NEXT_BAR", "exit_time": nb[0] + ":00",
-                "exit_px": round(_slip(nb[1], dr, bps), 6),
-                "next_day": nb[0][:10] != rec["entry_dt"][:10]}
-    if rec["psl"] is None:
-        return {"path": "WAIT_NO_PSL_FALLBACK_ACTUAL",
-                "exit_time": rec["exit_time"], "exit_px": rec["exit_price"]}
-    sl = float(rec["psl"])
+def _planned_sl_event(rec, bps, *, until=None):
+    entry, actual_exit = _dt(rec["entry_time"]), _dt(rec["exit_time"])
     rows = sym_bars(rec["sym_file"])
-    if rows is None:
-        return {"path": "WAIT_NO_BAR_FALLBACK_ACTUAL",
-                "exit_time": rec["exit_time"], "exit_px": rec["exit_price"]}
-    et_key = (rec["entry_dt"] or "")[:16].replace("T", " ")
-    xt_key = (_dt(rec["exit_time"]).isoformat() if rec["exit_time"] else "")[:16].replace("T", " ")
-    short = str(dr).upper() in ("SHORT", "SELL", "SELL_SHORT")
+    rec["sl_partial_intervals_excluded"] = 0
+    try:
+        sl = float(rec["psl"])
+    except (TypeError, ValueError):
+        return None
+    if entry is None or actual_exit is None or rows is None or not math.isfinite(sl) or sl <= 0:
+        return None
+    limit = min(actual_exit, until) if until is not None else actual_exit
+    short = str(rec["direction"]).upper() in ("SHORT", "SELL", "SELL_SHORT")
     for t in rows:
-        if t[0] <= et_key:
+        end = _dt(t[0])
+        if end is None:
             continue
-        if xt_key and t[0] > xt_key:
-            break
+        start = end - timedelta(minutes=1)
+        if end <= entry or start >= limit:
+            continue
+        if start < entry or end > limit:
+            rec["sl_partial_intervals_excluded"] += 1
+            continue
         o, h, l = t[1], t[2], t[3]
-        touched = h >= sl if short else l <= sl
-        if touched:
+        if h >= sl if short else l <= sl:
             fill_raw = (o if o >= sl else h) if short else (o if o <= sl else l)
             return {"path": "WAIT_SL_TOUCHED", "exit_time": t[0] + ":00",
-                    "exit_px": round(_slip(fill_raw, dr, bps), 6),
-                    "next_day": t[0][:10] != rec["entry_dt"][:10]}
+                    "interval_start": start.isoformat(), "bar_end": t[0] + ":00",
+                    "exit_px": round(_slip(fill_raw, rec["direction"], bps), 6),
+                    "next_day": end.date() != entry.date()}
+    return None
+
+
+def arm_B(rec, bps):
+    entry, actual_exit = _dt(rec["entry_time"]), _dt(rec["exit_time"])
+    if entry is None or actual_exit is None or actual_exit <= entry:
+        return {"path": "CENSORED_INVALID_TIMES", "exit_time": None, "exit_px": None}
+    sl_event = _planned_sl_event(rec, bps)
+    dec = rec.get("diag_decision") if rec["cohort_tag"] == "NOT_PULLBACK_ABSTAIN" else rec["decision"]
+    known = _dt(rec.get("known_at"))
+    nb = next_bar_after(rec["sym_file"], rec.get("known_at"), rec["exit_time"]) if (
+        dec == "FAILED_RECLAIM" and known is not None and known < actual_exit) else None
+    if nb is not None:
+        early_time = _dt(nb[0]) - timedelta(minutes=1)
+        # 1m 内触 SL 与早退无法精确排序：同 bar 保守 SL 优先。
+        if sl_event is None or _dt(sl_event["interval_start"]) > early_time:
+            return {"path": "EARLY_NEXT_BAR", "exit_time": early_time.isoformat(),
+                    "bar_end": nb[0] + ":00",
+                    "exit_px": round(_slip(nb[1], rec["direction"], bps), 6),
+                    "next_day": early_time.date() != entry.date()}
+    if sl_event is not None:
+        return sl_event
     return {"path": "WAIT_HOLD_TO_ACTUAL",
             "exit_time": rec["exit_time"], "exit_px": rec["exit_price"]}
 
@@ -317,7 +359,7 @@ def settle(cohort):
     for rec in results:
         ex = _dt(rec["exit_time"])
         rec["exit_dt"] = ex.isoformat() if ex else None
-        if rec["cohort_tag"] not in ("MAIN", "NOT_PULLBACK_ABSTAIN"):
+        if rec["cohort_tag"] not in ("MAIN", "NOT_PULLBACK_ABSTAIN", "TERMINAL_BEFORE_OBSERVATION"):
             continue
         gA, fA, nA = model_net(rec, rec["exit_price"], (rec["exit_dt"] or rec["trade_date"])[:10])
         rec.update(gross_A=round(gA, 4), fee_A=round(fA, 4), net_A=round(nA, 4))
@@ -333,13 +375,15 @@ def settle(cohort):
         rec.update(path=b["path"], exit_time_B=b["exit_time"], exit_px_B=b["exit_px"],
                    gross_B=round(gB, 4), fee_B=round(fB, 4), net_B=round(nB, 4),
                    delta_net=round(nB - nA, 4), delta_gross=round(gB - gA, 4),
-                   next_day_exit=bool(b.get("next_day")), modeled=True)
+                   next_day_exit=bool(b.get("next_day")),
+                   execution_bar_end_B=b.get("bar_end"), modeled=True)
         paired.append(rec)
 
     n_fidelity = sum(1 for r in paired
                      if r.get("parity_fee", 0) > PARITY_TOL or r.get("parity_net", 0) > PARITY_TOL)
     fidelity_fail = n_fidelity > 0
-    MAIN = [r for r in paired if r["cohort_tag"] == "MAIN" and r.get("modeled")]
+    MAIN = [r for r in paired if r["cohort_tag"] in ("MAIN", "TERMINAL_BEFORE_OBSERVATION")
+            and r.get("modeled")]
     ABST = [r for r in paired if r["cohort_tag"] == "NOT_PULLBACK_ABSTAIN" and r.get("modeled")]
 
     S_A, S_B = gstats(MAIN, "net_A"), gstats(MAIN, "net_B")
@@ -347,7 +391,10 @@ def settle(cohort):
     sum_d = sum(deltas)
     mean_d = sum_d / len(deltas) if deltas else 0.0
     cl = cluster_stats(MAIN)
-    dead = [r for r in MAIN if r["decision"] == "FAILED_RECLAIM"]
+    dead_by_id = {r["trade_id"]: r for r in MAIN if r["decision"] == "FAILED_RECLAIM"}
+    dead = list(dead_by_id.values())
+    dead_days = {_dt(r["known_at"]).date().isoformat() for r in dead
+                 if _dt(r.get("known_at")) is not None}
 
     g1 = {"avgL_down": (S_A.get("avgL") or 0) < (S_B.get("avgL") or 0),
           "left_tail_count_down": S_B.get("n_lt_m100", 0) < S_A.get("n_lt_m100", 0),
@@ -399,17 +446,22 @@ def settle(cohort):
             and rob["second_half_sum"] * sign > 0)
     else:
         rob["pass"] = False
-    g5 = {"n": len(MAIN), "n_days": cl["n_days"],
-          "pass": len(MAIN) >= MIN_N and cl["n_days"] >= MIN_DAYS}
+    g5 = {"n": len(dead), "n_days": len(dead_days),
+          "count_source": "FAILED_RECLAIM distinct trade_id; reconstructed known_at ET date",
+          "pass": len(dead) >= MIN_N and len(dead_days) >= MIN_DAYS}
+    design = {"actual_arrival_evidence": False, "pure_time_control_preregistered": False,
+              "known_at_source": "RECONSTRUCTED_BAR_END_PLUS_1M", "pass": False,
+              "status": "DESIGN_INCOMPLETE",
+              "reason": "actual arrival unavailable; DEB §3.4 pure-time threshold not preregistered"}
 
     gates = {"g1_loss_down": g1, "g2_winners_kept": g2, "g3_net_increment": g3,
              "g4_robustness": rob, "g5_sample": g5}
-    if len(MAIN) < MIN_N or cl["n_days"] < MIN_DAYS:
-        verdict = "KEEP_SAMPLING"
-    elif fidelity_fail:
+    if fidelity_fail:
         verdict = "FIDELITY_FAIL"
+    elif not g5["pass"]:
+        verdict = "KEEP_SAMPLING"
     elif all(g["pass"] for g in gates.values()):
-        verdict = "PASS_FOR_USER_ADJUDICATION"
+        verdict = "PASS_FOR_USER_ADJUDICATION" if design["pass"] else "DESIGN_INCOMPLETE"
     elif sum_d <= 0 and cl["ci80_hi"] is not None and cl["ci80_hi"] < 0:
         verdict = "NOT_WORTH"
     else:
@@ -423,14 +475,21 @@ def settle(cohort):
         "prereg": {"forward_start": FORWARD_START, "slip_bps": 3.0, "parity_tol": PARITY_TOL,
                    "min_n": MIN_N, "min_days": MIN_DAYS, "flip_criteria": FLIP_CRITERIA},
         "summary": {"n_cohort": len(cohort), "n_pairs": len(MAIN),
-                    "n_dead": len(dead), "n_days": cl["n_days"],
+                    "n_dead": len(dead), "n_dead_days": len(dead_days), "n_days": cl["n_days"],
+                    "n_terminal_baseline": tags["TERMINAL_BEFORE_OBSERVATION"],
+                    "dead_sample_source": g5["count_source"],
+                    "known_at_source": design["known_at_source"],
+                    "diagnostic_status": design["status"],
                     "n_diag_abstain": len(ABST), "cohort_tags": dict(tags),
                     "paths": dict(paths), "n_fidelity_fail": n_fidelity},
         "arm_A": S_A, "arm_B": S_B, "day_cluster": cl,
-        "gates": gates, "verdict": verdict,
+        "gates": gates, "design_completeness": design, "verdict": verdict,
         "interpretation_guard": "record-only 反事实非可成交净值; 本读数≠盈利证明; "
                                 "PASS 后仍须独立前瞻 n>=120/>=20 ET 日 + 用户另裁才上线; "
                                 "12-05 历史配对 INCONCLUSIVE 只作假设生成, 与本前瞻窗不混算; "
+                                "known_at=RECONSTRUCTED_BAR_END_PLUS_1M，非实际到达证据; "
+                                "纯时间对照未预注册，设计不完整不得PASS; "
+                                "部分入场/退出分钟区间排除，SL触碰时间仅完整bar区间代理; "
                                 "1m bar 收盘近似非 tick 真值; 组合容量/并发/借券费未验",
         "pairs": paired,
     }
@@ -464,6 +523,8 @@ def coverage_audit(conn, days):
         "no_bar_symbols": sorted(no_bar_symbols),
         "chase_abstain": tags["NOT_PULLBACK_ABSTAIN"],
         "exclude_other": tags["EXCLUDE_OTHER"],
+        "terminal_before_observation": tags["TERMINAL_BEFORE_OBSERVATION"],
+        "known_at_source": "RECONSTRUCTED_BAR_END_PLUS_1M",
         "abstain_reasons": dict(reasons),
         "whitelist_1m_files": len(list(BARS_DIR.glob("US_*.json"))) if BARS_DIR.exists() else 0,
         "note": "覆盖审计只读; 白名单扩张是否批准须用户另裁 (API 配额成本); "
@@ -483,7 +544,7 @@ def main():
     ap.add_argument("--coverage-audit", action="store_true")
     ap.add_argument("--days", type=int, default=45)
     args = ap.parse_args()
-    if os.getenv("THESIS_INVALIDATION_FORWARD", "0").strip().lower() not in ("1", "true", "yes"):
+    if not env_flag("THESIS_INVALIDATION_FORWARD"):
         print("[thesis_invalidation_forward] disabled (THESIS_INVALIDATION_FORWARD!=1)")
         return 0
     conn = _connect()

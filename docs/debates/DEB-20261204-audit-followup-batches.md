@@ -530,3 +530,73 @@ cd /opt/ftseek/FTSeek-US && PYTHONPATH=. ./venv/bin/python -m pytest \
   tests/playbook/test_da_deferred_size_recompute.py tests/risk/test_sim_crash_lock_release.py
   tests/playbook/test_sim_crash_reconcile_wiring.py -q -p no:cacheprovider` ⇒
   **91 passed / 0 failed**（§4.4 存量红归零）。
+
+## 7. 全链复核（2026-12-08 晚，用户要求寻找可落地的盈利/降亏方案；只读审计与交付勘误）
+
+### 7.1 真实损失结构，不把事后标签当准入规则
+- 口径：`2026-11-16 <= trade_date <= 2026-12-07`、PLAYBOOK_SIM、现役 clean/real、已平仓且净额已知；A9首批四行不在此窗。104 行含3未平，经济汇总只计101已平、14 ET 日。
+- 主会话只读 SQL 复算：毛额 `SUM(realized_pnl)=-1943.09`、费用425.53、净额 **−2368.62**；逐行 `net−gross+fees` 合计0。78赢/23亏，胜率77.2%，avgW +21.75、avgL −176.73，亏赢比约8.1。这里是描述性读数，未做日聚类功效裁决。
+- OVERNIGHT_GAP_STOP族14笔净−3536.76，其他87笔合计+1168.14。**族名不等于真跳空，属退出后标签而非事前可用门**；不能据此禁买该族或宣称已识别正alpha。R1盘后停新与RFC-225隔夜预算已获批/已实施，后者首自然窗与经济增量未验，不再包装为本轮新方案。
+
+### 7.2 两项已复现的工程漏损候选（尚未实施）
+- **E1 财报请求放大**：`app/data/finnhub_provider.py:537-569` 仅非空市场日历进入6h缓存；`app/playbook/data_collector.py:660-673` 对每候选再次请求空市场日历再回退逐标。内存夹具5候选得到10次calendar调用＝5市场+5逐标，生产网络0；真实当天放大次数/盈亏影响未证。建议同批共享失败结果或短TTL负缓存、并发合并；保持逐标fallback及missing质量，不能把失败当无事件，不改财报交易门。
+- **E2 API账本分裂/漏计**：`scripts/api_limit_monitor.py:56` 仍按archive位置上溯三级，现位scripts根层，实际写 `/opt/ftseek/data/api_limit_state.json`，而盘前检查读仓内data；只读快照仓内last_reset_date=2026-07-26/外层=2026-12-08。`:224-226` 在实例旧快照上加数再原子整份替换；临时双writer各增1只落1（预期2），原子文件不等于原子增量。建议统一SSOT路径，**保留当前已用配额安全迁移，不能切路径即清零**；跨进程锁内读最新/归日/累加/写回，保持现有额度与降级策略，不删除外层历史账本。此问题证明计量不可靠，未证明已发生确定交易损失。
+
+### 7.3 自己的B1交付须返修，不能用伪证据推进策略
+- kimi独立审查与主会话夹具双重确认：自然cron不加载.env开关，实际09:45已退仍得到09:51失效/09:52 B退出，planned SL未优先终止，09:40:01成交窗错归09:40；MAIN代替死组凑样、缺纯时间机制增量对照。现有12测试仍绿，说明覆盖不足而非缺陷不存在。
+- 撤回「已在产运行」「五门逐字实现」；前瞻n=0尚无窗内污染，但修正重算/独立验收前原算法paired Δ不得用于策略裁决。详见 `DEB-20261205-thesis-invalidation-exit-preregistration.md` §9.5。修复数据时序/样本口径是恢复测量可信度，不是已经证明盈利。
+
+### 7.4 验证与权限边界
+- 入场锁户/退出补偿/预算六文件回归 **222 passed**，日志 `/tmp/qoder-cli-0/-opt-ftseek-FTSeek-US/qs_01m9abw5wkpkgxcmvwe32e6hh6/tasks/bab4vyo1e.output`；Finnhub额度10P；归档导入+持仓日K23P。绿色回归不覆盖E1/E2及B1新增反例，不据此宣称全链无缺陷。
+- 本轮只读SQL、隔离夹具/测试、修改既有交付记录；未改源码/cron/env/交易参数，未重启、未下单、未推送、未提交，不动未归属probe。工程修复候选与交易策略另裁分开；四锁/SIM新仓/5%护栏/REAL归属/白名单暂缓不变。
+
+### 7.5 执行链根因复核增补（qwen审查＋kimi反方核查＋主会话源代码/只读数据复核）
+- **DEAD_SIGNAL/患者/EXT没有已批准意图失接线**：开关与实际出场均在现行RTH管线；盘后只有exit intent resume，不能擅自把RTH退出扩到EXT/REAL。未采纳跨窗混口径的族亏总数，也不把此轴当新P0。
+- **E3 待确认→异步BOOKED的轮内预算快照滞后（候选，生产绑定未知）**：`auto_execute_flow.py:490-505` 每轮只装配一次预算，`:2182-2188` 只在同步success时累加，`:2387-2394` pending不累加。反方核查确认 `sim_entry_budget.py:469-492` 已按账户阻断任何仍在途单，故撤回「多个pending可同时齐射」解释；剩余可行交错为A先pending→回执异步BOOKED→B在同轮继续，账户已解冻但轮内日名义额/笔数/部署额快照未纳A。$100帽下A/B各$60可穿透本地帽，但独立组合风险门仍在，不冒称任意风险无限放行。建议修复现有额度的预占/回执收口或后续候选前重取账本并去重，保持三态与原帽不动；影响所有SIM入场放行，须一次一变量验收。现阶段仅代码交错证据，完整隔离回归/生产绑定未验，不宣称已造成损失。
+- **E4 隔夜SHORT借券成本保真，低于执行保护优先级**：`close_flow.py:335-358` 只合并订单往返费用，无借券计提；`fee_model.py:189` 的能力目前未入此记账链。严格同窗49笔SHORT中8笔跨ET日期、fees_source均est，5笔持有不足24h；若直接传实际小时/24给现有int(hold_days)，这5笔会计0。不能编造费率或直接改变W_WEEK/净保本判定；建议先明确券商计息日规则、按来源并列费用估算/未知，再决定是否纳入净判据，不采纳「<$50/月」未经计算的估值。
+- **E4的事前费率读取也有已复现缺陷**：`planned_executability.py:290-343` 宣称asof之前最近快照，却只用asof算age、未过滤未来date。临时文件只有12-09费率，asof=12-08仍返回该费率、age=-1/stale=False；历史测量不得直接调用此读取器冒称事前费率，同日还须核ts_et。本轮只记录，未改研究输入/报表/净额历史。
+- **E5 盈利保护可达性缺口（本轮最直接的执行修复候选，生产绑定未知）**：`exit_monitor_flow.py:640-641` 用入场价±15%判断报价异常，直接continue；硬SL在前，但RFC-225减仓/患者/主规则与峰值追踪均在后。glm临时SQLite完整monitor夹具验证entry=100、price=116两仓（含stop=95与无stop）均未调用规则、metadata逐字节不变；price=110对照正常更新；随后回落108，规则收到的峰值仍110，未记录116。独立position_exit_monitor排除Playbook仓，cohort B的EOD持夜规则不补该段保护，不能宣称有统一兜底。
+- **E5修复边界**：不能直接删除15%保护或用未经验证的脏报价刷新peak；建议以报价实际时间/一致性验证区分真实大涨与坏数据，真实有效价恢复既有退出链及峰值更新，坏数据继续隔离。不新增TP/不放宽SL/不更改既有隔夜裁决。行为可达性变更须影子核对后单变量SIM验收；影子用来比较已有规则可达性，不再包装为新alpha实验。
+- **E5证据限制**：glm夹具在/tmp运行exit=0，随后已清理；本轮未将它写入仓库，修复批须补持久回归用例（+16%有/无SL、+10%对照、回落后的峰值、SHORT对称、脏/陈旧报价）。mfe采集点在跳过分支之后，历史最大mfe=8.30%不能证明从未出现>15%报价；无生产绑定与利润增量证据，不能将潜伏缺口说成已发生亏损。
+
+### 7.6 本轮既有测试触库边界勘误（不隐瞒，不擅自恢复资金数据）
+- 追加运行 `pytest tests/test_ue_planned_executability.py -k borrow -q -p no:cacheprovider` 得 **18 passed/114 deselected**，但守卫报告生产库5次写命中；本轮随即停止进一步pytest。命中从 `test_admission_ratio_parity_when_borrow_zero` 调用admission权益查询→资本安全初始化进入，不是借券纯函数自身写库。不得再将全轮描述为纯只读/零写库接触。
+- `tests/conftest.py:172-177` 计数发生在SQL prepare/authorizer阶段，库级已知豁免放行，并非5条资金记录变更；`capital_safety.py:733-801` 初始化包含幂等CREATE及清理重复行DELETE。主会话以mode=ro+query_only读取资本表结构/现有行到/tmp，原方法AST隔离重放，复现相同5命中（sqlite_master INSERT×2、CREATE TABLE×2、capital_state DELETE×1），**临时副本实际DML行变更0、资本行不变**。
+- 生产只读核查：capital_state仅1行SIM，唯一trade_env索引在；current_equity=95510.349/peak=99999.496，last_update及历史最新快照均2026-12-08T19:01:41.752106。未发现资金记录异常；没有完整前后快照，不冒称已证明生产历史零变化，未执行恢复/删账/回滚。
+- 建议仅修测试依赖隔离（mock资本权益入口或临时DB路径）后再跑相关回归；不修改库级豁免/权限配置、不复活泛化架构重构。这是已知测试接线风险本轮重新暴露，不是盈利策略；18项绿测也不能证明未来费率截止反例已覆盖。
+
+### 7.7 独立验收记录（loss-evidence-audit 车道，2026-12-08 19:36 CST，全程只读）
+- **B1 勘误核心独立复现**：crontab 行 `56 6 * * 2-6`（B1 结算器）无任何 `.env.us` 注入；`scripts/settle_thesis_invalidation_forward.py:486` 仅 `os.getenv`（对照：其他 cron 影子经 `scripts/shadow_runtime.env_flag` 会回读 `.env.us`，B1 偏离既定模式）；`env -i` 模拟 cron 空环境实跑输出 `disabled`、rc=0、零 DB/文件写。产物核对：`latest.json` n_pairs=0、`coverage_audit.json` 130 闭仓/52 可判(40.0%)/no_bar 28/追价 50，与 §7.3/台账 §14 一致。勘误成立。
+- **E1/E2/E4 代码主张按 HEAD 逐行复核成立**：E1 `finnhub_provider.get_earnings_calendar_index` 仅 `if idx: _set_cache`（空市场日历不缓存）＋`data_collector` 空 idx 回退逐标（HEAD :537-569/:655-680 结构吻合）；E2 HEAD `api_limit_monitor:56` `STATE_FILE=parent³`→`/opt/ftseek/data/api_limit_state.json`（实测 last_reset_date=2026-12-08、finnhub_calls=313、mtime 今日 18:30＝活体写入方）而 `premarket_data_check:61` 读仓内 `data/`（实测 last_reset_date=2026-07-26）——**双账本分裂为实测事实**；E4 `load_borrow_rates` 无 `day<=asof` 过滤、未来记录 age=-1/stale=False（HEAD 逐行核对）。
+- **E5**：本车道本轮早前已用隔离完整 monitor 夹具独立复现（§7.5 所引 glm 夹具同源结论：+16% 双仓未进规则链、metadata 逐字节不变、回落 108 时规则收到峰值仍 110），不重跑。
+- **服务生效边界（实测，明确「已生效/未验证」）**：ftseek-us MainPID 38540 起于 12-08 **15:45:15 CST**；commit b709efc65(16:55:03)/9ef834504(17:34:12) 均晚于重启——**其 app/ 侧 14 个改动文件（position_sync/futu_lv3/fee_model/db/pipeline/auto_execute/close/execution/exit_monitor/shadow_registry/capital_safety/sim_entry_budget/market_hours/holiday_calendar）对运行中进程的加载状态未验证**，需重启+启动冒烟另批才可称生效；cron 侧脚本为独立进程冷启动，提交版本即生效（B1 因 env 未注入实际 disabled，RFC-225 canary env=1 且 15:45 重启前代码入库，归入已生效待首自然窗 12-09 04:40 验收）。
+- **未归属 WIP 快照**：19:20–19:35 工作区持续出现**未提交**修改批（finnhub_provider/exit_monitor_flow/planned_executability/pullback_failure/api_limit_monitor/B1 脚本＋三测试文件，api_limit_monitor mtime 19:35:31 仍在写）——疑似 E1/E2/E4/E5/B1 修正批。**本轮不提交、不部署、不评审其内容**；工作树中 `api_limit_monitor` 已见 STATE_FILE 改指仓内 data＋LEGACY 迁移（未提交状态，仅记录）。
+- **回归凭据核对**：222 passed 日志实存（/tmp/qoder-cli-0/-opt-ftseek-FTSeek-US/qs_01m9abw5wkpkgxcmvwe32e6hh6/tasks/bab4vyo1e.output，18:45，`222 passed in 18.00s`）。**本轮不重跑 pytest**：修正批仍在写（结果不稳定）＋§7.6 已知触库风险；E5 夹具 exit=0 产物已清理。
+- **资本表只读复核**：capital_state 单行 SIM、peak=99999.496 与 §7.6 一致；current_equity 95510.35→95534.48（19:30:22 活体更新，属持续记账漂移非异常）。
+
+## 8. 明确工程缺口修正实施（2026-12-08，用户「如果明确无误 请执行优化落地」）
+
+### 8.1 实施与授权边界
+- 本批实际改动 **20文件：8源码＋8测试＋4既有文档**，未提交/推送/重启；§7的「尚未实施」均为审计时点历史，以本节为当前实施状态。未改cron/.env/YAML/交易阈值，未动四个未归属probe及自动vault产物。
+- **E1已修正**：Finnhub市场财报空/异常结果缓存60s，非空保留6h；同实例lock覆盖请求与发布以合并并发。保留逐标fallback/missing语义，不把失败当无财报，不修改财报交易门；非跨实例全局请求合并。
+- **E2已修正**：API账本统一仓内data路径；稳定sidecar flock内重读最新→归日→增量→状态→原子replace，告警锁外；同日旧/新各来源取max，保留降级与迁移标记，旧文件只读不删。进程真单例保留分钟窗口。额度700/800及原服务器日界不改。max不能重建历史lost increments或两份非重叠用量；**生产首次迁移未执行，切换前必须停止所有旧writer**，不能与旧代码并写。
+- **E4已修正**：借券快照过滤未来ET日期/同日ts_et，按最新有效时刻选择；非法非空ts不得降date-only；无事前快照保持unknown。date-only仍只具日粒度。不把估算借券费强行计入现有pnl_net/净保本/W_WEEK；实际券商计息规则仍未核。admission测试权益/组合入口持久隔离，未改生产资本权限。
+- **B1已修正**：env_flag按轮回读；秒/微秒成交窗ceil；actual exit/原SL/可执行失效事件先到者终止，分钟END−1m才open，部分分钟排除、同barSL优先；第五门/registry计FAILED distinct trade_id与重建known_at的ET日，WAIT不能凑样。实际arrival与纯时间对照未预注册，design=false阻断PASS，不编造时刻或补阈值救参。终审新增open混计反例已返修：open/closed先共同核PULLBACK关联与输入门，再分别分类，open缺净额不混入闭仓缺费桶。
+- **E5已接入，实臂关闭**：>15%先记录结构化证据；仅PLAYBOOK_SIM＋`PLAYBOOK_LARGE_MOVE_EXIT_CANARY=1`＋真实来源报价≤既有30s龄/独立非proxy盘口同龄且包住last时恢复原RFC-225/规则/峰值链。盘口时间是receipt而非exchange时间；无盘口或坏/旧/未来/非有限价拒绝，硬SL优先不变。未增加报价API请求/新TP/放宽SL，默认仍保持旧continue，**不能称生产盈利保护已恢复**。
+- **E3已接入，实臂关闭**：非success回执已BOOKED/三种在途或状态读/execute异常，TCA/RiskSize/审计收口后仅`async_budget_cycle_fence_enabled is True`才结束本轮，下一轮重读账本；BOOKED单列不计失败/不重复加本地预算。同步success累加与所有帽/账户在途guard不变。当前配置无该key，**旧轮内预算暴露未因代码交付自动封闭**；不得同时开启E3/E5污染RFC-225首个自然验收窗。
+
+### 8.2 可复跑验收与反方结论
+- 以下命令共用前缀 `PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH=. ./venv/bin/python -m pytest --noconftest -p no:cacheprovider -q`，不使用系统Python/根conftest；分组读数不冒充全仓测试。
+- API/Finnhub：`tests/test_api_accounting_and_earnings_reuse.py tests/playbook/test_entry_quote_cache_boundary.py tests/test_no_archive_imports.py` ⇒ **79P**；日志 `/tmp/api-engineering-fix-regression-20261208.log`（代理）及主会话79P复跑。新40例包括并发增量/迁移/告警/缓存与HTTP计量；Kimi独立同组79P，非tmp库/网络0。
+- 借券：`tests/test_ue_planned_executability.py` ⇒ **151P**，`-k borrow` ⇒ **37P/114deselected**；日志 `/tmp/borrow_cutoff_regression_20261208.log`、`/tmp/borrow_cutoff_focused_20261208.log`。Kimi前置audit独立37/151P，tmp库41、非tmp库/网络0。§7.6原触库事件不撤回，修后结果不抹去历史。
+- B1：`tests/test_thesis_invalidation_forward.py tests/test_thesis_management_shadow.py tests/test_control_loop_ledger.py tests/test_shadow_runtime.py` ⇒ **81P**；日志 `/tmp/b1_final_isolated_20261208.log`，前置audit封非tmp库/网络/非tmp写，tmpSQLite78、生产0、网络0、越界写0。pytest日志用 `-o log_file=/tmp/b1-pytest-20261208.log`。open反例修前5≠2两红见 `/tmp/b1_open_count_before_20261208.log`，修后两绿；其余核心先经Kimi独立66P。终审返修已再经Kimi独立四文件**81P**，tmpSQLite78/生产0/网络0/越界写0，日志 `/tmp/b1_final_independent_81_20261208.log`；原open口径阻断解除，Kimi未访问生产库，不将最新覆盖数字说成其独立生产读数。
+- E5＋退出恢复：`tests/playbook/test_exit_recovery.py tests/playbook/test_large_move_exit_reachability.py` ⇒ **63P**，日志 `/tmp/exit_reachability_recovery_final_20261208.log`；真实monitor接线23例，规则/外部券商用spy，验证SL先行、LONG/SHORT、有/无SL、116→108峰值、坏证据/REAL拒绝与默认off。旧恢复fixture补真实纯依赖并把DB/JSONL指tmp；合法preclose告警Mock，交易完成push仍验postcommit。Kimi独立63P，非tmp库/网络0。
+- E3＋原入场重验证：`tests/playbook/test_async_budget_cycle_fence.py tests/playbook/test_entry_revalidation.py` ⇒ **197P**，日志 `/tmp/async_budget_entry_final_20261208.log`；新增16例完整入口A/B各$6000、$80000部署帽、已部署$70000，钉BOOKED交错/下轮fresh不双计/默认off/异常/同步success/收口。实际绑定为部署/BP帽，**不冒称已逐一实证所有日帽**；TCA/RiskSize为边界spy，不宣称真实券商reconcile已验。Kimi独立16P，非tmp库/网络0。
+
+- **最终同进程合并验收**：以上12文件＋`tests/test_rfc169_reconcile_linkage.py`，主会话一次**580P/0失败**（74.86s）；日志 `/tmp/engineering_final_combined_20261208.log`，tmpSQLite7937/非tmp0/网络0/越界写0。SDK延迟导入默认向用户目录写日志的首次硬闸红已定位，第二次Crypto探测GMP的ldconfig对/dev/null读写又被误计；最终仅在测试进程HOME设/tmp、pytest日志设/tmp，并排除空设备（不放宽任何真实文件/DB/网络权限），仓内配置未改。16份Python AST语法过、相关diff --check过；源静态检查三文件无报错，pytest导入fixture的pyflakes F401/F811不等于测试或源码语法失败，不冒称全仓lint清零。
+
+### 8.3 修正版首读与未验证
+- 主会话正式首读为**交易DB只读＋限定影子产物写**，不是整个操作零文件写。`env -u THESIS_INVALIDATION_FORWARD PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. ./venv/bin/python scripts/settle_thesis_invalidation_forward.py` 及同命令 `--coverage-audit --days 45`；正式执行外加audit仅准精确`mode=ro`交易库、禁网络，写仅/tmp与既有B1产物目录。
+- 最新日志 `/tmp/b1_final_readout_20261208.log`：前瞻cohort/pairs/dead/deaddays=0，KEEP_SAMPLING，diagnostic=DESIGN_INCOMPLETE；45日窗闭仓**131**/MAIN**43（32.82%）**/no_bar17（14票）/chase59/terminal12/other0、PULLBACK未平仓**1**、净额未知0、白名单45。只读连接2/RW0/网络0/越界写0。活体数据仍变化，该快照不等于旧130闭仓固定样本重算；原130/52/28/50与旧§8经济推断不得继承。
+- 产物 `data/shadow/thesis_invalidation_forward/{latest.json,per_trade.jsonl,coverage_audit.json}` 已刷新；自然cron tick尚未验、FORWARD_START仍12-09、白名单暂缓、独立前瞻120/20ET日与用户另裁门不变。
+- 运行进程MainPID38540/15:45起，本批未重启，不声称新app源码已加载；独立cron冷启动也可能加载新provider与API计量脚本，不能用未重启保证cron侧不生效，须在任何首个新writer运行前协调停旧writer。最终只读API账本仍仓内07-26/finnhub8、外层12-08/finnhub313，未见迁移标记；API生产迁移/自然tick/真实成交与利润增量均未验。后续生产加载须先核旧writer与在途出场、归属WIP、完成独立交付门，再systemctl重启＋启动冒烟；E3/E5保持关闭直到RFC-225单变量首窗验收后另批。

@@ -4675,20 +4675,23 @@ REGISTRY: list[ShadowItem] = [
         description="用户 2026-12-08「同意」批准 record-only 前瞻攒样＋覆盖审计 (白名单扩张暂缓)。"
                     "cohort=PULLBACK_LIMIT ∧ trade_date>=2026-12-09 (前瞻窗, 12-05 历史配对 "
                     "INCONCLUSIVE 只作假设生成不混算) ∧ clean ∧ 已平 ∧ pnl_net 已知 (缺费不填零)。"
-                    "判定=生产纯函数 pullback_failure.evaluate_pullback (R10/R11), known_at=fill 后"
-                    "第二根完整 5m end+1min 不时间穿越; A=实际退出 vs B=FAILED_RECLAIM 下一根 1m "
-                    "开盘+3bps 不利滑点早退 / WAIT 持到 planned SL 触碰或实际退出先到者; "
+                    "判定=生产纯函数 pullback_failure.evaluate_pullback (R10/R11), known_at 来源为"
+                    "RECONSTRUCTED_BAR_END_PLUS_1M，事后重建非实际到达证据；已退/SL先到不生成死事件。"
+                    "A=实际退出；B=planned SL/实际退出/FAILED_RECLAIM下一完整1m的真实open先到者，"
+                    "END label−1min才是open时间，+3bps不利滑点；部分分钟排除、同bar SL优先；"
                     "费用同尺 estimate_round_trip, parity 门 $0.02。零下单/零交易DB写/零推送/"
                     "零模型券商调用, 交易库 mode=ro+query_only。",
         data_path="data/shadow/thesis_invalidation_forward/latest.json",
         config_key=None,
         min_n=30,
-        count_mode="json_key:summary.n_pairs",
+        count_mode="json_key:summary.n_dead",
         graduation_criteria="预注册五门 (DEB §3.3 读前写死): ①B avgL/左尾(<−$100/worst5)较A下降 "
                             "②右尾(>+$50/top5)不减∧赢家保留率≥90%(误杀≤10%) ③ΣΔ_net>0∧日聚类CI80下界>0"
-                            "∧|mean|>MDE80 ④0bps/剔最大单笔/剔最大日/前后半窗同向 ⑤n≥30独立仓∧≥10 ET日。"
-                            "全过⇒PASS_FOR_USER_ADJUDICATION; ΣΔ≤0∧CI80上界<0⇒NOT_WORTH; 其余INCONCLUSIVE; "
-                            "n/日不足⇒KEEP_SAMPLING; parity破⇒FIDELITY_FAIL。上线另须独立前瞻 "
+                            "∧|mean|>MDE80 ④0bps/剔最大单笔/剔最大日/前后半窗同向 "
+                            "⑤FAILED_RECLAIM n≥30独立trade_id∧死组≥10 ET日，WAIT/baseline不得凑数。"
+                            "五门全过但缺实际arrival/§3.4纯时间对照预注册⇒DESIGN_INCOMPLETE，禁止PASS；"
+                            "ΣΔ≤0∧CI80上界<0⇒NOT_WORTH; 其余INCONCLUSIVE; "
+                            "parity破优先FIDELITY_FAIL；死组n/日不足⇒KEEP_SAMPLING。上线另须独立前瞻 "
                             "n≥120/≥20 ET日＋用户另裁, 不自动部署、不换阈值救参。",
         eval_script="scripts/settle_thesis_invalidation_forward.py",
         eval_on_demand=True,
@@ -4698,8 +4701,9 @@ REGISTRY: list[ShadowItem] = [
               "回滚=注释 cron 行+.env.us 置0, 每轮现读无需重启。"
               "与 thesis_management_shadow 分工: 后者=机制/覆盖率观测 (KR4 名额), 本项=退出经济 paired Δ "
               "前瞻证据 (复用 RFC-213 轴, 不新增实验槽); 共用同一判定纯函数, 判据/cohort 互不消费。"
-              "覆盖审计首读 (45日窗): 130 闭仓 judgeable 40.0% (52), no_bar 28 (24票在白名单外), "
-              "追价 plan_gap>1% ABSTAIN 50 (结构性排除非覆盖问题) ⇒ 白名单扩张裁决输入, 须用户另批。"
+              "原覆盖审计130/52/28/50属旧算法诊断，修正后不得继承；自然tick待重新验收。"
+              "design_completeness=false：实际arrival缺证据，纯时间阈值未预注册，禁止补阈值救参。"
+              "n_pairs仅经济诊断，n_dead/n_dead_days计死组；白名单扩张仍须用户另批。"
               "1m bar 收盘近似非 tick 真值; 组合容量/并发/借券费未验。",
     ),
     ShadowItem(

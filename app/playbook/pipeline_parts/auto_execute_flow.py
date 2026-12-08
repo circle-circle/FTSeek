@@ -466,6 +466,7 @@ def run_playbook_auto_execute(
         skipped_count = 0
         # [RFC-169] 受理未确认 (fill=0 在途) 独立计数 — 既不是成功也不是失败
         submitted_pending_count = 0
+        async_booked_count = 0
         live_executed_count = 0
         live_skipped_count = 0
         errors = []
@@ -2170,6 +2171,7 @@ def run_playbook_auto_execute(
 
             # 自动执行
             _audit_action = "error"
+            _budget_cycle_fence = False
             try:
                 result = service.execute_instruction(
                     instruction_id=inst["id"],
@@ -2383,7 +2385,10 @@ def run_playbook_auto_execute(
                             _inst_row = db.get_instruction_by_id(inst["id"]) or {}
                             _exec_state = str(_inst_row.get("execution_state") or "")
                         except Exception as _es_err:
+                            _budget_cycle_fence = True
                             logger.warning(f"[playbook] {inst['symbol']} execution_state 读取失败: {_es_err}", exc_info=True)
+                        _budget_cycle_fence = _budget_cycle_fence or _exec_state in (
+                            "SUBMITTED", "FILLED_UNBOOKED", "UNKNOWN", "BOOKED")
                         if _exec_state in ("SUBMITTED", "FILLED_UNBOOKED", "UNKNOWN"):
                             submitted_pending_count += 1
                             _audit_action = "submitted_unconfirmed"
@@ -2392,6 +2397,12 @@ def run_playbook_auto_execute(
                                 f"(execution_state={_exec_state}) — {result.get('message', 'unknown')}"
                                 f" · 不计成功也不计失败, 待 order 回执 reconcile 收口"
                             )
+                        elif _exec_state == "BOOKED":
+                            async_booked_count += 1
+                            _audit_action = "booked_async"
+                            logger.warning(
+                                "[playbook] %s 已异步到账，预算须由下一轮账本重取",
+                                inst["symbol"])
                         else:
                             skipped_count += 1
                             _audit_action = "skipped_fail"
@@ -2402,6 +2413,7 @@ def run_playbook_auto_execute(
                                 f"{result.get('message', 'unknown')}"
                             )
             except Exception as e:
+                _budget_cycle_fence = True
                 skipped_count += 1
                 _audit_action = "error"
                 _tca_error = str(e)
@@ -2436,8 +2448,18 @@ def run_playbook_auto_execute(
                                       "atr_pct": inst.get("atr_pct"),
                                       **_sl_clamp_meta,
                                   })
+            if _budget_cycle_fence:
+                _fence_enabled = pb_cfg.get("async_budget_cycle_fence_enabled", False) is True
+                logger.warning(
+                    "[playbook async-budget-fence] instruction_id=%s action=%s enabled=%s",
+                    inst["id"], _audit_action, _fence_enabled)
+                if _fence_enabled:
+                    # 回执可能已解冻账户，但本轮预算快照尚未纳入异步成交。
+                    break
 
         _pending_seg = f", {submitted_pending_count} 待确认" if submitted_pending_count else ""
+        if async_booked_count:
+            _pending_seg += f", {async_booked_count} 异步到账"
         logger.info(
             f"[playbook] 自动执行完成: {executed_count} 成功{_pending_seg}, {skipped_count} 跳过"
         )
@@ -2454,6 +2476,7 @@ def run_playbook_auto_execute(
                 "date": today,
                 "executed": executed_count,
                 "submitted_pending": submitted_pending_count,
+                "async_booked": async_booked_count,
                 "skipped": skipped_count,
                 "errors": len(errors),
             })
@@ -2463,6 +2486,7 @@ def run_playbook_auto_execute(
             "date": today,
             "executed": executed_count,
             "submitted_pending": submitted_pending_count,
+            "async_booked": async_booked_count,
             "skipped": skipped_count,
             "live_executed": live_executed_count,
             "live_skipped": live_skipped_count,

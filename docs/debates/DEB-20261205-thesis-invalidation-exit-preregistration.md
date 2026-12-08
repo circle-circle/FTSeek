@@ -133,3 +133,20 @@ PULLBACK_LIMIT 可判定子集（覆盖仅 33.9%：45 票白名单外 95 仓无 
 ### 9.4 未验证 / 下一步
 - 自然样本积累（首个窗内交易日 12-09；死论点事件稀少，n≥30∧≥10 ET 日须数周）；经济结论未证（§8 方向利好但误杀 14.29% 门未过，攒样正是看它能否收敛）；1m 收盘近似非 tick 真值；组合容量/并发/借券费未验。
 - 下一机械点：每日 06:56 CST cron 自动结算；白名单扩张裁决等用户（输入=§9.2 审计）；五门过后再立独立前瞻确认批（n≥120/≥20 ET 日）＋用户另裁才谈上线。
+
+### 9.5 独立复核勘误（2026-12-08 晚；交付未验收，不作策略依据）
+- **状态撤回**：§9.1「每轮现读 env」及「五门逐字实现」、交接「已激活/已在产运行」不成立。脚本仅读 `os.getenv`，自然 cron 未注入开关，`.env.us=1` 不会自动加载；空环境亲跑输出 disabled 且 rc=0。首个自然 tick 尚未发生，现有 n=0 是手动首读，不能冒充自然结算验收。
+- **时序反例**：临时夹具实际 09:45 已退，仍使用后续 bars 得 FAILED_RECLAIM（known_at=09:51），B 退出 09:52；planned SL 在 bar1 已触碰也未优先终止。`judge`/`arm_B` 必须共同遵守实际退出、原始终灾 SL 与失效事件的时间顺序；缓存推算 `bar2_end+1min` 不是实际数据到达凭据，未有到达证据前只能称事后重建。
+- **边界反例**：共享 `_entry_window_end` 将 09:40:01 向下归入 09:40，未排除成交所属 09:41–09:45 窗；修正该共享函数前须核全部调用者与 record-only 边界，不顺带改变真实退出。
+- **判据偏移**：第五门当前以 MAIN=WAIT+FAILED_RECLAIM 凑 n≥30，与 §8.2 死组 n<30 不过门、§9.4 死事件攒样的口径不一致；registry 同用 n_pairs。另缺 §3.4 同样本纯时间对照的机制增量，不得只凭五门绿灯宣称完整设计通过；对照规格须事前冻结，不读数后补阈值。
+- **验证**：kimi 独立重跑现有 12 测试全部通过，但这些反例未覆盖；主会话再用临时 SQLite/bar 夹具独立复现自然开关、退出后判定及秒边界；另以30个WAIT/10个ET工作日、0个FAILED_RECLAIM验证第五门仍pass=True（整体verdict=INCONCLUSIVE，不冒称全门通过）。零生产数据写/零网络/零订单。原算法覆盖 130/52/28/50 可复算，仅证明旧算法首读一致，不代表修正后有效覆盖。
+- **处置**：本轮仅落档勘误，未改源码/cron/env、未重跑生产结算；前瞻 n=0 尚无窗内经济样本。B1 交付须修正批后重新验收，现有算法 paired Δ 不得用于策略裁决；§8 历史数保留为原算法诊断，修正重算前不继承其经济证据。用户原 record-only 授权、白名单暂缓与生产上线另裁边界不变。
+
+### 9.6 修正实施与手动首读验收（2026-12-08，用户「如果明确无误 请执行优化落地」）
+- **凭据**：修正B1脚本、共享pullback纯函数、registry及两份测试；原cron/env不改，未提交/重启。共享秒/微秒ceil只触record-only调用者，不改变真实出场。env_flag每轮回读；实际退出/原SL先到终止，分钟END−1m为open，部分分钟排除，同barSL优先；known_at显式事后重建而非实际arrival。死组门/registry改计FAILED distinct trade_id与重建known_at ET日，WAIT不凑样。
+- **设计门**：actual_arrival_evidence=false、pure_time_control_preregistered=false、DESIGN_INCOMPLETE阻断PASS；FORWARD_START=12-09、SLIP=3bps、parity=$0.02、死组30/10ET日均不变，不事后补纯时间阈值救参；上线仍需独立前瞻120/20ET日＋用户另裁。
+- **终审返修**：原open COUNT混入非PULLBACK关联；新增NULL/空exit混合样本两反例修前5≠2，修后统一open/closed输入门与PULLBACK关联，先open再缺净额分类。closed经济口径不变，open缺净额不混入闭仓缺费桶。
+- **验证**：B1两文件先经Kimi独立66P；终审返修后主会话四文件（B1两文件＋control_loop_ledger＋shadow_runtime）**81P**，日志 `/tmp/b1_final_isolated_20261208.log`，前置硬audit：tmpSQLite78、生产连接0、网络0、越界写0；反例修前日志 `/tmp/b1_open_count_before_20261208.log`。可复跑 `PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH=. ./venv/bin/python -m pytest --noconftest -p no:cacheprovider -o log_file=/tmp/b1-pytest-20261208.log -q tests/test_thesis_invalidation_forward.py tests/test_thesis_management_shadow.py tests/test_control_loop_ledger.py tests/test_shadow_runtime.py`，上述零越界计数来自额外前置audit而非裸命令。
+- **正式手动首读**：空process env回读.env.us=1，默认结算＋`--coverage-audit --days 45`已刷新既有三产物，日志 `/tmp/b1_final_readout_20261208.log`。前瞻n/pairs/dead/deaddays=0、KEEP_SAMPLING、design=false；最新45日窗**131闭仓/MAIN43（32.82%）/no_bar17（14票）/chase59/terminal12/other0/PULLBACK未平仓1/净额未知0**。交易库2次mode=ro/query_only、RW0/网络0、写仅限定影子产物与tmp，不能称整个操作零文件写。活体数据变化，不把旧130固定样本与最新131混称同次重算。
+- **独立终验**：open返修后Kimi按四文件命令再跑**81P/0失败**，前置audit为tmpSQLite78/非tmp0/网络0/越界写0；日志 `/tmp/b1_final_independent_81_20261208.log`。未访问生产库，最新覆盖数字只属主会话只读首读；open口径阻断已解除，不等于授权提交/上线。
+- **未验证**：自然cron tick尚未验、实际arrival与纯时间机制对照仍缺、经济改善未证；§8旧算法经济读数不继承。白名单45不扩，选样偏差披露；不接交易、不动SIM新仓/四锁/5%/REAL归属。本项仅恢复测量可信度，不能包装为已证盈利优化。

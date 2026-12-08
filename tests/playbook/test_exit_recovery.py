@@ -178,6 +178,9 @@ def recovery(entry_env, tmp_path, monkeypatch):
     module("app.playbook.exit_shadow", finalize_exit_shadow=callback("shadow"))
     module("app.playbook.reentry_tp_shadow", settle_on_close=callback("reentry"))
     module("app.playbook.overnight_hold_shadow", emit=callback("overnight"))
+    eth_shadow = load("app.playbook.eth_held_exit_shadow", "app/playbook/eth_held_exit_shadow.py")
+    monkeypatch.setattr(eth_shadow, "_FTSEEK_DB_PATH", source)
+    monkeypatch.setattr(eth_shadow, "_ETH_HELD_EXIT_SHADOW_PATH", tmp_path / "eth-held.jsonl")
     acb = SimpleNamespace(record_trade_result=callback("acb"))
     pdt = SimpleNamespace(record_close=callback("pdt"))
     # 2026-10-04 修陈旧桩: 同 tests/test_playbook_pipeline.py — RFC-132 起生产带 target_env 参数,
@@ -192,9 +195,11 @@ def recovery(entry_env, tmp_path, monkeypatch):
     module("app.analysis", __path__=[])
     module("app.analysis.trade_attribution", compute_attribution=callback("attribution", SimpleNamespace(
         summary="isolated", improvement="isolated", to_dict=lambda: {"isolated": True})))
-    push = SimpleNamespace(push=callback("push"), push_text=callback("push_text"))
+    # 滞留告警允许先于成交回执，交易完成推送仍须验证提交顺序。
+    push = SimpleNamespace(push=callback("push"), push_text=Mock())
     module("app.push", get_push_hub=lambda: push, trade_exit=lambda **kwargs: kwargs)
-    module("app.push.message", Level=SimpleNamespace(HIGH="HIGH"))
+    module("app.push.message", Level=SimpleNamespace(HIGH="HIGH", CRITICAL="CRITICAL"),
+           Category=SimpleNamespace(RISK_ALERT="RISK_ALERT"))
     entry_env.cfg["sl_burst_alert_enabled"] = False
     entry_env.cfg["portfolio_backstop"] = {"enabled": False}
     futu = sys.modules["futu"]
@@ -210,11 +215,19 @@ def recovery(entry_env, tmp_path, monkeypatch):
     }.items():
         monkeypatch.setattr(futu, name, value, raising=False)
     lifecycle = load("app.execution.exit_lifecycle", "app/execution/exit_lifecycle.py")
+    gap_budget = load("app.playbook.overnight_gap_budget", "app/playbook/overnight_gap_budget.py")
+    monkeypatch.setattr(gap_budget, "enabled", lambda: False)
     broker_module = load("app.execution.dual_broker", "app/execution/dual_broker.py")
     fees = load("app.execution.fee_model", "app/execution/fee_model.py")
     # _close_trade_record (pipeline.py:6377) lazily imports include_observed_prices
     # from app.core.trade_extremes (SSOT merge, 2026-09-18). Pure-Python, no deps.
     load("app.core.trade_extremes", "app/core/trade_extremes.py")
+    identity = load("app.core.trade_identity", "app/core/trade_identity.py")
+    monkeypatch.setattr(identity, "_PROJECT_DATA_DIR", tmp_path)
+    load("app.playbook.overnight_decision", "app/playbook/overnight_decision.py")
+    exit_engine = load("app.playbook.exit_engine", "app/playbook/exit_engine.py")
+    monkeypatch.setattr(exit_engine, "_EARLY_DEAD_SHADOW_PATH", tmp_path / "early-dead.jsonl")
+    module("app.playbook.early_risk_shadow", record_grace_candidate=Mock())
     sim = ScopedContext(42, "SIMULATE")
     real = ScopedContext(99, "REAL")
     holder = SimpleNamespace()

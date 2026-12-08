@@ -63,8 +63,9 @@ def _bar_key(value: datetime) -> str:
 
 def _entry_window_end(entry: datetime) -> datetime:
     midnight = entry.replace(hour=0, minute=0, second=0, microsecond=0)
-    minute = int((entry - midnight).total_seconds() // 60)
-    return midnight + timedelta(minutes=((minute + 4) // 5) * 5)
+    window = timedelta(minutes=5)
+    whole, remainder = divmod(entry - midnight, window)
+    return midnight + (whole + bool(remainder)) * window
 
 
 def bars_after_fill_window(

@@ -17,6 +17,9 @@ import os
 import sys
 import json
 import tempfile
+import fcntl
+import threading
+from contextlib import contextmanager
 import logging
 import hashlib
 import hmac
@@ -50,10 +53,10 @@ def _ensure_logger():
 logger = logging.getLogger(__name__)
 
 # 常量
-# 2026-07-10 修复: 文件已迁入 scripts/archive/, parent.parent 只到 scripts/ →
-#   误写 scripts/data/api_limit_state.json, 架空了仓库根 data/ (premarket_data_check 查此处).
-#   上溯三级回到仓库根 data/.
-STATE_FILE = Path(__file__).resolve().parent.parent.parent / "data" / "api_limit_state.json"
+# 现位 scripts/，与 premarket_data_check 共用仓内 data/ SSOT。
+STATE_FILE = Path(__file__).resolve().parent.parent / "data" / "api_limit_state.json"
+# 原 archive 层级残留路径：只读迁移一次，不删除历史文件。
+LEGACY_STATE_FILE = Path(__file__).resolve().parent.parent.parent / "data" / "api_limit_state.json"
 TWELVEDATA_DAILY_LIMIT = 800  # TwelveData 免费计划：800 次/天
 TWELVEDATA_WARNING_THRESHOLD = 700  # 预警阈值
 FINNHUB_DAILY_LIMIT = 60 * 60 * 24  # Finnhub: 60 次/分钟，理论上 unlimited daily
@@ -124,8 +127,11 @@ class APILimitMonitor:
     5. 发送钉钉告警
     """
     
-    def __init__(self, state_file: Path = STATE_FILE):
-        self.state_file = state_file
+    def __init__(self, state_file: Optional[Path] = None, legacy_state_file: Optional[Path] = None):
+        self.state_file = Path(state_file) if state_file is not None else STATE_FILE
+        self.legacy_state_file = (Path(legacy_state_file) if legacy_state_file is not None
+                                  else LEGACY_STATE_FILE if self.state_file == STATE_FILE else None)
+        self._thread_lock = threading.RLock()
         # 2026-09-18 (用户令「回收全部直连通知器」): 直连 sender → PushHub 单出口
         from app.push import HubTextAdapter
         from app.push.message import Category as _Cat
@@ -143,28 +149,65 @@ class APILimitMonitor:
         import collections
         self._finnhub_call_times = collections.deque()
         self._finnhub_warned = False
+        self._minute_lock = threading.Lock()
     
+    @contextmanager
+    def _state_lock(self):
+        """锁稳定旁置文件，不锁被 os.replace 换掉的账本 inode。"""
+        with self._thread_lock:
+            self.state_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(str(self.state_file) + ".lock", "a", encoding="utf-8") as lock:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+    @staticmethod
+    def _read_state_file(path: Path) -> Dict[str, Any]:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                state = json.load(f)
+            if not isinstance(state, dict):
+                raise ValueError("API state must be an object")
+            return state
+        except FileNotFoundError:
+            return {}
+        except Exception:
+            # 损坏/不可读账本不得被当作零用量覆盖，需显式修复。
+            logger.exception("[API 监控] 无法安全读取账本: %s", path)
+            raise
+
+    def _load_state_locked(self) -> Dict[str, Any]:
+        """调用方持 flock；跨日保留迁移标记，避免旧路径每天覆盖新账本。"""
+        raw = self._read_state_file(self.state_file)
+        state = self._create_fresh_state()
+        today = state["last_reset_date"]
+        if raw.get("last_reset_date") == today:
+            state.update(raw)
+        elif raw.get("legacy_migration_date"):
+            state["legacy_migration_date"] = raw["legacy_migration_date"]
+        if self.legacy_state_file is not None and not state.get("legacy_migration_date"):
+            legacy = self._read_state_file(self.legacy_state_file)
+            if legacy.get("last_reset_date") == today:
+                # 两文件可能是副本；逐来源取 max，不简单求和。
+                for source in ("twelvedata", "finnhub", "alphavantage"):
+                    key = f"{source}_calls"
+                    state[key] = max(state.get(key, 0), legacy.get(key, 0))
+                for key in ("warning_sent", "limit_reached_sent"):
+                    state[key] = bool(state.get(key) or legacy.get(key))
+                if legacy.get("current_source", "twelvedata") != "twelvedata":
+                    state["current_source"] = legacy["current_source"]
+                for key in ("last_warning_time", "last_switch_time"):
+                    state[key] = max(state.get(key) or "", legacy.get(key) or "") or None
+            state["legacy_migration_date"] = today
+            self.state = state
+            self._save_state()
+        return state
+
     def _load_state(self) -> Dict[str, Any]:
-        """加载状态文件"""
-        if self.state_file.exists():
-            try:
-                with open(self.state_file, 'r', encoding='utf-8') as f:
-                    state = json.load(f)
-                
-                # 检查是否需要重置 (新的一天)
-                last_date = state.get("last_reset_date", "")
-                today = datetime.now().strftime("%Y-%m-%d")
-                
-                if last_date != today:
-                    logger.info(f"[API 监控] 新的一天，重置计数器 (上次：{last_date})")
-                    state = self._create_fresh_state()
-                
-                return state
-            except Exception as e:
-                logger.error(f"[API 监控] 加载状态文件失败：{e}")
-                return self._create_fresh_state()
-        else:
-            return self._create_fresh_state()
+        with self._state_lock():
+            return self._load_state_locked()
     
     def _create_fresh_state(self) -> Dict[str, Any]:
         """创建新的状态"""
@@ -182,12 +225,7 @@ class APILimitMonitor:
         }
     
     def _save_state(self):
-        """保存状态文件 (2026-07-10: 原子写 — 临时文件 + os.replace,
-        避免 twelvedata/finnhub 两 provider 无锁并发时, 读方撞上 open('w') 截断的空文件
-        导致 'Expecting value' 解析报错 + 计数丢失)
-        2026-07-11: 改用 tempfile.mkstemp 保证临时名全局唯一 — 原 os.getpid() 名在
-        两 provider 线程同 PID 并发时撞名, 一线程 os.replace 消费后另一线程
-        再 replace 报 'No such file'; mkstemp 不依赖 pid/tid, 彻底隔离"""
+        """持 flock 原子替换最新账本；唯一临时名防同 PID 线程撞名。"""
         _tmp = None
         try:
             self.state_file.parent.mkdir(parents=True, exist_ok=True)
@@ -207,6 +245,35 @@ class APILimitMonitor:
                     os.unlink(_tmp)
                 except OSError:
                     pass
+            raise
+
+    def _update_state(self, source: Optional[str] = None, count: int = 0,
+                      check_limits: bool = False, reset: bool = False):
+        alerts = []
+        with self._state_lock():
+            self.state = self._load_state_locked()
+            if reset:
+                migration_date = self.state.get("legacy_migration_date")
+                self.state = self._create_fresh_state()
+                if migration_date:
+                    self.state["legacy_migration_date"] = migration_date
+            if source:
+                key = f"{source}_calls"
+                self.state[key] = self.state.get(key, 0) + count
+            if check_limits:
+                alerts = self._check_twelvedata_limit_locked()
+            self._save_state()
+            self.current_source = self.state["current_source"]
+            self.warning_sent = self.state["warning_sent"]
+            self.limit_reached_sent = self.state["limit_reached_sent"]
+            snapshot = dict(self.state)
+        # 推送在锁外，慢网络不阻塞其它 provider 的增量记账。
+        for kind, calls, old_source in alerts:
+            if kind == "warning":
+                self._send_warning_alert(calls)
+            else:
+                self._send_switch_alert(old_source, calls)
+        return snapshot
     
     def record_call(self, source: str, count: int = 1):
         """
@@ -222,19 +289,15 @@ class APILimitMonitor:
             return
         
         key = f"{source_lower}_calls"
-        self.state[key] = self.state.get(key, 0) + count
-        self._save_state()
-        
-        logger.info(f"[API 监控] 记录调用：{source} +{count} (总计：{self.state[key]})")
+        snapshot = self._update_state(source_lower, count, check_limits=source_lower == "twelvedata")
+        logger.info(f"[API 监控] 记录调用：{source} +{count} (总计：{snapshot[key]})")
         
         # P2 修复 (2026-04-16): Finnhub 分钟级监控
         if source_lower == "finnhub":
-            self._check_finnhub_minute_limit(count)
+            # 真单例共用分钟窗；独立锁不阻塞共享账本的 flock 事务。
+            with self._minute_lock:
+                self._check_finnhub_minute_limit(count)
         
-        # 检查 TwelveData 限额
-        if source_lower == "twelvedata":
-            self._check_twelvedata_limit()
-
     def _check_finnhub_minute_limit(self, count: int = 1):
         """
         检查 Finnhub 分钟级调用频率 (限制 60 次/分钟)
@@ -272,27 +335,24 @@ class APILimitMonitor:
             self._finnhub_warned = False
     
     def _check_twelvedata_limit(self):
-        """检查 TwelveData 限额"""
+        """重新加载最新用量并检查；告警声明也在同一事务内去重。"""
+        self._update_state(check_limits=True)
+
+    def _check_twelvedata_limit_locked(self):
         calls = self.state.get("twelvedata_calls", 0)
         current_source = self.state.get("current_source", "twelvedata")
-        
-        # 已经达到限额并切换
+        alerts = []
         if current_source != "twelvedata":
-            return
-        
-        # 预警阈值 (700 次)
+            return alerts
         if calls >= TWELVEDATA_WARNING_THRESHOLD and not self.state.get("warning_sent"):
-            self._send_warning_alert(calls)
+            alerts.append(("warning", calls, current_source))
             self.state["warning_sent"] = True
             self.state["last_warning_time"] = datetime.now().isoformat()
-        
-        # 达到限额 (800 次)
         if calls >= TWELVEDATA_DAILY_LIMIT and not self.state.get("limit_reached_sent"):
-            self._switch_to_finnhub()
+            alerts.append(self._switch_to_finnhub())
             self.state["limit_reached_sent"] = True
             self.state["last_switch_time"] = datetime.now().isoformat()
-        
-        self._save_state()
+        return alerts
     
     def _send_warning_alert(self, calls: int):
         """发送预警告警"""
@@ -317,13 +377,13 @@ class APILimitMonitor:
         logger.warning(f"[API 监控] 发送预警：{calls}/{TWELVEDATA_DAILY_LIMIT}")
     
     def _switch_to_finnhub(self):
-        """切换到 Finnhub"""
+        """调用方持 flock，更新降级状态并返回锁外待发送事件。"""
         old_source = self.state.get("current_source", "twelvedata")
         self.state["current_source"] = "finnhub"
-        self._save_state()
-        
-        calls = self.state.get("twelvedata_calls", 0)
-        
+        return ("switch", self.state.get("twelvedata_calls", 0), old_source)
+
+    def _send_switch_alert(self, old_source: str, calls: int):
+        """切换已持久化，锁外发送原有告警。"""
         title = "🚨 TwelveData API 限额已用尽"
         content = f"""## 🚨 TwelveData API 限额已用尽
 
@@ -342,8 +402,11 @@ class APILimitMonitor:
         logger.critical(f"[API 监控] 已切换到 Finnhub (TwelveData: {calls}/{TWELVEDATA_DAILY_LIMIT})")
     
     def get_current_source(self) -> str:
-        """获取当前数据源"""
-        return self.state.get("current_source", "twelvedata")
+        """获取最新共享数据源；长驻单例也能看到其它进程切换及跨日重置。"""
+        with self._state_lock():
+            self.state = self._load_state_locked()
+            self.current_source = self.state.get("current_source", "twelvedata")
+            return self.current_source
     
     def should_use_twelvedata(self) -> bool:
         """判断是否应该使用 TwelveData"""
@@ -355,20 +418,23 @@ class APILimitMonitor:
     
     def get_status(self) -> Dict[str, Any]:
         """获取当前状态"""
-        today = datetime.now().strftime("%Y-%m-%d")
-        td_calls = self.state.get("twelvedata_calls", 0)
-        fh_calls = self.state.get("finnhub_calls", 0)
-        av_calls = self.state.get("alphavantage_calls", 0)
+        with self._state_lock():
+            self.state = self._load_state_locked()
+            state = dict(self.state)
+        today = state["last_reset_date"]
+        td_calls = state.get("twelvedata_calls", 0)
+        fh_calls = state.get("finnhub_calls", 0)
+        av_calls = state.get("alphavantage_calls", 0)
         
         return {
             "date": today,
-            "current_source": self.get_current_source(),
+            "current_source": state.get("current_source", "twelvedata"),
             "twelvedata": {
                 "calls": td_calls,
                 "limit": TWELVEDATA_DAILY_LIMIT,
                 "remaining": max(0, TWELVEDATA_DAILY_LIMIT - td_calls),
                 "percentage": (td_calls / TWELVEDATA_DAILY_LIMIT) * 100,
-                "warning_sent": self.state.get("warning_sent", False),
+                "warning_sent": state.get("warning_sent", False),
                 "limit_reached": td_calls >= TWELVEDATA_DAILY_LIMIT,
             },
             "finnhub": {
@@ -384,8 +450,7 @@ class APILimitMonitor:
     
     def reset(self):
         """手动重置状态"""
-        self.state = self._create_fresh_state()
-        self._save_state()
+        self._update_state(reset=True)
         logger.info("[API 监控] 状态已手动重置")
     
     def check_and_alert(self):
@@ -399,30 +464,23 @@ class APILimitMonitor:
             f"当前数据源：{status['current_source']}"
         )
         
-        # 如果已经切换，不需要再检查
-        if td["limit_reached"]:
-            return
-        
-        # 检查是否需要发送预警
-        if td["calls"] >= TWELVEDATA_WARNING_THRESHOLD and not td["warning_sent"]:
-            self._send_warning_alert(td["calls"])
-            self.state["warning_sent"] = True
-            self.state["last_warning_time"] = datetime.now().isoformat()
-            self._save_state()
-        
-        # 检查是否需要切换
-        if td["calls"] >= TWELVEDATA_DAILY_LIMIT:
-            self._switch_to_finnhub()
-            self.state["limit_reached_sent"] = True
-            self.state["last_switch_time"] = datetime.now().isoformat()
-            self._save_state()
+        # 达额度但尚未切换的账本仍须补做检查，不能因 limit_reached 提前返回。
+        self._check_twelvedata_limit()
 
 
 # ── 与数据提供商集成 ──────────────────────────────────────────────
 
+_MONITOR = None
+_MONITOR_LOCK = threading.Lock()
+
+
 def get_monitor() -> APILimitMonitor:
-    """获取监控器单例"""
-    return APILimitMonitor()
+    """进程内单例保留分钟窗；日用量始终从 flock 保护的共享账本刷新。"""
+    global _MONITOR
+    with _MONITOR_LOCK:
+        if _MONITOR is None:
+            _MONITOR = APILimitMonitor()
+        return _MONITOR
 
 
 def record_twelvedata_call(count: int = 1):

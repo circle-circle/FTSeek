@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta
-from pathlib import Path
 
 import pytest
 
@@ -88,6 +87,34 @@ def test_fill_window_is_fully_excluded_and_only_first_two_windows_are_used():
     boundary = _evaluate(entry_time="2026-11-18T09:35:00-05:00",
                          observed_at="2026-11-18T09:52:00-05:00", bars_1m=bars)
     assert boundary["bar1"]["end"] == "2026-11-18 09:40:00"
+
+
+@pytest.mark.parametrize("time, expected", [
+    ("09:40:00", "09:40:00"),
+    ("09:40:00.000001", "09:45:00"),
+    ("09:40:01", "09:45:00"),
+    ("09:44:59.999999", "09:45:00"),
+])
+def test_entry_window_end_ceil_preserves_seconds_and_microseconds(time, expected):
+    entry = pf._dt(f"2026-11-18T{time}-05:00")
+    assert pf._entry_window_end(entry) == pf._dt(f"2026-11-18T{expected}-05:00")
+
+
+@pytest.mark.parametrize("entry_time, first_end", [
+    ("09:40:00", "09:45:00"),
+    ("09:40:00.000001", "09:50:00"),
+    ("09:40:01", "09:50:00"),
+])
+def test_second_boundary_excludes_entire_fill_window(entry_time, first_end):
+    bars = sum((_window(f"2026-11-18 09:{minute}", high=99.9, low=99.4, close=99.5)
+                for minute in (45, 50, 55)), [])
+    out = _evaluate(entry_time=f"2026-11-18T{entry_time}-05:00",
+                    observed_at="2026-11-18T09:57:00-05:00", bars_1m=bars)
+    assert out["bar1"]["end"] == f"2026-11-18 {first_end}"
+    path = pf.bars_after_fill_window(bars, entry_time=f"2026-11-18T{entry_time}-05:00",
+                                     observed_at="2026-11-18T09:57:00-05:00")
+    boundary = pf._entry_window_end(pf._dt(f"2026-11-18T{entry_time}-05:00"))
+    assert all(pf._dt(bar["time"]) > boundary for bar in path)
 
 
 def test_later_rolling_windows_never_replace_fill_first_two():

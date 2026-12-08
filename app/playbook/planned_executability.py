@@ -295,8 +295,11 @@ def load_borrow_rates(path: Optional[str] = None, *, asof: Optional[datetime] = 
     ⚠ 覆盖面的诚实边界: 快照只覆盖活跃池, 而 UE 的价值恰在**榜外发现** ⇒ 实测 UE 指令行
     `candidate_screening.shortable` 覆盖率 0/183 (DEB §20.4) ⇒ 多数 UE 候选拿不到费率,
     此时按 unknown 记, **不套用 3% 中位数当已知** (计划: 借券未知不能当可借)。
-    取每个 symbol 在 `asof` 之前最近的一条; 超过 `max_age_days` 标 `stale=True` 但仍返回
-    (陈旧费率比编造费率诚实, 由调用方决定是否采信)。
+    取每个 symbol 在 `asof` 及之前最近的一条; 超过 `max_age_days` 标 `stale=True` 但仍返回
+    (陈旧费率比编造费率诚实, 由调用方决定是否采信)。asof/ts_et 的 naive 时间按 ET
+    解释, aware 时间统一转 ET; 未来日期/时刻不返回, 同日优先最新有效 ts_et。
+    旧 date-only 行保留日粒度兼容, **无法证明该日内的 known_at**; 不虚构采集时刻。
+    非空但无法解析的 ts_et 不降级成 date-only, 以免把无法证明的时刻当事前已知。
     """
     try:
         from app.core.paths import get_data_dir
@@ -309,7 +312,9 @@ def load_borrow_rates(path: Optional[str] = None, *, asof: Optional[datetime] = 
     out: Dict[str, Dict[str, Any]] = {}
     if not file_path.exists():
         return out
-    cutoff = asof or _now_et()
+    from app.utils.timezone import ET, _localize
+    cutoff = _localize(asof or _now_et(), ET).astimezone(ET)
+    snapshot_times: Dict[str, Optional[datetime]] = {}
     try:
         with open(file_path, "r", encoding="utf-8") as handle:
             for line in handle:
@@ -324,14 +329,34 @@ def load_borrow_rates(path: Optional[str] = None, *, asof: Optional[datetime] = 
                 day = str(rec.get("date") or "")[:10]
                 if not symbol or not day:
                     continue
-                prev = out.get(symbol)
-                if prev and str(prev.get("rate_asof") or "") >= day:
-                    continue
                 age_days: Optional[float] = None
                 try:
-                    age_days = (cutoff.date() - datetime.fromisoformat(day).date()).days
+                    rate_day = datetime.fromisoformat(day).date()
+                    if rate_day > cutoff.date():
+                        continue
+                    age_days = (cutoff.date() - rate_day).days
                 except ValueError:
                     age_days = None
+                stamp: Optional[datetime] = None
+                raw_stamp = rec.get("ts_et")
+                if raw_stamp not in (None, ""):
+                    try:
+                        stamp = _localize(datetime.fromisoformat(str(raw_stamp)), ET).astimezone(ET)
+                    except ValueError:
+                        continue
+                    if stamp > cutoff:
+                        continue
+                prev = out.get(symbol)
+                if prev:
+                    prev_day = str(prev.get("rate_asof") or "")
+                    if prev_day > day:
+                        continue
+                    if prev_day == day:
+                        prev_stamp = snapshot_times.get(symbol)
+                        # 不给 date-only 行编造午夜时间; 同日有精确时刻的证据优先。
+                        if stamp is None or (prev_stamp is not None and prev_stamp >= stamp):
+                            continue
+                snapshot_times[symbol] = stamp
                 out[symbol] = {
                     "rate_pct": _positive_finite(rec.get("fee_rate")),
                     "rate_asof": day,

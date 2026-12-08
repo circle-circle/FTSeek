@@ -2,8 +2,37 @@
 from __future__ import annotations
 
 import json
+import math
+import os
 from pathlib import Path
 from typing import Any, Callable, Dict
+
+
+def _large_move_quote_evidence(quote, book, price, now_et, max_age_s):
+    from app.playbook.candidate_eligibility import _source_time
+
+    source_asof, age_s = _source_time(quote, now_et)
+    evidence = {"source_asof": source_asof, "quote_age_s": age_s,
+                "book_receive_age_s": None, "status": "UNKNOWN"}
+    if age_s is None or not math.isfinite(age_s):
+        return evidence
+    if not 0 <= age_s <= max_age_s:
+        return evidence | {"status": "STALE_QUOTE"}
+    if not isinstance(book, dict):
+        return evidence
+    try:
+        bid, ask = float(book["BidPrice"]), float(book["AskPrice"])
+        book_age_s = now_et.timestamp() - float(book["timestamp"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return evidence
+    evidence["book_receive_age_s"] = book_age_s
+    if not all(math.isfinite(v) for v in (price, bid, ask, book_age_s)):
+        return evidence | {"status": "INVALID_BOOK"}
+    if not 0 <= book_age_s <= max_age_s:
+        return evidence | {"status": "STALE_BOOK"}
+    if book.get("book_is_proxy") or not 0 < bid <= price <= ask:
+        return evidence | {"status": "BOOK_MISMATCH"}
+    return evidence | {"status": "MATCH"}
 
 
 def monitor_playbook_exits(
@@ -311,6 +340,7 @@ def monitor_playbook_exits(
                 _be_q_bid = 0.0  # 2026-09-25 P3: 初始化, 防 quote 缺失路径下 telemetry 构建 NameError
                 _be_q_ask = 0.0
                 _be_book_src = "quote_fallback"  # [hotfix 2026-10-02] 同款初始化 (见下方 L1 尺子修)
+                _ob = None
                 try:
                     quote = _batch_quotes.get(symbol)
                     if not (isinstance(quote, dict) and (quote.get("last") or quote.get("price"))):
@@ -367,7 +397,7 @@ def monitor_playbook_exits(
                             logger.debug(f"[playbook sim] {symbol} L1盘口遥测读取失败(降级quote): {_ob_e}")
                 except Exception:
                     pass
-                if not current_price or current_price <= 0:
+                if not current_price or not math.isfinite(current_price) or current_price <= 0:
                     # R2 (2026-07-19): 连续取价失败追踪 + 3 轮告警 (不改跳过行为, 仅升级可观测性).
                     #   单仓价格源持续失败 (如 Finnhub 限流) → 该仓多轮无止损保护, 必须可见.
                     _quote_fail_streak[symbol] = _quote_fail_streak.get(symbol, 0) + 1
@@ -638,7 +668,26 @@ def monitor_playbook_exits(
                         continue
 
                 if abs(current_price - entry_price) / entry_price > 0.15:
-                    continue  # 价格异常跳过 (2026-07-02: 50%→15%, 50%让巨亏/巨盈仓位失保护)
+                    _move_evidence = _large_move_quote_evidence(
+                        quote, _ob, current_price, now_et, _PB_EXIT_STALE_ALERT_SEC)
+                    _move_canary = (r["source_type"] == "PLAYBOOK_SIM"
+                                    and os.getenv("PLAYBOOK_LARGE_MOVE_EXIT_CANARY", "0") == "1")
+                    _move_proceed = _move_canary and _move_evidence["status"] == "MATCH"
+                    _move_key = (db_path, r["id"])
+                    _move_state = (_move_evidence["status"], _move_proceed)
+                    _move_states = getattr(monitor_playbook_exits, "_large_move_states", {})
+                    if _move_states.get(_move_key) != _move_state:
+                        if len(_move_states) > 512:
+                            _move_states.clear()
+                        _move_states[_move_key] = _move_state
+                        monitor_playbook_exits._large_move_states = _move_states
+                        logger.warning(
+                            "[playbook large-move] trade_id=%s symbol=%s price=%s entry=%s "
+                            "evidence=%s proceed=%s",
+                            r["id"], symbol, current_price, entry_price,
+                            _json.dumps(_move_evidence, ensure_ascii=False), _move_proceed)
+                    if not _move_proceed:
+                        continue
 
                 # RFC-225 · 用户 2026-12-08 批准「SIM 可以分析和落地方案逻辑」:
                 # 收盘前 20–10min 才把超过权益 0.15% q99 跳空预算的 SIM 仓减到预算内。

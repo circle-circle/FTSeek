@@ -141,6 +141,8 @@ def env(monkeypatch, tmp_path):
     load("app.utils.timezone", "app/utils/timezone.py")
     load("app.utils.holiday_calendar", "app/utils/holiday_calendar.py")
     load("app.data.finnhub_limiter", "app/data/finnhub_limiter.py")
+    # Explicit pure dependency: --noconftest must not rely on global preloading.
+    load("app.data.daily_kline_shared", "app/data/daily_kline_shared.py")
     fh = load("app.data.finnhub_provider", "app/data/finnhub_provider.py")
     td = load("app.data.twelvedata_provider", "app/data/twelvedata_provider.py")
     lv3 = load("app.data.futu_lv3_provider", "app/data/futu_lv3_provider.py")

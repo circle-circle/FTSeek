@@ -34,7 +34,8 @@ import os
 import re
 import sqlite3
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock
 
 import pytest
 
@@ -98,6 +99,17 @@ def _borrow_file(tmp_path, rows):
         for row in rows:
             handle.write(json.dumps(row) + "\n")
     return str(path)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_admission_dependencies(monkeypatch):
+    """所有预览/UE 接缝都可能进 admission; 不初始化生产资本系统、不读生产组合库。"""
+    from app.playbook import admission, portfolio_heat
+    equity = Mock(return_value=EQUITY)
+    heat = Mock(return_value=None)
+    monkeypatch.setattr(admission, "_equity_usd", equity)
+    monkeypatch.setattr(portfolio_heat, "heat_reason", heat)
+    return equity, heat
 
 
 # ══ A. 权益上下文: 每批一次、只读、带 provenance ══════════════════════════
@@ -503,6 +515,139 @@ class TestBorrowRateLoading:
         rates = pe.load_borrow_rates(path=path, asof=datetime(2026, 9, 13), max_age_days=7.0)
         assert rates["US.OLD"]["stale"] is True and rates["US.OLD"]["age_days"] == 43
 
+    def test_future_date_is_excluded_before_latest_selection(self, tmp_path):
+        path = _borrow_file(tmp_path, [
+            {"date": "2026-12-09", "symbol": "US.A", "fee_rate": 99.0},
+            {"date": "2026-12-07", "symbol": "US.A", "fee_rate": 3.0},
+            {"date": "2026-12-08", "symbol": "US.A", "fee_rate": 4.0},
+            {"date": "2026-12-09", "symbol": "US.FUTURE_ONLY", "fee_rate": 9.0},
+        ])
+        rates = pe.load_borrow_rates(path=path, asof=datetime(2026, 12, 8, 10))
+        assert set(rates) == {"US.A"}
+        assert rates["US.A"] == {
+            "rate_pct": 4.0, "rate_asof": "2026-12-08", "shortable": None,
+            "pool": None, "age_days": 0, "stale": False,
+            "origin": "borrow_rate_series_jsonl",
+        }
+
+    def test_only_future_date_leaves_short_borrow_unknown(self, tmp_path):
+        path = _borrow_file(tmp_path, [
+            {"date": "2026-12-09", "symbol": "US.A", "fee_rate": 9.0}])
+        rates = pe.load_borrow_rates(path=path, asof=datetime(2026, 12, 8))
+        assert rates == {}
+        borrow = pe.estimate_borrow(size=100, entry=50, direction="SHORT", symbol="US.A",
+                                    horizon_hours=48, borrow_rates=rates)
+        assert borrow["state"] == "unknown_rate"
+        assert borrow["rate_pct"] is None
+
+    @pytest.mark.parametrize("stamp", [
+        "2026-12-08T10:00:00.000001-05:00", "2026-12-08T10:00:01",
+        "2026-12-08T15:00:01+00:00", "2026-12-08T23:00:01+08:00",
+    ])
+    def test_same_day_future_timestamp_is_excluded(self, tmp_path, stamp):
+        path = _borrow_file(tmp_path, [
+            {"date": "2026-12-08", "ts_et": stamp, "symbol": "US.A", "fee_rate": 99.0},
+            {"date": "2026-12-07", "symbol": "US.A", "fee_rate": 3.0},
+            {"date": "2026-12-08", "ts_et": stamp, "symbol": "US.FUTURE", "fee_rate": 9.0},
+        ])
+        rates = pe.load_borrow_rates(path=path, asof=datetime(2026, 12, 8, 10))
+        assert set(rates) == {"US.A"}
+        assert rates["US.A"]["rate_pct"] == 3.0
+        assert rates["US.A"]["age_days"] == 1
+
+    def test_latest_intraday_timestamp_wins_not_file_order(self, tmp_path):
+        path = _borrow_file(tmp_path, [
+            {"date": "2026-12-08", "ts_et": "2026-12-08T10:00:00-05:00",
+             "symbol": "US.A", "fee_rate": 5.0},
+            {"date": "2026-12-08", "ts_et": "2026-12-08T14:00:00Z",
+             "symbol": "US.A", "fee_rate": 3.0},
+            {"date": "2026-12-08", "ts_et": "2026-12-08T09:30:00",
+             "symbol": "US.A", "fee_rate": 4.0},
+        ])
+        rates = pe.load_borrow_rates(path=path, asof=datetime(2026, 12, 8, 10))
+        assert rates["US.A"]["rate_pct"] == 5.0  # 截止时刻本身可用
+        assert rates["US.A"]["age_days"] == 0
+        assert rates["US.A"]["stale"] is False
+
+    @pytest.mark.parametrize("asof", [
+        datetime(2026, 12, 9, 0, 30, tzinfo=timezone(timedelta(hours=8))),
+        datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc),
+        datetime(2026, 12, 8, 11, 30, tzinfo=timezone(timedelta(hours=-5))),
+        datetime(2026, 12, 8, 11, 30),
+    ])
+    def test_cutoff_and_snapshot_compare_as_et_aware(self, tmp_path, asof):
+        path = _borrow_file(tmp_path, [
+            {"date": "2026-12-08", "ts_et": "2026-12-09T00:00:00+08:00",
+             "symbol": "US.A", "fee_rate": 3.0},
+            {"date": "2026-12-08", "ts_et": "2026-12-08T16:30:01Z",
+             "symbol": "US.A", "fee_rate": 99.0},
+            {"date": "2026-12-09", "symbol": "US.NEXT_DAY", "fee_rate": 9.0},
+        ])
+        rates = pe.load_borrow_rates(path=path, asof=asof)
+        assert set(rates) == {"US.A"}
+        assert rates["US.A"]["rate_pct"] == 3.0
+        assert rates["US.A"]["age_days"] == 0
+
+    def test_naive_timestamp_uses_et_dst_not_fixed_est(self, tmp_path):
+        path = _borrow_file(tmp_path, [
+            {"date": "2026-07-08", "ts_et": "2026-07-08T10:00:00",
+             "symbol": "US.A", "fee_rate": 3.0},
+            {"date": "2026-07-08", "ts_et": "2026-07-08T10:00:01",
+             "symbol": "US.A", "fee_rate": 9.0},
+        ])
+        rates = pe.load_borrow_rates(path=path,
+                                     asof=datetime(2026, 7, 8, 14, tzinfo=timezone.utc))
+        assert rates["US.A"]["rate_pct"] == 3.0
+
+    @pytest.mark.parametrize("max_age_days,stale", [(7.0, False), (6.0, True)])
+    def test_legacy_date_only_age_and_staleness_preserved(self, tmp_path, max_age_days, stale):
+        path = _borrow_file(tmp_path, [
+            {"date": "2026-12-01", "symbol": "US.A", "fee_rate": 3.0,
+             "shortable": False, "pool": 100}])
+        rates = pe.load_borrow_rates(path=path, asof=datetime(2026, 12, 8),
+                                     max_age_days=max_age_days)
+        assert rates["US.A"]["age_days"] == 7
+        assert rates["US.A"]["stale"] is stale
+        assert rates["US.A"]["shortable"] is False
+        assert rates["US.A"]["pool"] == 100.0
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_timestamped_evidence_preferred_over_same_day_legacy(self, tmp_path, reverse):
+        rows = [
+            {"date": "2026-12-08", "symbol": "US.A", "fee_rate": 9.0},
+            {"date": "2026-12-08", "ts_et": "2026-12-08T09:00:00-05:00",
+             "symbol": "US.A", "fee_rate": 3.0},
+        ]
+        path = _borrow_file(tmp_path, rows[::-1] if reverse else rows)
+        rates = pe.load_borrow_rates(path=path, asof=datetime(2026, 12, 8, 10))
+        assert rates["US.A"]["rate_pct"] == 3.0
+
+    def test_unparsable_timestamp_not_downgraded_to_date_only(self, tmp_path):
+        path = _borrow_file(tmp_path, [
+            {"date": "2026-12-08", "ts_et": "not-a-time", "symbol": "US.A", "fee_rate": 9.0},
+            {"date": "2026-12-07", "symbol": "US.A", "fee_rate": 3.0},
+        ])
+        rates = pe.load_borrow_rates(path=path, asof=datetime(2026, 12, 8, 10))
+        assert rates["US.A"]["rate_pct"] == 3.0
+
+    def test_unknown_rate_and_invalid_date_remain_explicit(self, tmp_path):
+        path = _borrow_file(tmp_path, [
+            {"date": "invalid", "symbol": "US.A", "fee_rate": None, "shortable": "true"}])
+        rates = pe.load_borrow_rates(path=path, asof=datetime(2026, 12, 8))
+        assert rates["US.A"]["rate_pct"] is None
+        assert rates["US.A"]["shortable"] is None
+        assert rates["US.A"]["age_days"] is None
+        assert rates["US.A"]["stale"] is True
+
+    def test_implicit_now_also_enforces_cutoff(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(pe, "_now_et", lambda: datetime(2026, 12, 8, 15, tzinfo=timezone.utc))
+        path = _borrow_file(tmp_path, [
+            {"date": "2026-12-08", "ts_et": "2026-12-08T10:00:01-05:00",
+             "symbol": "US.A", "fee_rate": 9.0},
+            {"date": "2026-12-09", "symbol": "US.B", "fee_rate": 9.0},
+        ])
+        assert pe.load_borrow_rates(path=path) == {}
+
     def test_malformed_lines_skipped(self, tmp_path):
         path = tmp_path / "bad.jsonl"
         path.write_text('{"date":"2026-09-11","symbol":"US.A","fee_rate":3.0}\nnot json\n\n',
@@ -579,11 +724,15 @@ class TestCostCoverage:
                        "expected_net"):
             assert banned not in out
 
-    def test_admission_ratio_parity_when_borrow_zero(self):
+    def test_admission_ratio_parity_when_borrow_zero(self, monkeypatch,
+                                                     _isolate_admission_dependencies):
         """admission 的 profit_fee_ratio (口径=仅费率表) 与本模块 coverage_ratio 在
         借券为 0 时必须同值 ⇒ 证明两边同源, 不是两套费率。
         """
         from app.playbook import admission
+        # 强制覆盖曾触发生产资本初始化的分支; 仅权益/组合 IO 打桩, 费用仍走真 SSOT。
+        monkeypatch.setattr(admission, "_cfg_cache", dict(admission._DEFAULTS,
+                                                        max_open_risk_pct=2.0))
         cost = pe.estimate_cost(entry=72.96, take_profit=81.2, size=81, direction="BUY",
                                 symbol="US.UBER", horizon_hours=6, trade_date="2026-09-11")
         res = admission.evaluate({"symbol": "US.UBER", "direction": "BUY",
@@ -593,6 +742,10 @@ class TestCostCoverage:
         assert cost["borrow"]["usd"] == 0.0
         assert cost["coverage_ratio"] == pytest.approx(res["metrics"]["profit_fee_ratio"], rel=1e-3)
         assert cost["total_cost_usd"] == pytest.approx(res["metrics"]["rt_fee"], abs=0.01)
+        equity, heat = _isolate_admission_dependencies
+        equity.assert_called_once_with()
+        assert heat.call_count == 1
+        assert heat.call_args.args[1:] == (pytest.approx((72.96 - 69.68) * 81), EQUITY)
 
     def test_no_size_is_not_computed(self):
         out = pe.estimate_cost(entry=72.96, take_profit=81.2, size=None, direction="BUY",

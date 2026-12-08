@@ -14,6 +14,7 @@ Finnhub 行情 & 新闻情绪提供商
 import os
 import time
 import logging
+import threading
 from datetime import datetime, timedelta
 from typing import Dict, Any, Optional, List
 import requests
@@ -118,6 +119,8 @@ class FinnhubProvider:
             logger.info(f"[Finnhub] 初始化完成 | API Key=✅ | Cache TTL={cache_ttl_seconds}s")
         self._cache: Dict[str, Any] = {}
         self._cache_time: Dict[str, datetime] = {}
+        # 市场日历同实例 single-flight；空/失败也短暂复用，不吞掉逐标 fallback。
+        self._earnings_calendar_lock = threading.Lock()
 
         # 2026-10-28: 改用进程级共享桶（配额按 key 算，原 per-instance 桶等于额度 × 实例数）
         self._limiter = fh_quota.get_limiter()
@@ -540,33 +543,44 @@ class FinnhubProvider:
         原实现每标的发一次 `calendar/earnings?symbol=` (69 只 = 69 calls)。该端点
         不传 symbol 时返回全市场日历 ⇒ 1 call/日, 调用方按 ticker 查表。
         取回空/异常时返回 {} — 调用方须回退逐标查询 (保守, 不静默丢维度)。
-        缓存 6h (日内多次生成轮共享)。
+        成功缓存 6h；空/失败负缓存 60s。同实例并发只拉一次，{} 仍要求逐标回退。
         """
         if not self.enabled:
             return {}
-        from datetime import date as _date, timedelta as _td
+        from datetime import timedelta as _td
         from app.utils.timezone import now_et as _now_et
         _today = _now_et().date()
         _end = _today + _td(days=days_ahead)
         cache_key = f"fh_earncal_{_today.isoformat()}_{days_ahead}"
-        if self._is_cache_valid(cache_key, ttl_override=21600):
-            return self._cache.get(cache_key, {})
-        data = self._get("calendar/earnings", {
-            "from": _today.isoformat(), "to": _end.isoformat(),
-        })
-        idx: Dict[str, List[Dict[str, Any]]] = {}
-        if isinstance(data, dict):
-            for row in (data.get("earningsCalendar") or []):
-                sym = str(row.get("symbol") or "").upper()
-                if sym:
-                    idx.setdefault(sym, []).append(row)
-        if idx:
+        # 锁覆盖检查、请求与发布；等待者醒来先查缓存，不重复失败请求。
+        with self._earnings_calendar_lock:
+            ttl = 21600 if self._cache.get(cache_key) else 60
+            if self._is_cache_valid(cache_key, ttl_override=ttl):
+                return self._cache.get(cache_key, {})
+            idx: Dict[str, List[Dict[str, Any]]] = {}
+            try:
+                data = self._get("calendar/earnings", {
+                    "from": _today.isoformat(), "to": _end.isoformat(),
+                })
+                if isinstance(data, dict):
+                    rows = data.get("earningsCalendar") or []
+                    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                        raise ValueError("invalid earningsCalendar rows")
+                    for row in rows:
+                        sym = str(row.get("symbol") or "").upper()
+                        if sym:
+                            idx.setdefault(sym, []).append(row)
+            except Exception as exc:
+                # 异常也复用失败结果，绝不把半截索引当作成功日历。
+                idx = {}
+                logger.warning("[Finnhub] 财报日历市场级拉取失败: %s", type(exc).__name__)
             self._set_cache(cache_key, idx)
-            logger.info(f"[Finnhub] 财报日历市场级拉取: {len(idx)} 只 "
-                        f"({_today}~{_end}, 省去逐标查询)")
-        else:
-            logger.warning("[Finnhub] 财报日历市场级返回空 → 调用方回退逐标查询")
-        return idx
+            if idx:
+                logger.info(f"[Finnhub] 财报日历市场级拉取: {len(idx)} 只 "
+                            f"({_today}~{_end}, 省去逐标查询)")
+            else:
+                logger.warning("[Finnhub] 财报日历市场级返回空 → 调用方回退逐标查询")
+            return idx
 
     def get_recommendation_trends(self, symbol: str) -> List[Dict[str, Any]]:
         """
