@@ -563,24 +563,49 @@ class CapitalSafetySystem:
           1. buying_power (富途 accinfo_query, 30s刷新) 是真实可用资金
           2. auto 按激进度比例分配: 读 config dual_mode.<level>.max_total_exposure
              (conservative=30% / normal=60% / aggressive=75%, 一键可调, sim/live 统一)
+
+        2026-12-04 审计首批B: 本体迁 `get_auto_budget_status()` (结构化状态 SSOT),
+        本方法保持原 float 契约不变 = 状态结构的 budget 字段.
+        """
+        return float(self.get_auto_budget_status().get("budget") or 0.0)
+
+    def get_auto_budget_status(self) -> dict:
+        """auto 预算结构化状态 (2026-12-04 审计首批B, SSOT; float 版委托本方法).
+
+        病灶背景: 本模块 #187 后已正确区分"已刷新零购买力→0", 但只返回 float,
+        下游 execution_flow 见 0 一律按权益×80% 回填 ⇒ 已确认耗尽被改写成 $80k 正预算.
+        结构化 status 让下游能区分三种 0 与正预算:
+          ok        — broker 真实正购买力 × 激进度帽 (budget > 0)
+          exhausted — 账户已刷新过且 bp<=0: broker 真实上报耗尽, budget=0,
+                      下游必须拒绝新仓, **不得用权益回填**
+          bootstrap — 从未从 broker 刷新过 + equity>0: 启动早期估算 equity×0.8×帽
+                      (DEB-20260904 #187 既有安全契约, 保持不变)
+          unknown   — 从未刷新且无权益, 或计算异常: 数据未知, budget=0,
+                      下游按既有 unknown 安全契约处理
+        返回: {"status", "budget", "buying_power"(broker 原始值), "refreshed"}.
         """
         try:
             bp = float(self._state.buying_power or 0)
+            raw_bp = bp
+            refreshed = bool((self._state.last_update or "").strip())
+            status = "ok"
             if bp <= 0:
                 # DEB-20260904 #187: 仅"从未从 broker 刷新过"才允许 equity×0.8 估算
                 # (启动早期 bootstrap); 一旦真实数据流过 (last_update 非空),
                 # bp<=0 是 broker 真实上报 (T+0 耗尽/爆仓边缘) → 返回 0.0, 禁止捏造购买力
-                _never_refreshed = not (self._state.last_update or "").strip()
-                if not _never_refreshed:
+                if refreshed:
                     logger.warning(
                         f"[DualMode] auto_budget: buying_power=${bp:,.0f} ≤0 且账户已刷新过, "
                         f"判定为真实耗尽, 拒绝用 equity×0.8 捏造预算 → 0.0"
                     )
-                    return 0.0
+                    return {"status": "exhausted", "budget": 0.0,
+                            "buying_power": raw_bp, "refreshed": True}
                 equity = float(self._state.current_equity or 0)
                 if equity <= 0:
-                    return 0.0
+                    return {"status": "unknown", "budget": 0.0,
+                            "buying_power": raw_bp, "refreshed": False}
                 bp = equity * 0.80
+                status = "bootstrap"
 
             # 交易量档位 % (BP占比) = config dual_mode.<level>.max_total_exposure
             #   (单一可调源, 与 exposure 控制同源, sim/live 统一, 支持热重载);
@@ -603,10 +628,12 @@ class CapitalSafetySystem:
                 f"[DualMode] auto_budget: buying_power=${bp:,.0f} × {level}({auto_cap_pct*100:.0f}%) "
                 f"= ${available:,.0f}"
             )
-            return available
+            return {"status": status, "budget": available,
+                    "buying_power": raw_bp, "refreshed": refreshed}
         except Exception as e:
             logger.warning(f"[DualMode] Failed to calculate auto budget: {e}")
-            return 0.0
+            return {"status": "unknown", "budget": 0.0,
+                    "buying_power": 0.0, "refreshed": False}
 
     def get_available_budget_for_manual(self) -> float:
         """计算手动交易可用预算 (USD).

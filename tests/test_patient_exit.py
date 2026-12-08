@@ -236,7 +236,8 @@ class TestMonitorPatientExitStateMachine:
         def _fake_close(conn_, trade_id, exit_price, exit_reason, pnl, pnl_pct,
                         holding_hours, inst_id=None, symbol=None, close_futu_order_id=None,
                         *, exit_intent_id=None, exit_owner=None, exit_metadata=None, exit_time=None,
-                        fee_broker=None):
+                        fee_broker=None, exit_fill_legs=None):
+            # 2026-12-04 批次4d: 生产签名新增 exit_fill_legs (逐腿估费证据), 桩随动接住。
             if exit_metadata is not None:
                 conn_.execute("UPDATE trade_records SET metadata_json=? WHERE id=?",
                               (json.dumps(exit_metadata), trade_id))

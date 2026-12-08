@@ -581,6 +581,29 @@ def monitor_playbook_exits(
                         # OVERNIGHT_GAP_STOP 归因的主要来源, QCOM 10/8 案此前只能靠日志猜 gap。
                         from app.playbook.exit_engine import note_exit_gap as _note_exit_gap
                         _note_exit_gap(meta, quote, reason, current_price)
+                        # ── [2026-12-08 · P1, DEB-20261208-sim-acceleration §9.2] ──
+                        #   SL 兜底分支是 OVERNIGHT_GAP_STOP 的主产出点 (真跳空开盘穿 SL +
+                        #   盘中漂移触 SL 都经此), 但此前平仓后 continue 绕过下方主引擎路径
+                        #   的 exit_session_window 记录器 (行~985) ⇒ 真跳空族结构性零留痕。
+                        #   此处补一处同款 record-only 留痕 (镜像主路径): 仅记录, 绝不改平仓
+                        #   动作/时机 (延后出场历史回放六档全负已证伪, 本修复只为攒样可见)。
+                        try:
+                            from app.playbook.exit_session_window_shadow import (
+                                record_exit_session_window_shadow as _rec_sess_win_sl)
+                            _rec_sess_win_sl(
+                                now_et=now_et,
+                                symbol=symbol,
+                                direction=direction,
+                                qty=r["quantity"],
+                                exit_reason=reason,
+                                price=current_price,
+                                entry_time=r["entry_time"],
+                                source_type=r["source_type"],
+                            )
+                        except Exception as _sw_sl_e:
+                            logger.warning(
+                                f"[ExitSessionWindowShadow] SL兜底记录异常 (已隔离): {_sw_sl_e}",
+                                exc_info=True)
                         decision = _playbook_exit_decision(
                             reason, current_price, meta, round(held_minutes / 60, 1))
                         decision["sl_fallback_attribution"] = attribution

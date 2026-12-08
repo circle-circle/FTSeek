@@ -34,21 +34,47 @@ def test_module_has_no_order_or_close_api():
         assert forbidden not in code, f"影子模块出现下单相关符号: {forbidden}"
 
 
-def test_hook_sits_between_decision_and_close():
+def _recorder_hooks(src):
+    """两处记录器接线 (P1 后): SL 兜底分支 _rec_sess_win_sl + 主引擎路径 _rec_sess_win。"""
+    return {m.group(1): m.start() for m in re.finditer(
+        r"record_exit_session_window_shadow as (_rec_sess_win(?:_sl)?)\b", src)}
+
+
+def test_both_wiring_points_present():
+    """P1 (DEB-20261208-sim-acceleration §9.2): SL 兜底分支是 GAP_STOP 主产出点,
+    此前绕过主路径记录器 ⇒ 真跳空族零留痕; 修复后须两处接线都在。"""
     src = (REPO / "app/playbook/pipeline_parts/exit_monitor_flow.py").read_text(encoding="utf-8")
-    hook = src.index("record_exit_session_window_shadow as _rec_sess_win")
+    hooks = _recorder_hooks(src)
+    assert set(hooks) == {"_rec_sess_win_sl", "_rec_sess_win"}, hooks
+    assert hooks["_rec_sess_win_sl"] < hooks["_rec_sess_win"], "SL 兜底分支先于主引擎路径"
+
+
+def test_main_hook_sits_between_decision_and_close():
+    src = (REPO / "app/playbook/pipeline_parts/exit_monitor_flow.py").read_text(encoding="utf-8")
+    hook = _recorder_hooks(src)["_rec_sess_win"]
     gate = src.rindex("if not exit_reason:", 0, hook)   # 取挂接点之前最近的一处
     close = src.index("_row_target = \"real\" if r[\"source_type\"]", hook)
-    assert gate < hook < close, "影子必须在 exit_reason 判定之后、真实平仓之前"
+    assert gate < hook < close, "主路径影子必须在 exit_reason 判定之后、真实平仓之前"
 
 
-def test_hook_is_wrapped_and_does_not_short_circuit():
-    """记完必须继续: 影子代码块内不得出现 continue/return, 且外层有 try/except。"""
+def test_sl_hook_sits_between_reason_and_close():
+    """SL 兜底影子必须在 _sl_fallback_exit_reason 归因之后、该分支 dual.close_position 之前。"""
     src = (REPO / "app/playbook/pipeline_parts/exit_monitor_flow.py").read_text(encoding="utf-8")
-    i = src.index("record_exit_session_window_shadow as _rec_sess_win")
-    block = src[i - 800:i + 1200]
+    hook = _recorder_hooks(src)["_rec_sess_win_sl"]
+    reason = src.rindex("reason = _sl_fallback_exit_reason(", 0, hook)
+    close = src.index("dual.close_position(", hook)
+    assert reason < hook < close, "SL 兜底影子必须在归因之后、真实平仓之前"
+
+
+@pytest.mark.parametrize("alias", ["_rec_sess_win_sl", "_rec_sess_win"])
+def test_hooks_wrapped_and_do_not_short_circuit(alias):
+    """记完必须继续: 两处影子代码块内不得出现 continue/return, 且外层有 try/except。"""
+    src = (REPO / "app/playbook/pipeline_parts/exit_monitor_flow.py").read_text(encoding="utf-8")
+    hook = _recorder_hooks(src)[alias]
+    block = src[hook - 200:hook + 1200]
     assert "except Exception" in block
-    body = block[block.index("_rec_sess_win("):block.index("except Exception")]
+    call = block.index(f"{alias}(")
+    body = block[call:block.index("except Exception", call)]
     assert not re.search(r"^\s*(continue|return)\b", body, re.M), "影子块内出现控制流短路"
 
 

@@ -4880,6 +4880,34 @@ REGISTRY: list[ShadowItem] = [
               "2027-02-28 (新死线不延长旧 11-13 窗), timed 窗起点>=12-08。回滚: 删本条目 + env 死线改回 + 产物留档。",
     ),
     ShadowItem(
+        id="afterhours_da_lane",
+        name="盘后 DA 覆盖车道记录仪 (DEB-20261205 §14/§15 S0, 2026-12-05 用户「如合理且有效可执行落地」)",
+        status=ShadowStatus.OBSERVING,
+        description="record-only: 盘后 EXT 候选按当日 DA 覆盖分车道 (A 同向活论点 / B 反向 / C1 分析后拒绝 / "
+                    "D 无 DA 分析含 bridge 未提名), 并对 DA 结构化失效条件按 RTH 收盘价求值 (零 bar)、"
+                    "记录确认条件 TTL 过期与盘后价对确认位偏离、真实/纸面结局。原料全为既有产物 "
+                    "(研究漏斗 + ext_entry_risk_shadow + playbook_instructions + 日K缓存 + trade_records), "
+                    "零新增采集、零下单、不改任何闸。scripts/afterhours_da_lane_shadow.py (只读 mode=ro), "
+                    "产物 data/shadow/afterhours_da_lane_latest.json。",
+        data_path="data/shadow/afterhours_da_lane_latest.json",
+        config_key=None,
+        min_n=20,
+        count_mode="json_key:summary.n_days",
+        graduation_criteria="DEB-20261205 §14.5/§15 预注册: 本项是描述性测量, **无显著性毕业门** "
+                            "(σ≈348bps ⇒ n=30 配对 MDE80≈113–252bps, 不可达)。≥20 个 ET 日读数供用户裁 S1; "
+                            "S1 (无论点不入场) 若获批另立预注册修订 + 新 cohort, 其流程门 = 盘后成交 100% A 车道 "
+                            "且带 DA decision_id ∧ B/C1/D 成交=0。20 个 ET 日内 A 类成交<5 笔 ⇒ 如实报告盘后臂实际暂停, "
+                            "不得放宽容差凑样本。纸面结局不扣费不模拟退出, 非可成交净值。",
+        eval_script="scripts/afterhours_da_lane_shadow.py",
+        eval_on_demand=False,
+        created="2026-12-05",
+        intent="afterhours_da_lane",
+        notes="S0 只记录不落闸; S1/S2 未获批未实施 (DEB §14.7 四项待裁)。人群依赖研究臂漏斗: 研究臂停摆日无行 "
+              "⇒ 该日盲, coverage 字段可见。与既有 ext_entry_risk_shadow 的分工: 后者只记 da_available/"
+              "direction_conflict (且把 DA=SKIP 也算冲突), 本项补 SKIP/未提名拆分、收盘失效求值、TTL/偏离与结局。"
+              "12-07 起 23 小时新制度为同期外生变化, 新旧制度样本不得混算。回滚: 删本条目 + 摘 cron 行 + 产物留档。",
+    ),
+    ShadowItem(
         id="backfill_fidelity_probe",
         name="孤儿仓补录保真度探针 (RFC-210 方案B 事前证据, 2026-11-14 用户「同意」)",
         status=ShadowStatus.OBSERVING,
@@ -5294,6 +5322,97 @@ REGISTRY: list[ShadowItem] = [
               "DA_EVENT_PREEXECUTE_SHADOW 缺省 false, 当前仅手动/on-demand, cron 待明确批准。 "
               "refresh 仍需 DA_EVENT_CONTEXT_SHADOW=1 + --execute-refresh 才允许付费。"
               "回滚=.env.us 置0, 下轮即停; 产物留档。",
+    ),
+    ShadowItem(
+        id="playbook_event_risk_shadow",
+        name="Playbook SIM 持仓事件风险 SHADOW_EXIT_CANDIDATE 反事实 (只读)",
+        status=ShadowStatus.OBSERVING,
+        description="DEB-20261208-catalyst §5 (用户12-08批选项A): 对每只未平 PLAYBOOK_SIM 持仓复用 "
+                    "ext_event_risk 词法/实体引擎 + us_news 兜底 + 内存板块同业传播{MU,SNDK,WDC,STX}, "
+                    "新鲜度闸(published→seen≤24h)+标题级多空词法+同日CONFLICT仲裁; "
+                    "SHADOW_EXIT_CANDIDATE 仅记下一个官方 RTH 开盘影子出场 vs 实际出场费后反事实。 "
+                    "不下单/不写交易DB/不推送/零模型券商调用, 三库 mode=ro+query_only。",
+        data_path="data/shadow/playbook_event_risk/latest.json",
+        config_key=None,
+        min_n=30,
+        count_mode="json_key:metrics.pairs_total",
+        graduation_criteria="≥30 position-event pairs ∧ ≥10 ET 日 (死线 2027-01-31 到期停采留档); "
+                            "经济评估报费后 delta_usd (RTH open 10bps 滑点+$1.99/腿地板)、"
+                            "verdict ET 日聚类 CI80 (t 分布)、winner-miss(delta<0) 率、"
+                            "事件延迟/覆盖率与 CONFLICT 仲裁分布; 未平仓 provisional 标记不入终判。 "
+                            "任何生产接线 (退出链/Gate 消费候选) 须过门后另立 RFC + 用户裁, 不自动晋级。",
+        eval_script="scripts/playbook_event_risk_shadow.py",
+        eval_on_demand=True,
+        created="2026-12-08",
+        notes="写方=本脚本 (--report 出报告); 环境开关 PLAYBOOK_EVENT_RISK_SHADOW 缺省 false, "
+              "cron 7-59/15 工作日 Asia/Shanghai 与 ext_event_risk */15 错峰。 "
+              "回滚=注释 cron 行+.env.us 置0, 每轮现读无需重启。 "
+              "ASML(EXT-) 与 ext_event_risk_live_shadow 双重覆盖: 均 record-only 互不消费。 "
+              "内存同业映射为影子本地常量, 不改生产 sector map/DA 注入/REAL/MU/HK 手动仓。",
+    ),
+    ShadowItem(
+        id="overnight_gap_budget_shadow",
+        name="B4 隔夜跳空风险预算每仓每晚前瞻影子 (只读)",
+        status=ShadowStatus.OBSERVING,
+        description="DEB-20261208-sim-acceleration §4 (用户12-08「加速落地」): OVERNIGHT_GAP_STOP 是两周审计窗"
+                    "唯一净负出血族 (9 笔 −$2,427.31; 累计 37 笔 −$10,404.30)。12-08 勘误: 族名不副实, "
+                    "判据=持仓过夜+亏损≥3%, 无 gap 校验 (models.py:140); 族内真跳空 15 笔 −$5,237.70 / "
+                    "盘中漂移触SL 16 笔 −$3,529.94, 本轴只覆盖真跳空段 (~60% 已分类族亏), "
+                    "盘中漂移段属 entry-confirm/RFC-213 轴。本影子测一个不同的分离轴: "
+                    "每仓每晚 名义×跳空q99 ≤ B×权益 (B∈{0.15%,0.30%}), EOD 反事实减仓到预算内, "
+                    "次日日K open 逐夜结算减仓臂 vs 实际持仓的跳空段 PnL 差 (双腿 10bps+$1.99/腿地板)。"
+                    "仅前瞻: 缓存最后日K==今日 ET 才记录, 迟到记 coverage_gap 不回填; "
+                    "不下单/不写交易DB/不推送/零模型券商调用, 交易库 mode=ro+query_only。",
+        data_path="data/shadow/overnight_gap_budget/latest.json",
+        config_key=None,
+        min_n=30,
+        count_mode="json_key:counts.nights_total",
+        graduation_criteria="≥30 position-nights ∧ ≥10 ET 日 (死线 2027-01-31 到期停新夜记录, "
+                            "已记录夜照常结算防右删失); 裁决方向 (预注册 prereg-20261208-v1, 读数前写死): "
+                            "某臂 Σdelta_net>0 ∧ winner_miss 率≤1/3 ∧ 剔最大绝对贡献单夜后仍>0 "
+                            "⇒ 该臂值得生产接线评估 (另立 RFC + 用户裁, 不自动晋级); "
+                            "两臂均 Σdelta_net≤0 ⇒ 记 FAIL 留档, 不复活 EOD 减半/取消隔夜旧提案。",
+        eval_script="scripts/overnight_gap_budget_shadow.py",
+        eval_on_demand=True,
+        created="2026-12-08",
+        notes="写方=本脚本 (--report 出描述性敞口报告); 环境开关 OVERNIGHT_GAP_BUDGET_SHADOW 缺省 false, "
+              "cron 40 5 / 20 6 * * 2-6 Asia/Shanghai (=ET 16:40/17:20, 日K缓存 ~16:30 ET 刷新后, "
+              "第二 tick 幂等补采)。回滚=注释 cron 行+.env.us 置0, 每轮现读无需重启。 "
+              "cohort 与 playbook_event_risk_shadow.OPEN_SIM_SQL 同 SSOT (DA-/EXT- 决策, 不含 LIVE/MANUAL)。"
+              "逐夜独立反事实非连续持仓路径模拟; 跳空分位为历史尾随窗估计非未来保证; "
+              "名义额左尾分离已被审计 §3.1 证伪, 本轴事前分离力未证 —— 这正是影子要测的。"
+              "2026-12-08 后续知情破例：用户批准 RFC-225，将 0.15% 臂提前接 SIM-only 部分减仓 canary；"
+              "实臂不次日回补，独立账本/结算器 scripts/overnight_gap_budget_canary_report.py，"
+              "不与本项 prereg-20261208-v1 的回补型 delta_net 混算，原影子历史与判据常量不改写。",
+    ),
+    ShadowItem(
+        id="sim_daily_risk_briefing",
+        name="SIM 每日风险简报 (记录侧合并视图, 只读)",
+        status=ShadowStatus.OBSERVING,
+        description="DEB-20261208-sim-acceleration §3 (用户12-08「加速落地」): 五段只读事实合并为每晨可读简报 — "
+                    "①手动 REAL 券商真值 (最新 live_position_snapshots, HKD→USD 声明性 7.8, |浮亏|降序, "
+                    ">24h STALE; 智谱 HK.02513 −59.96% 在 12-08 前从未被 surface, 本段即盲区修复); "
+                    "②SIM 左尾台账 (权益回撤+滚动 14 ET 日/累计 exit_reason 族+DA/EXT 车道拆分); "
+                    "③当前 SIM 隔夜跳空敞口 (B4 同口径 q95/q99+描述性 would-trim)+已知宏观事件/财报旗标; "
+                    "④新鲜 ≤24h 催化剂标题级词法+事件影子 verdict; ⑤出血点闭环进度。"
+                    "不下单/不改仓/不推送/零模型券商调用; 三库 mode=ro+query_only; 缺源 fail-soft。",
+        data_path="data/shadow/sim_risk_briefing/latest.json",
+        config_key=None,
+        min_n=1,
+        count_mode="json_key:counts.positions_sim",
+        graduation_criteria="PERMANENT_MEASURE: 每日风险信息可见性, 无毕业门; "
+                            "would-trim/催化剂词法为描述性反事实非交易指令; "
+                            "任何生产接线 (消费简报信号) 须另立 RFC + 用户裁。",
+        eval_script="scripts/sim_daily_risk_briefing.py",
+        eval_on_demand=True,
+        no_adjudication_reason="PERMANENT_MEASURE: 只读事实汇总简报, 不是交易信号; "
+                               "手动 REAL 仓决策权归用户, 简报只让信息可见。",
+        created="2026-12-08",
+        notes="写方=本脚本; 环境开关 SIM_RISK_BRIEFING 缺省 false, cron 30 8 * * 2-6 Asia/Shanghai "
+              "(=ET 前一日 19:30, B4 05:40/06:20 与事件影子 */15 之后)。"
+              "回滚=注释 cron 行+.env.us 置0, 每轮现读无需重启。"
+              "出血点台账/观察日历为代码常量 (12-08 立档), 更新须同步 DEB §5。"
+              "文件产物+stdout, 不接 app/push hub (无推送纪律)。",
     ),
     ShadowItem(
         id="s1_short_after_open",

@@ -150,6 +150,8 @@ def test_snapshot_candidates_attaches_batch_quote_without_extra_request():
         "ask_volume": 1_000.0,
         "market_cap": 5_000_000_000.0,
         "spread_pct": 0.0196,
+        # RFC-222 record-only: _quote_from_snapshot_row 附带交易所时戳 (快照缺 update_time ⇒ None)。
+        "quote_ts": None,
     }
 
 

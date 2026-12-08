@@ -89,3 +89,28 @@
 - QCOM：`.env.us` 改回 `EXT_BLACKLIST_GUARD=0`，EXT 下一 tick 回旧供给面。
 - RFC-223/224 当前纯文档，无生产回滚面。
 - fee_gate 到 12-05 才执行；执行后的回滚=恢复两条 cron，数据不删。
+
+## 7. fee_gate 层 2 staged 停 cron — 执行记录（2026-12-07，逾期 2 天补执行）
+
+> 批准依据：本 DEB §4 fee_gate 节（12-04 用户裁「全部按推荐」，执行窗 12-05）。12-05/12-06 交接均未执行，12-07 核查发现两条 cron 仍在 ⇒ 本日按批准路由补执行。唯一变量=停两条 record-only 影子 cron；数据/代码/生产 fee_gate/fee_floor 逐字不动。
+
+### 7.1 六面零引用审计（six-surface-zero-ref skill，停前完成）
+
+搜索词：`fee_gate_shadow` / `fee_gate_shadow.py` / `fee_gate_shadow_report.py`（裸名+路径两形）。
+
+| 面 | 实际命令 | 命中 | 分类/访问结果 |
+|---|---|---|---|
+| ①仓内引用 | `grep -rn fee_gate_shadow app/ scripts/ config/ tests/ --include='*.py/*.sh/*.yaml/*.json'` | shadow_lexicon.py:183；shadow_registry.py:785/3233；okr_2026_11_settlement_runner.py:89/94；playbook_fee_gate_audit.py:18；gate_ledger.py:175；risk_cap_shadow_eval.py:31；test_shadow_artifact_consumers.py:228-239 | 注册/词典定义（保留）；11月历史结算清单（非活跃）；arm_stats import=按需读方，**模块保留故不受影响**；标签映射/常量注释；_CONSUMER_ACK 豁免表契约只断言注册表成员资格、不断言 cron 存在，注册表未改 ⇒ 不受影响。**活跃 cron 消费方=0** |
+| ②crontab | `crontab -l \| grep fee_gate_shadow`；`grep -rn fee_gate /etc/crontab /etc/cron.d/`；`grep fee_gate docs/references/crontab-loop-baseline.txt` | 322/324 两行=停采目标本身；/etc 面 0；控制环基线 0 命中 | 目标定义排除后 0 |
+| ③systemd | `systemctl cat ftseek-us \| grep -i fee_gate`；`grep -rln fee_gate_shadow /etc/systemd/system/` | 0 / 0 | 零 |
+| ④Hermes prompt | `grep -o 'fee_gate[a-z_]*' /root/.hermes/cron/jobs.json`（文件可读 141956B，mtime 12-07 16:01） | 0 | 零（非不可读） |
+| ⑤git hooks | `grep -rln fee_gate_shadow .git/hooks/`（排除 .sample） | 0 | 零 |
+| ⑥调度/动态字符串 | auto_adjudicate.py:92-152 eval_script subprocess 路径；shadow_board.py:731-751 新鲜度哨兵 | fee_gate eval_script=scripts/fee_gate_shadow.py（脚本保留，按需实跑面完好，不依赖 cron）；KILLED 属 terminal ⇒ 停采后不触发「生产者停摆」误报 | 无依赖 cron 的活跃消费方 |
+
+### 7.2 执行与验证
+
+- 备份：`/tmp/crontab_backup_20261207_feegate.txt`（466 行）；新文件 `/tmp/crontab_new_20261207.txt`。
+- 改动=仅 322/324 两行加注释前缀（含日期/批准出处/回滚说明），`crontab` 安装。
+- 验证：`crontab -l | wc -l`=466 不变；`grep -n fee_gate_shadow` 两行均以 `# [2026-12-07 staged停采执行…]` 开头；活跃行 142；S0 行 313（afterhours_da_lane --days 45）逐字未动；diff 仅 2 行。
+- 观察一周至 **12-14**，再议代码退役（届时更新注册表 collection_retired/note）；本批不改 shadow_registry.py（KILLED 终态，哨兵无误报面）。
+- 回滚=去掉两行注释前缀（或还原备份），数据不删。未重启（cron 每 tick 新进程，服务不 import 该两脚本）；未下单。

@@ -185,6 +185,9 @@ def main():
             "entry": float(r["entry_price"] or 0), "qty": float(r["quantity"] or 0),
             "exit": float(r["exit_price"] or 0),
             "pnl_net": r["pnl_net"], "fees_est": r["fees_est"] or 0,
+            # [2026-12-08 复查批] 缺费不填零 (对齐 EXT 结算器审计 #12 原则):
+            #   pnl_net 与 fees_est 双缺 ⇒ 净额不可算, 不得以毛额冒净额。
+            "net_known": r["pnl_net"] is not None or r["fees_est"] is not None,
             "realized": float(r["realized_pnl"] or 0), "exit_reason": r["exit_reason"],
             "entry_dt": to_aware(datetime.fromisoformat(r["entry_time"]) if r["entry_time"] else None),
             "exit_dt": to_aware(datetime.fromisoformat(r["exit_time"]) if r["exit_time"] else None),
@@ -192,8 +195,9 @@ def main():
         })
     for t in trades:
         t["notional"] = t["entry"] * t["qty"] if t["entry"] > 0 and t["qty"] > 0 else 0
-        net = t["pnl_net"] if t["pnl_net"] is not None else (t["realized"] - t["fees_est"])
-        t["net_pct"] = net / t["notional"] * 100 if t["notional"] > 0 else None
+        net = (t["pnl_net"] if t["pnl_net"] is not None
+               else (t["realized"] - t["fees_est"])) if t["net_known"] else None
+        t["net_pct"] = net / t["notional"] * 100 if (net is not None and t["notional"] > 0) else None
         cush = t["meta"].get("_be_cushion_fee_aware")
         if cush is None and t["notional"] > 0:
             cush = t["fees_est"] / t["notional"] * 100
@@ -295,7 +299,7 @@ def main():
     }
 
     # ══ [A] A_no_be_yet 结算 (0.8% 武装线反事实, bar重放) ══
-    a_pairs, a_nobars, a_unmatched = [], [], []
+    a_pairs, a_nobars, a_unmatched, a_net_unknown = [], [], [], []
     for rec in shadow:
         if rec.get("variant") != "A_no_be_yet" or rec.get("symbol") == "TEST":
             continue
@@ -303,6 +307,9 @@ def main():
         t = match_trade(rec["symbol"], rec["direction"], rec["entry_price"], ts_dt)
         if t is None:
             a_unmatched.append(rec)
+            continue
+        if t["net_pct"] is None:
+            a_net_unknown.append(rec["symbol"])  # 缺费不填零: 净额不可算不入对照
             continue
         bars = load_bars(rec["symbol"], day=t["exit_dt"].strftime("%Y-%m-%d"))
         if not bars:
@@ -368,6 +375,7 @@ def main():
         "exit_why_dist": {},
         "n_records": len([r for r in shadow if r.get("variant") == "A_no_be_yet" and r.get("symbol") != "TEST"]),
         "n_nobars": a_nobars, "n_unmatched": len(a_unmatched),
+        "n_net_unknown": len(a_net_unknown),
         "pairs": a_pairs,
         "caveats": "bar收盘近似轮询报价; 忽略TIME_EXIT/trail锁利/隔夜续持(W_WEEK); 当日未触发按收盘平; partial_day=true 的行为盘中部分日 (EOD腿截断)",
     }
@@ -378,18 +386,29 @@ def main():
     # 预注册: 主假设=在 MFE>=0.4% 武装点卖出 50%, 剩余 50% 仍走现行出场;
     # 历史 161 笔只作假设生成, 裁决只看 2026-10-20 之后的前瞻样本 (n>=30)。
     d_pairs = []
+    d_net_unknown = []
     for t in trades:
-        if t["exit_reason"] != "SL_BREAKEVEN" or not t["entry_dt"]:
+        # [批次4 2026-12-04] 不再按最终 exit_reason==SL_BREAKEVEN 事后挑仓 (审计 #15):
+        #   「武装点卖半」反事实适用于**所有持仓期内武装过**的仓, 无论最终退出原因
+        #   (含武装后锁盈/超时退出者, 其 delta 可能为负)。事后只收 BE 出场会系统性
+        #   高估减半增益 (排除了同样武装过、后来却锁盈退出的仓)。
+        if not t["entry_dt"] or not t["exit_dt"]:
             continue
         if t["entry"] <= 0 or t["qty"] <= 0 or t["exit"] <= 0:
             continue
         day = t["entry_dt"].strftime("%Y-%m-%d")
         if day < BE04_ERA_START:
             continue
+        # [2026-12-08 复查批] 缺费不填零: pnl_net 与 fees_est 双缺 ⇒ 净额不可算,
+        #   剔出判据单列 (同 EXT 结算器 net_unknown_excluded 口径), 不以毛额冒净额。
+        if not t["net_known"]:
+            d_net_unknown.append({"trade_id": t["id"], "symbol": t["symbol"], "day": day})
+            continue
         bars = load_bars(t["symbol"], day=day)
         if not bars:
             continue
         entry_naive = t["entry_dt"].replace(tzinfo=None)
+        exit_naive = t["exit_dt"].replace(tzinfo=None)
         arm = None
         for ts, px in bars:
             if ts[:10] != day:
@@ -399,7 +418,11 @@ def main():
             except ValueError:
                 BAD_BARS.append(f"{t['symbol']}:{ts}")
                 continue
-            if bar_dt >= entry_naive and profit_pct(t["direction"], t["entry"], px) >= BE_ARM_PCT_04:
+            # [批次4] 不时间穿越: 武装点必须落在持仓区间 [entry, exit] 内 (审计 #15);
+            #   平仓后的报价不得给已平仓算减半增益 (10:05 已平不得用 10:10 报价)。
+            if bar_dt < entry_naive or bar_dt > exit_naive:
+                continue
+            if profit_pct(t["direction"], t["entry"], px) >= BE_ARM_PCT_04:
                 arm = (ts, px)
                 break
         if arm is None:
@@ -486,10 +509,26 @@ def main():
         "flip_criteria": "prospective n>=30 AND conservative mean_delta>0 AND day_clustered_t>2 AND mean_excl_top3>0; historical sample only hypothesis-generating",
         "flip_verdict": d_verdict,
         "n_pairs": len(d_pairs),
-        "n_candidates": len([t for t in trades if t["exit_reason"] == "SL_BREAKEVEN"
-                             and t["entry_dt"]
+        # [批次4 2026-12-04] n_candidates 改为 era 内全部有效仓 (不再只数 SL_BREAKEVEN);
+        #   n_armed = 其中持仓期内武装过的仓数。两者一起看才能知道武装覆盖率。
+        "n_candidates": len([t for t in trades if t["entry_dt"] and t["exit_dt"]
+                             and t["entry"] > 0 and t["qty"] > 0 and t["exit"] > 0
                              and t["entry_dt"].strftime("%Y-%m-%d") >= BE04_ERA_START]),
-        "caveats": "raw uses first 1m close with MFE>=0.4%; conservative = 10bps adverse slip + 25% extra exit fee; remaining half unchanged; bar close approximation",
+        "n_armed": len(d_pairs),
+        "net_unknown_excluded": {
+            "n": len(d_net_unknown),
+            "trades": d_net_unknown,
+            "note": "pnl_net 与 fees_est 双缺 ⇒ 净额不可算, 剔出判据不以毛额冒充净额 "
+                    "(缺费不填零, 2026-12-08 复查批对齐 EXT 审计 #12 口径); "
+                    "n_candidates 仍数 era 内全部有效仓, 两者差即覆盖缺口",
+        },
+        "caveats": ("raw uses first 1m close with MFE>=0.4% WITHIN [entry,exit] holding window "
+                    "(no post-exit time travel); candidate set = ALL era trades regardless of "
+                    "final exit_reason (no post-hoc SL_BREAKEVEN selection, audit #15 fix 2026-12-04); "
+                    "conservative = 10bps adverse slip + 25% extra exit fee; remaining half unchanged; "
+                    "bar close approximation; pre-2026-12-04 readings used biased selection and are NOT comparable; "
+                    "net-unknown rows (pnl_net AND fees_est both missing) excluded since 2026-12-08 "
+                    "(no gross-as-net); readings before that fix are NOT comparable if any such row was armed"),
         "pairs": d_pairs,
     }
 

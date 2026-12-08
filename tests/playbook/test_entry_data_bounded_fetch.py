@@ -228,7 +228,7 @@ def env(tmp_path, monkeypatch):
 
     trigger_call = Mock(return_value=True)
 
-    def run_auto(real_trigger=False, real_preflight=False, reprice=False):
+    def run_auto(real_trigger=False, real_preflight=False, reprice=False, overrides=None):
         kwargs = {name: Mock(return_value=None)
                   for name in inspect.signature(auto.run_playbook_auto_execute).parameters
                   if name not in {"scheduler", "force"}}
@@ -248,6 +248,8 @@ def env(tmp_path, monkeypatch):
             kwargs["_auto_execute_preflight"] = lambda today, logger=None, regime_audit=None: risk._auto_execute_preflight(
                 today, logger=logger, check_daily_loss_circuit=daily, entry_data_owner=scheduler,
                 regime_audit=regime_audit)
+        if overrides:
+            kwargs.update(overrides)
         result = auto.run_playbook_auto_execute(scheduler, force=True, **kwargs)
         assert result is not None and "error" not in result, result
         assert violations == []
@@ -418,17 +420,25 @@ def test_no_trade_exp_carried_experiment_size_not_double_shrunk(env):
     assert env.service.execute_instruction.call_args.kwargs["custom_params"]["position_size"] == 12
 
 
-def test_carried_size_outside_experiment_round_unchanged(env):
-    """非实验轮 (_nt_short_exp=False): 携带正股数逐字节保留, 不触发重算 (零行为变化)。"""
+def test_carried_auto_size_outside_experiment_recomputed(env):
+    """[DEB-20261204 后续批次1] 取代 RFC-218「非实验轮携带股数逐字节保留」旧契约:
+    非实验轮携带的自动股数同样必须走同一 SSOT 从风险基数×当轮乘数重算,
+    不得原样沿用 (否则风险变严/止损变宽后计划风险超标)。幂等性由 SSOT 保证
+    (见 test_no_trade_exp_carried_experiment_size_not_double_shrunk 与新验收文件)。"""
     env.cfg["no_trade_short_sim_experiment_enabled"] = False
     env.row.update(direction="SELL_SHORT", position_size=40)
     env.router.get_full_market_context.return_value = {"price": 101, "atr": 3, "prev_close": 100}
     sizing = Mock(return_value=12)
     env.module("app.playbook.instruction_generator", compute_position_size=sizing)
+    env.module("app.risk.capital_safety", get_capital_safety_system=lambda: SimpleNamespace(
+        get_position_multiplier=lambda: 1, get_risk_multiplier=lambda: 1))
     result = env.run_auto(reprice=True)
     assert result["executed"] == 1
-    sizing.assert_not_called()
-    assert env.service.execute_instruction.call_args.kwargs["custom_params"]["position_size"] == 40
+    sizing.assert_called_once()
+    # 重算输入 = 当轮报价/SL (101/106.0), 不是携带股数 40
+    assert sizing.call_args.args[2] == 101 and sizing.call_args.args[3] == 106.0
+    assert sizing.call_args.kwargs["regime_mult"] == 1.0  # RISK_ON 当轮重评
+    assert env.service.execute_instruction.call_args.kwargs["custom_params"]["position_size"] == 12
 
 
 def test_owner_timeout_never_publishes_late_regime_audit(env):

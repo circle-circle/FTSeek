@@ -127,6 +127,65 @@ def estimate_round_trip(qty: float, entry_price: float, exit_price: float,
             "total": round(entry["total"] + exit_["total"], 4)}
 
 
+def estimate_multi_leg_exit(qty: float, entry_price: float, exit_price: float,
+                            direction: str, exit_fill_legs,
+                            trade_date: Optional[str] = None,
+                            exit_date: Optional[str] = None,
+                            mkt: str = "NMS") -> Optional[Dict[str, Any]]:
+    """多腿出场逐订单估费 (批次4d 2026-12-04, 审计 #16)。
+
+    病根: 限价部分成交 + 余量市价补齐 = 两张独立出场订单, 每张各收一次
+    最低佣金 ($1.99/单)。estimate_round_trip 按总股数一次估费只收一次
+    最低佣金 → 毛利 $5 的样例单口径净 +$0.93, 逐单口径净 −$1.07。
+
+    exit_fill_legs: [{"qty": 成交量, "price": 该订单成交均价}, ...] —
+      来自券商逐腿确认回执 (exit_lifecycle ledger), 非决策报价。
+      零成交撤单 (qty<=0) 不计一腿, 在此过滤。
+
+    返回与 estimate_round_trip 同构 (entry/exit/total), exit 为逐腿分项和,
+    另附 legs 逐腿明细与 n_legs。证据不足时返回 None, 调用方回退
+    estimate_round_trip 单订单口径 (不虚构逐腿费用):
+      - legs 缺失/全为零成交;
+      - 任一有成交腿缺成交价 (price<=0);
+      - Σ腿成交量 ≠ 总出场量 (容差 1e-6)。
+    """
+    if not exit_fill_legs or not isinstance(exit_fill_legs, (list, tuple)):
+        return None
+    legs = []
+    for leg in exit_fill_legs:
+        if not isinstance(leg, dict):
+            return None
+        lq = float(leg.get("qty") or 0)
+        if lq <= 0:
+            continue  # 零成交撤单不计一腿
+        lp = float(leg.get("price") or 0)
+        if lp <= 0:
+            return None  # 有成交但缺价 → 证据不足
+        legs.append((lq, lp, leg))
+    if not legs:
+        return None
+    if abs(sum(lq for lq, _, _ in legs) - float(qty or 0)) > 1e-6:
+        return None  # 腿量对不上总量 → 不虚构, 回退单订单口径
+    short = str(direction or "").upper() in ("SHORT", "SELL_SHORT", "SELL")
+    entry_side, exit_side = ("SELL", "BUY") if short else ("BUY", "SELL")
+    entry = estimate_fee(qty, entry_price, entry_side, trade_date, mkt)
+    leg_fees = []
+    for lq, lp, leg in legs:
+        fee = estimate_fee(lq, lp, exit_side, exit_date or trade_date, mkt)
+        # 审计追溯: 保留订单号/腿类型 (若有), 不改费用数值
+        if leg.get("order_id"):
+            fee["order_id"] = str(leg["order_id"])
+        if leg.get("kind"):
+            fee["kind"] = str(leg["kind"])
+        leg_fees.append(fee)
+    exit_agg = {k: round(sum(f[k] for f in leg_fees), 4)
+                for k in ("commission", "settlement", "sec", "taf", "cat")}
+    exit_agg["total"] = round(sum(f["total"] for f in leg_fees), 4)
+    return {"entry": entry, "exit": exit_agg,
+            "total": round(entry["total"] + exit_agg["total"], 4),
+            "legs": leg_fees, "n_legs": len(leg_fees)}
+
+
 def accrue_borrow_fee(qty: float, price: float, annual_rate_pct: float,
                       hold_days: float, basis: Optional[int] = None) -> float:
     """SHORT 借券费计提: 市值 × 年率 × 持有天数/basis。日内 (hold_days<1 取整=0) 为 0。

@@ -1033,6 +1033,33 @@ class USPositionSync:
                         continue
                     iid, attempt = int(row['id']), int(row['execution_attempt'] or 0)
                     order_id = str(row['broker_order_id'] or '')
+                    # [审计批次2] SIM「可证明尚未发出」崩溃残留释放:
+                    #   begin_sim_submission 在 SDK 调用前 fsync durable marker。
+                    #   UNKNOWN + 空单号 + 账户锁可得 + marker 缺失/引用其它指令
+                    #   ⇒ 可证明未到达 SDK ⇒ CAS 释放为 PENDING (留痕 PROVABLY_NOT_SENT),
+                    #   不再以一条残留锁死整户无关标的新仓。
+                    #   释放依据是本地 marker 证明, 绝不是券商空查询/超时;
+                    #   锁 busy / marker 读取异常 ⇒ 跳过释放, 落回保守查询对账。
+                    #   LIVE 无 marker 协议 ⇒ 绝不据此释放。
+                    if env == 'sim' and row['execution_state'] == 'UNKNOWN' and not order_id:
+                        try:
+                            from app.risk.sim_entry_budget import (
+                                sim_entry_account_guard, provably_not_sent,
+                            )
+                            with sim_entry_account_guard('sim') as _budget_guard:
+                                if _budget_guard is not None and _budget_guard.acquired:
+                                    _marker = _budget_guard.marker()
+                                    if provably_not_sent(_marker, iid, env, attempt):
+                                        if pdb.unlock_execution_if_provably_not_sent(iid, attempt):
+                                            logger.warning(
+                                                "[US Sync] %s 指令 %s attempt=%s 可证明尚未发出 "
+                                                "(无 marker/引用其它指令) ⇒ 释放为 PENDING, "
+                                                "无需券商查询", row['symbol'], iid, attempt)
+                                            continue
+                        except Exception as _release_error:
+                            logger.warning(
+                                "[US Sync] %s 可证明未发出检查跳过: %s — 落回保守查询对账",
+                                row['symbol'], _release_error)
                     PlaybookService._halt_unresolved_live_entry(
                         env, row['symbol'], order_id, 'restart entry/STOP recovery unverified')
                     for query_index in range(2):

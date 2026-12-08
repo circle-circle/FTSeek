@@ -15,7 +15,8 @@
 本测试钉住的不变量 (按"最容易出事"排序):
   A. L2 规则层 2026-2028 全日休市日**逐日精确** (含 Good Friday 复活节算法 / observed
      平移 / 元旦落周六不补休特例) — 规则算错 = 守卫在假日放行或在交易日误拦。
-  B. L2 与本仓 SSOT 离线表**跨仓一致**, 唯一允许的差异 = 2026-12-24 (已登记, 见下)。
+  B. L2 与本仓 SSOT 离线表**跨仓一致** (2026-12-04 批次3 起零分歧: 2026-12-24
+     经 NYSE 官方历表确认为 13:00 提前收盘交易日, 已从 US_HOLIDAYS 移除)。
   C. 哥伦布日 / 退伍军人日**必须是交易日** (NYSE 照常开盘; 联邦假日只休债市) —
      拿债市日历套股市是本类修复最典型的复发方向。
   D. `latest_trading_day` 跨"周末+假日"连续前推正确, 且不越过 max_back 死循环。
@@ -31,10 +32,10 @@
     → **同一日期在不同环境可能由不同层给出答案**。故 A/B/C 全部直接断言 L2 纯函数
     (`rule_holidays` / `_l2_rule`), 不依赖 L1 可用性; 只有"三层都同意"的关键日期
     (劳动节等) 才断言 `resolve()` 的布尔值。
-  - 2026-12-24 是 L1 离线表与 L2 的**唯一分歧**: NYSE 该日提前收盘(13:00 ET)而非
-    全日休市, 按"是否交易日"口径应为 True(L2); 但本仓离线 `US_HOLIDAYS` 保守标为整休。
-    这是**仓内侧**口径不一致 (Futu 可用时 L1 也返回 True), 已登记 handoff, 本测试只
-    钉住"L2 的口径正确 + 分歧范围恰好只有这一天", 不去掩盖也不去"修正"它。
+  - [2026-12-04 批次3 更新] 2026-12-24 曾是 L1 离线表与 L2 的唯一分歧 (离线表保守
+    标整休 vs NYSE 实际 13:00 提前收盘)。审计整改已按 NYSE 官方历表把该日移出
+    `US_HOLIDAYS` (保留 US_EARLY_CLOSE_DATES) ⇒ 两层零分歧, 本测试改为钉住
+    "完全一致"; 谁把整休标回去 → 立红。2027-12-24 仍是整休日 (圣诞观察), 别一刀切。
 """
 import ast
 import inspect
@@ -130,26 +131,34 @@ def test_observed_shift_direction(fixed_day, observed_expected):
 # B. 跨仓一致性 (反平行真源)
 # ══════════════════════════════════════════════════════════════════════════
 def test_rule_layer_matches_ftseek_ssot_offline_table():
-    """L2 必须与本仓 SSOT 离线表一致, **唯一**允许差异 = 2026-12-24 (见模块 docstring)。
+    """L2 必须与本仓 SSOT 离线表**完全一致** (2026-12-04 批次3 起零分歧)。
 
     这条是"平行真源"的正面回归闸: 任一侧改表而另一侧没跟上 → 差异集合变大 → 立红。
+    原"唯一允许差异 = 2026-12-24"已随审计整改消除 (NYSE 官方: 该日 13:00 提前收盘)。
     """
     from app.utils.holiday_calendar import US_HOLIDAYS
     for year in (2026, 2027, 2028):
         rule = TC.rule_holidays(year)
         ssot = {d for d in US_HOLIDAYS if d.year == year}
         assert rule - ssot == set(), f"{year}: L2 多出 SSOT 没有的假日 {sorted(rule - ssot)}"
-        assert ssot - rule == {date(2026, 12, 24)} & ssot, (
-            f"{year}: L2 与 SSOT 差异超出已登记的 2026-12-24 → {sorted(ssot - rule)}")
+        assert ssot - rule == set(), (
+            f"{year}: SSOT 多出 L2 没有的假日 (2026-12-24 分歧已于批次3 消除) → {sorted(ssot - rule)}")
 
 
-def test_christmas_eve_2026_is_the_only_documented_divergence():
-    """分歧范围钉死: L2 认为 2026-12-24 是交易日(提前收盘), SSOT 离线表认为整休。"""
+def test_christmas_eve_2026_is_early_close_trading_day_in_both_layers():
+    """[批次3 取代旧分歧钉] 2026-12-24 两层一致 = 交易日(13:00 提前收盘), 非整休。"""
+    from app.utils.holiday_calendar import US_HOLIDAYS, US_EARLY_CLOSE_DATES, get_us_close_minutes_et
     assert TC._l2_rule(date(2026, 12, 24)) is True          # NYSE 提前收盘 13:00 ET, 仍是交易日
     assert date(2026, 12, 24) not in TC.rule_holidays(2026)
     assert date(2026, 12, 25) in TC.rule_holidays(2026)
+    # SSOT 离线表同口径 (批次3 修复: 原保守整休标已移除)
+    assert date(2026, 12, 24) not in US_HOLIDAYS
+    assert date(2026, 12, 24) in US_EARLY_CLOSE_DATES
+    assert get_us_close_minutes_et(date(2026, 12, 24)) == 13 * 60
     # 2027-12-24 则是**整休日**(圣诞落周六的观察日) — 两天同名不同性质, 别一刀切
     assert TC._l2_rule(date(2027, 12, 24)) is False
+    assert date(2027, 12, 24) in US_HOLIDAYS
+    assert date(2027, 12, 24) not in US_EARLY_CLOSE_DATES
 
 
 # ══════════════════════════════════════════════════════════════════════════

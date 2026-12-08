@@ -36,14 +36,43 @@ def load_budget_and_guardrails(
 
     budget_limit = 0.0
     budget_source = "unavailable"
+    budget_status = "unknown"
+    budget_detail = {}
     try:
         capital_safety = get_capital_safety_system()
-        budget_limit = capital_safety.get_available_budget_for_auto()
+        # 首批B (2026-12-04): 优先读结构化状态, 区分"已确认耗尽 / 未知 / bootstrap / 正预算".
+        _status_fn = getattr(capital_safety, "get_auto_budget_status", None)
+        if callable(_status_fn):
+            _budget_state = _status_fn()
+            budget_limit = float(_budget_state.get("budget") or 0.0)
+            budget_status = str(_budget_state.get("status") or "unknown")
+            budget_detail = _budget_state
+        else:
+            # 兼容旧实现/桩: 只有 float 口时, 0 视为 unknown (保持既有 fallback 契约).
+            budget_limit = capital_safety.get_available_budget_for_auto()
+            budget_status = "ok" if budget_limit > 0 else "unknown"
         budget_source = "capital_safety_auto_budget"
     except Exception as error:
         logger.warning(
             f"[playbook] capital_safety auto_budget 读取失败: {error}"
         )
+    # 首批B: 已确认耗尽 ≠ 未知. 账户已刷新且 broker 上报 bp<=0 ⇒ 本轮拒绝新仓,
+    #   不得按权益×80% 回填 (病灶: $100k 权益/零购买力 → $80k 本地预算, $6k 候选过预检).
+    #   unknown/bootstrap 仍走下方既有安全契约; 本终止不触碰退出/撤单/对账链路.
+    if budget_status == "exhausted":
+        logger.warning(
+            "[playbook] 券商购买力已确认耗尽 (账户已刷新, bp<=0) → 本轮拒绝新仓, 不用权益回填"
+        )
+        return None, {
+            "date": today,
+            "executed": 0,
+            "skipped": 0,
+            "reason": "broker_buying_power_exhausted",
+            "detail": (
+                f"buying_power={budget_detail.get('buying_power')}, "
+                f"refreshed={budget_detail.get('refreshed')}, status=exhausted"
+            ),
+        }
     if budget_limit <= 0:
         risk_base = resolve_sizing_base(playbook_config)
         budget_limit = risk_base * 0.8

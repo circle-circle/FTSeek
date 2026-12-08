@@ -9,8 +9,11 @@
   decision_id 前缀 EXT ∧ entry_session='premarket'。
 两臂: strict = 有 point-in-time earnings_report_date (走 C10+C13); research_momentum = 无 (走 C13)。
 
-cohort 制度分段 (RFC-220 §3.1): 判据 cohort = trade_date >= WINDOW_START(2026-12-08, 23 小时新制度首交易周);
-  窗前 EXT 笔只作历史参照单列, **不入判据** (禁跨制度混算)。EXT 盘前 ETH 入场, trade_date 闸即制度分段。
+cohort 制度分段 (RFC-220 §3.1): 判据 cohort = WINDOW_START(2026-12-08) <= trade_date <= WINDOW_DEADLINE(2027-02-28);
+  窗前 EXT 笔只作历史参照单列, 死线后成交单列 post_deadline_excluded, **均不入判据** (禁跨制度混算/死线不挪)。
+  [批次4 2026-12-04] 缺费不填零: pnl_net 与 fees_est 双缺行净额不可算 ⇒ 剔出判据单列 net_unknown_excluded。
+  证据充分性闸 (只扣 PASS 不放宽冻结门): research 独立交易日>=8 (k<8 UNDERPOWERED 同 RFC-188) ∧
+  strict 臂有有效财报日期 (earnings_report_date) 才允许 DESCRIPTIVE_PASS; 否则 DESCRIPTIVE_ONLY_INSUFFICIENT_EVIDENCE。
 
 三行净 bps = 10000 × Σpnl_net / Σ入场名义 (net 用 pnl_net, 缺则 realized_pnl − fees_est)。
 日聚类: 按 trade_date 聚合日均净 bps, t = mean/(sd/√k), CI80 正态分位 1.2816 (k<8 标 UNDERPOWERED,
@@ -80,6 +83,16 @@ def _gross(r):
 def _net(r):
     pn = _f(r.get("pnl_net"))
     return pn if pn is not None else _gross(r) - (_f(r.get("fees_est")) or 0.0)
+
+
+def _has_net(r):
+    """[批次4 2026-12-04] 净额是否可计算 (缺费不填零, 审计 #12)。
+
+    pnl_net 已知 ⇒ True; pnl_net 缺但 fees_est 已知 ⇒ realized−fees 可算 True;
+    pnl_net 与 fees_est 双缺 ⇒ 旧 _net 会 realized−0=毛额当净额 (缺费当零) ⇒ False,
+    该行剔出判据 cohort 单列 net_unknown_excluded, 绝不以毛额冒充净额。
+    """
+    return _f(r.get("pnl_net")) is not None or _f(r.get("fees_est")) is not None
 
 
 def _notional(r):
@@ -202,8 +215,15 @@ def main():
              if str(r.get("decision_id") or "").startswith("EXT")
              and (r.get("entry_session") or "") == "premarket"]
 
-    cohort = [r for r in extpm if str(r.get("trade_date")) >= wstart]
+    # [批次4 2026-12-04] 锁样本日期边界: cohort = wstart <= trade_date <= WINDOW_DEADLINE。
+    #   死线后成交不入判据 (审计 #12 case B), 单列 post_deadline_excluded; 窗前笔历史参照。
+    in_window = [r for r in extpm
+                 if wstart <= str(r.get("trade_date")) <= WINDOW_DEADLINE]
     pre_window = [r for r in extpm if str(r.get("trade_date")) < wstart]
+    post_deadline = [r for r in extpm if str(r.get("trade_date")) > WINDOW_DEADLINE]
+    # [批次4] 缺费不填零: pnl_net 与 fees_est 双缺行剔出判据, 单列 net_unknown_excluded。
+    net_unknown = [r for r in in_window if not _has_net(r)]
+    cohort = [r for r in in_window if _has_net(r)]
     strict = [r for r in cohort if _arm(r) == "strict"]
     research = [r for r in cohort if _arm(r) == "research_momentum"]
     days = sorted({str(r.get("trade_date")) for r in cohort})
@@ -221,6 +241,23 @@ def main():
 
     research_stats = _arm_stats(research)
     strict_stats = _arm_stats(strict)
+
+    # [批次4] 证据充分性闸 (不改冻结样本门/C13 阈值, 只「扣住可裁决 PASS」):
+    #   独立交易日不足 (复用本器 k<8 UNDERPOWERED 约定) 或 strict 臂无有效财报日期
+    #   (财报对照未完成) ⇒ 即便 C13 描述旗标全绿也不报 DESCRIPTIVE_PASS (审计 #12 case A)。
+    strict_erd_n = sum(1 for r in strict if _has_erd(r))
+    research_days = research_stats["day_cluster"]["k"]
+    evidence_sufficiency = {
+        "research_independent_days_ge_8": research_days >= 8,
+        "research_independent_days": research_days,
+        "strict_earnings_dates_present": strict_erd_n >= 1,
+        "strict_erd_n": strict_erd_n,
+        "net_unknown_excluded_n": len(net_unknown),
+        "note": "k<8=UNDERPOWERED (同 RFC-188 约定); strict 臂无 erd=财报对照未完成; "
+                "本闸只扣 PASS, 不放宽任何冻结阈值",
+    }
+    evidence_ok = (evidence_sufficiency["research_independent_days_ge_8"]
+                   and evidence_sufficiency["strict_earnings_dates_present"])
 
     # C13 描述性旗标 (research 臂; 重叠增量须另测, 本器只报 net/t/双窗)
     rc = research_stats["day_cluster"]
@@ -241,7 +278,12 @@ def main():
     else:
         c13_pass = (c13_flags["net_bps_ge_30"] and c13_flags["day_t_ge_2"]
                     and c13_flags["ge2_months_same_sign"])
-        verdict = "DESCRIPTIVE_PASS_FOR_USER_ADJUDICATION" if c13_pass else "DESCRIPTIVE_FAIL"
+        if c13_pass and not evidence_ok:
+            verdict = "DESCRIPTIVE_ONLY_INSUFFICIENT_EVIDENCE"
+        elif c13_pass:
+            verdict = "DESCRIPTIVE_PASS_FOR_USER_ADJUDICATION"
+        else:
+            verdict = "DESCRIPTIVE_FAIL"
 
     out = {
         "schema": "ext_revival_forward_settle_v1",
@@ -254,14 +296,25 @@ def main():
         "cohort": {
             "n_trades": len(cohort), "n_days": len(days), "n_months": len(months),
             "strict_n": len(strict), "research_n": len(research),
-            "strict_erd_n": sum(1 for r in strict if _has_erd(r)),
+            "strict_erd_n": strict_erd_n,
             "days": days, "months": months,
         },
         "three_rows": _three_rows(cohort),
         "arms": {"strict": strict_stats, "research_momentum": research_stats},
         "sample_gate": sample_gate,
+        "evidence_sufficiency": evidence_sufficiency,
         "revival_gates_descriptive": {"C13_research": c13_flags, "C10_strict": c10_flags},
         "verdict": verdict,
+        "post_deadline_excluded": {
+            "n": len(post_deadline),
+            "days": sorted({str(r.get("trade_date")) for r in post_deadline}),
+            "note": f"trade_date>{WINDOW_DEADLINE} 死线后成交, 不入判据 (审计 #12); 死线不挪",
+        },
+        "net_unknown_excluded": {
+            "n": len(net_unknown),
+            "symbols": sorted({str(r.get("symbol")) for r in net_unknown}),
+            "note": "pnl_net 与 fees_est 双缺 ⇒ 净额不可算, 剔出判据不以毛额冒充净额 (缺费不填零)",
+        },
         "historical_pre_window_reference": {
             "n": len(pre_window), "net_bps": round(_bps(pre_window, _net), 4),
             "note": "窗前 EXT 笔 (含旧制度), 仅参照, 不入判据, 禁跨制度混算",
@@ -270,9 +323,11 @@ def main():
             "fees_est 非 live 逐笔对账; SIM-only",
             "M2 净+32.72bps 是 SIM 乐观上界 (入场0%不利/出场偏有利); M3 实盘保真扣减前不得宣称可转正",
             "M3 入场追价 bps 专用落库未做 (单独批); 初期可用 planned_entry vs fill 计算 chase",
+            "滑点口径=提交限价→模拟成交, 非决策时中间价→成交; 瞬时盘口/借券费率未形成完整逐笔证据, 净读数不得宣称可兑现 (审计 #13)",
             "C10 两对照须 M1 前瞻 (历史 INSUFFICIENT); 本器不算 C10",
             "C13 重叠增量须与现役通道切分另测; 本器只报 net/t/双窗",
             "日聚类 CI80 正态分位, k<30 偏窄披露 (同 RFC-188); 小 k 不宣称显著",
+            "证据充分性闸: research 独立交易日<8 或 strict 臂无有效财报日期 ⇒ 扣住可裁决 PASS (只收紧不放宽冻结门)",
             "本器读数 ≠ 盈利证明; 转正/放大须用户另批 + 四锁 + EXT 放大另立门",
         ],
     }
@@ -293,6 +348,8 @@ def main():
     print(f"strict: net {strict_stats['net_bps']}bps n={len(strict)} (C10 PENDING_M1)")
     print(f"样本门: {sample_gate}")
     print(f"verdict: {verdict}")
+    print(f"证据充分性: {evidence_sufficiency}")
+    print(f"死线后排除 n={len(post_deadline)} / 缺费净额未知排除 n={len(net_unknown)}")
     print(f"产物: {REPORT}")
     return 0
 

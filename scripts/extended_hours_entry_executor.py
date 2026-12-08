@@ -2976,6 +2976,28 @@ def _order_session(row, fallback_session):
     return fallback_session
 
 
+def _normalize_reconcile_entry_side(raw):
+    """券商回执方向 → 本地开仓方向 (2026-12-04 审计首批A,
+    DEB-20261204-ext-short-backfill-and-da-zero-bp-failclose §1 执行反例).
+
+    病灶: 补录口 `_reconcile_broker_entry_orders` 此前不传方向 ⇒ `_write_open_position`
+    默认 side="LONG", SELL 开空成交被写成多头 (SL 95.95 而非空头 106.05), 重放不纠错.
+    身份核验在上游: remark=='ext_entry' 过滤 + 账户维度查询 + 当日过滤 ⇒ 这里的 SELL
+    只可能是 EXT 开空委托 (正常下单口只发 BUY/SELL, 开空=SELL, DEB-20260923 §4.3);
+    查询侧另可能回 SELL_SHORT/BUY_BACK 表示. BUY_BACK 是平空回执不是开仓;
+    未知/空方向一律显式对账冲突, **绝不默认 LONG**.
+    返回 (side, error): side ∈ {"LONG","SHORT"} 或 None (冲突).
+    """
+    s = str(raw or "").strip().upper()
+    if s == "BUY":
+        return "LONG", None
+    if s in ("SELL", "SELL_SHORT"):
+        return "SHORT", None
+    if s == "BUY_BACK":
+        return None, "reconcile_side_not_entry:BUY_BACK"
+    return None, f"reconcile_side_unknown:{s or 'empty'}"
+
+
 def _reconcile_broker_entry_orders(
     tctx, env, acc_id, fallback_session, state=None, today=None
 ):
@@ -3047,16 +3069,50 @@ def _reconcile_broker_entry_orders(
                 attempt["status"] = "failed"
                 attempt["error"] = f"broker_{row['status']}"
             continue
+        # 首批A: 只按确认成交量入账, 且方向必须来自券商回执 (不再默认 LONG).
+        #   未知方向/非开仓回执 ⇒ 显式冲突留痕, 不写库、不调交易口、不自动改旧账.
+        side, side_error = _normalize_reconcile_entry_side(row.get("side"))
+        if side is None:
+            if attempt is not None:
+                attempt["status"] = "reconcile_conflict"
+                attempt["error"] = side_error
+            conflicts.append(
+                {
+                    "symbol": row["symbol"],
+                    "order_id": row["order_id"],
+                    "error": side_error,
+                }
+            )
+            continue
         conn = sqlite3.connect(DB, timeout=30)
         try:
             existing = conn.execute(
-                "SELECT id FROM trade_records WHERE futu_order_id=? "
+                "SELECT id, direction FROM trade_records WHERE futu_order_id=? "
                 "AND owner_strategy='extended_hours_entry' LIMIT 1",
                 (row["order_id"],),
             ).fetchone()
         finally:
             conn.close()
         if existing:
+            existing_dir = str(existing[1] or "").strip().upper()
+            if existing_dir != side:
+                # 既有记录方向与回执不符 = 存量错账嫌疑: 只报冲突供人工对账,
+                #   不自动改写旧记录 (工作边界), 也不重复入账.
+                mismatch = (
+                    f"reconcile_direction_mismatch:record={existing_dir or 'empty'},"
+                    f"receipt={side}"
+                )
+                if attempt is not None:
+                    attempt["status"] = "reconcile_conflict"
+                    attempt["error"] = mismatch
+                conflicts.append(
+                    {
+                        "symbol": row["symbol"],
+                        "order_id": row["order_id"],
+                        "error": mismatch,
+                    }
+                )
+                continue
             if attempt is not None:
                 attempt["status"] = "opened"
                 attempt["filled_qty"] = row["filled_qty"]
@@ -3073,8 +3129,15 @@ def _reconcile_broker_entry_orders(
                 chg=0.0,
                 vol=0.0,
                 buy_order_id=row["order_id"],
+                side=side,
                 prior_move=_prior_move_context(row["symbol"], today or _today_et()),
             )
+            # 首批A: 新写成功与既有记录分支同口径落 attempt 审计态 (此前新写路径
+            #   不落 status, 与 :2536/:4145 正常路径及上方 opened 分支不一致).
+            if position_id and attempt is not None:
+                attempt["status"] = "opened"
+                attempt["filled_qty"] = row["filled_qty"]
+                attempt["avg_fill_price"] = row["avg_fill_price"]
             if position_id and isinstance(state, dict) and today:
                 reconciled_session = _order_session(row, fallback_session)
                 state.setdefault("opened_today", {})
@@ -4228,6 +4291,11 @@ def _write_open_position(
     返回 position_id. 幂等且不覆盖既有仓位.
     gate_mode 落两表 metadata_json (2026-09-22 研究臂样本隔离): 退出链只增键零影响,
     分析面按 metadata_json.gate_mode 过滤, research_momentum 与严格臂永不混算."""
+    # 首批A (2026-12-04): 方向只认 LONG/SHORT — 补录口已显式传券商回执方向;
+    #   任何非法/空方向在写库前拒绝 (防再出现"默认 LONG 吞掉开空成交").
+    side = str(side or "").strip().upper()
+    if side not in ("LONG", "SHORT"):
+        raise ValueError(f"invalid_entry_side:{side or 'empty'}")
     import uuid
     ensure_test_symbol_not_in_production_db(symbol, DB)
     conn = sqlite3.connect(DB, timeout=30)
@@ -4337,11 +4405,30 @@ def _write_open_position(
     return pos_id
 
 
+# ── 盘后新开仓暂停 (DEB-20261205 §18 R1, 2026-12-05 用户「按照你的建议完成落地」) ──────────
+#   依据: 盘后臂已平 40 笔 Σ净 −$1279.03、过夜仓均 −183bps、89% 成交来自恒 LONG 的研究臂,
+#   且 SIM 在 20:05–04:00 ET 不能出场 ⇒ 盘后入场 = 约 8 小时无管理敞口。这是**降敞口的风险决定**,
+#   不是 alpha 宣称, 也不改笔均期望的表述。恢复条件: RFC-220 盘前前瞻过门后另议。
+#   闸门只短路**下单口**: 扫描/漏斗/四闸/台账全部照常 ⇒ S0 车道记录仪继续有料;
+#   盘前 (RFC-220 cohort) 与既有持仓的退出链完全不受影响。cron 每 tick 新进程, 无需重启。
+#   回滚: .env.us EXT_AFTERHOURS_NEW_ENTRY_PAUSE=0 (或删该行), 下一 tick 即恢复。
+AFTERHOURS_NEW_ENTRY_PAUSE = (
+    os.getenv("EXT_AFTERHOURS_NEW_ENTRY_PAUSE", "0").strip().lower() in ("1", "true", "yes")
+)
+
+
 def _execute(
     symbol, qty, price, session, chg, vol, earn, dry,
     position_usd=None, grade="B", structure=None, gate_mode="strict",
     side="LONG",
 ):
+    if session == "afterhours" and AFTERHOURS_NEW_ENTRY_PAUSE:
+        # 只拦新仓; 落一条审计让 S0 在暂停期也能看到「本会被拦的是谁」(严格臂候选不在研究漏斗里)。
+        rec = {"ok": False, "skip": "afterhours_new_entry_paused", "symbol": symbol,
+               "session": session, "side": side, "gate_mode": gate_mode,
+               "qty": qty, "price": price, "decision_id": f"EXT-{_today_et()}-{symbol}-afterhours"}
+        _audit(rec)
+        return rec
     from app.risk.sim_entry_budget import sim_entry_account_guard, defer
     target_env = "real" if _mode().is_live else "sim"
     with sim_entry_account_guard(target_env) as guard:

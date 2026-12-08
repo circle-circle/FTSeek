@@ -136,12 +136,43 @@ def load_open_us_symbols(db_paths=None):
                 "AND (exit_time IS NULL OR exit_time='')").fetchall()
             symbols.update(str(row[0]) for row in rows
                            if str(row[0] or "").startswith("US."))
+            # 手动 REAL 仓不要求存在未平 trade_record；券商同步快照是该臂的补充真值。
+            # 只用最新快照日的非零美股仓，open_positions 的 size=0 手动壳不作数量真值。
+            tables = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            if "live_position_snapshots" in tables:
+                latest_day = conn.execute(
+                    "SELECT MAX(snapshot_date) FROM live_position_snapshots WHERE market='US'"
+                ).fetchone()[0]
+                if latest_day:
+                    manual_rows = conn.execute(
+                        "SELECT symbol FROM live_position_snapshots "
+                        "WHERE market='US' AND snapshot_date=? AND qty>0", (latest_day,)).fetchall()
+                    symbols.update(str(row[0]) for row in manual_rows
+                                   if str(row[0] or "").startswith("US."))
         except Exception as error:
             print(f"[overnight_shadow] 持仓只读覆盖失败 {path.name}: {error}", file=sys.stderr)
         finally:
             if conn is not None:
                 conn.close()
     return sorted(symbols)
+
+
+def maybe_write_da_input(path, now_et, out_dir=None):
+    """最后一轮快照落盘后派生 DA 影子摘要；失败不影响原始采集。"""
+    if not (now_et.hour == 3 and now_et.minute >= 55):
+        return None
+    try:
+        from scripts.us_overnight_da_input import DEFAULT_OUT_DIR, _write_atomic, evaluate_file
+        result = evaluate_file(path)
+        output = (out_dir or DEFAULT_OUT_DIR) / f"{path.stem}.json"
+        _write_atomic(output, result)
+        print("[overnight_shadow] DA影子摘要 status=%s eligible=%d -> %s" %
+              (result["status"], result.get("n_da_shadow_eligible", 0), output))
+        return result
+    except Exception as error:
+        print(f"[overnight_shadow] DA影子摘要生成失败(原始采集已完成): {error}", file=sys.stderr)
+        return None
 
 
 def main():
@@ -207,6 +238,8 @@ def main():
             "rth_close": float(r.get("last_price") or 0),
             "after_price": float(r.get("after_price") or 0),
             "spread": float(r.get("price_spread") or 0),
+            # 保留富途快照自身 update_time 原文；采集时刻 ts 不冒充源端报价时刻。
+            "snapshot_update_time": str(r.get("update_time") or "") or None,
             "rth_volume": float(r.get("volume") or 0),
             "ts": now.isoformat(timespec="seconds"),
             "session_date": day,
@@ -238,6 +271,7 @@ def main():
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     print("[overnight_shadow] 写入 %d 行 -> %s (榜共 %d 只, 历史行 %d, 坏行 %d)" %
           (len(rows), path, all_count, seen, bad_rows))
+    maybe_write_da_input(path, now)
     return 0
 
 

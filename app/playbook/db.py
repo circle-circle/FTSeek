@@ -1253,6 +1253,7 @@ class PlaybookDB:
         terminal = status in {
             'FILLED_ALL', 'CANCELLED_ALL', 'CANCELLED_PART', 'CANCELLED',
             'FAILED', 'DELETED', 'DISABLED', 'REJECTED', 'EXPIRED', 'TIMEOUT',
+            'SUBMIT_FAILED',  # [审计批次2] 券商提交失败终态, 此前遗漏
         }
         legal = (qty is not None and qty > 0 and qty.is_integer()
                  and qty == requested and dealt is not None and dealt >= 0
@@ -1432,6 +1433,7 @@ class PlaybookDB:
         terminal = {
             "DEFINITIVE_REJECT", "FAILED", "CANCELLED", "CANCELLED_ALL",
             "DELETED", "DISABLED", "REJECTED", "EXPIRED", "TIMEOUT",
+            "SUBMIT_FAILED",  # [审计批次2] 券商提交失败终态, 此前遗漏
         }
         raw_status = str(broker_order_status or "").upper().strip()
         status = raw_status.rsplit(".", 1)[-1]
@@ -1447,6 +1449,27 @@ class PlaybookDB:
             "broker_order_status=?, updated_at=? WHERE id=? AND execution_attempt=? "
             "AND execution_state IN ('UNKNOWN','SUBMITTED')",
             (status, now_utc().isoformat(), instruction_id, attempt),
+        )
+        conn.commit()
+        return cur.rowcount == 1
+
+    def unlock_execution_if_provably_not_sent(self, instruction_id: int, attempt: int) -> bool:
+        """[审计批次2] 「可证明尚未发出」的最后防线 CAS (仅 SIM 恢复路径调用)。
+
+        调用方须先以本地 durable marker 证明 (sim_entry_budget.provably_not_sent):
+        begin_sim_submission 在 SDK 前 fsync, 无 marker/引用其它指令 ⇒ 未到达 SDK。
+        本 CAS 再独立核验: state='UNKNOWN' + attempt 精确匹配 + 空单号。
+        任一不满足 (已 SUBMITTED/有单号/attempt 漂移/已释放) ⇒ 拒绝, 幂等。
+        释放为 PENDING/executed=0, broker_order_status='PROVABLY_NOT_SENT' 留痕。
+        绝不以券商空查询/超时为依据; 绝不触碰 LIVE。
+        """
+        conn = self._conn()
+        cur = conn.execute(
+            "UPDATE playbook_instructions SET execution_state='PENDING', executed=0, "
+            "broker_order_status='PROVABLY_NOT_SENT', updated_at=? "
+            "WHERE id=? AND execution_attempt=? AND execution_state='UNKNOWN' "
+            "AND COALESCE(broker_order_id,'')=''",
+            (now_utc().isoformat(), instruction_id, attempt),
         )
         conn.commit()
         return cur.rowcount == 1

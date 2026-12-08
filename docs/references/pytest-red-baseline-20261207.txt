@@ -1,0 +1,107 @@
+# pytest 存量红基线 · 2026-12-07 (现役队列「当前 HEAD 全仓验证债」结算)
+# HEAD=9b1ae9d599ffcffe646ac563cf3771f7094a4007 (工作树含 12-04/05 已部署批次在途 M 文件, 非纯净 HEAD)
+# 命令: PYTHONPATH=. ./venv/bin/python -u -m pytest tests/ -q --tb=line -p no:cacheprovider
+# 结果: 86 failed, 11817 passed, 165 skipped, 9 warnings, 10 errors in 1223.48s (20m23s)
+# 完整日志: logs/pytest_full_20261207.log (副本; 原始 /tmp/pytest_full_20261207.log)
+# 对比 12-05 全量 (85F/11777P/165skip/10E, 14m11s): 当时仅存部分捕获 /tmp/full_pytest_20261205.txt (10E+29F),
+#   该 39 条与本日清单逐字一致 (diff 零删除); +40P 主要来自 12-07 夜盘→DA 批新增测试; 全量逐条 diff 不可得(旧日志不全)。
+# 本日修复 1 红 (记录侧): test_control_loop_ledger::test_crontab_loops_are_ledgered_or_baselined
+#   根因=12-05 S0 afterhours_da_lane_shadow.py 挂 cron 时漏入台账; 本日补挂行后单跑 10 passed。
+#   下列 95 条为登记时的存量红, 全部与今日变更面 (breakeven/fee_gate/da_frequency/overnight_da_input) 零交集。
+# 处置约定: 本基线只登记不豁免; 各归属批次修复后逐行删; 不得据此宣称全绿。
+# ── 存量红清单 (85 FAILED + 10 ERROR; 同一测试 F+E 双计按 pytest 原样保留) ──
+FAILED tests/coordinator/test_coordinator_phase_a.py::test_capital_allocator_persists_asynchronously_outside_hot_path
+FAILED tests/coordinator/test_position_sync_p0_fixes.py::test_p0_3_portfolio_drawdown_with_profit_returns_none
+FAILED tests/playbook/test_da_deferred_size_recompute.py::test_deferred_60_shares_recomputed_to_38_after_risk_tightens
+FAILED tests/playbook/test_da_deferred_size_recompute.py::test_carried_size_same_inputs_idempotent_not_double_shrunk
+FAILED tests/playbook/test_da_deferred_size_recompute.py::test_explicit_manual_size_preserved[True]
+FAILED tests/playbook/test_da_deferred_size_recompute.py::test_explicit_manual_size_preserved[False]
+FAILED tests/playbook/test_da_deferred_size_recompute.py::test_corrupt_metadata_falls_back_to_recompute
+FAILED tests/playbook/test_entry_data_bounded_fetch.py::test_cycle_audit_records_independent_reads_without_changing_policy[SELL_SHORT]
+FAILED tests/playbook/test_entry_data_bounded_fetch.py::test_no_trade_long_defer_recovers_when_regime_lifts
+FAILED tests/playbook/test_entry_data_bounded_fetch.py::test_no_trade_exp_cross_round_carried_size_recomputed
+FAILED tests/playbook/test_entry_data_bounded_fetch.py::test_no_trade_exp_carried_experiment_size_not_double_shrunk
+FAILED tests/playbook/test_entry_data_bounded_fetch.py::test_carried_auto_size_outside_experiment_recomputed
+FAILED tests/playbook/test_falsification_capital_flow_shadow.py::TestCapitalFlowShadowWrites::test_divergence_row_actually_persisted
+FAILED tests/playbook/test_falsification_capital_flow_shadow.py::TestCapitalFlowShadowWrites::test_no_divergence_no_row
+FAILED tests/playbook/test_low_atr_gate_screening_basis.py::TestPrimaryBasisUnchanged::test_row_atr_pct_below_threshold_blocks
+FAILED tests/playbook/test_low_atr_gate_screening_basis.py::TestPrimaryBasisUnchanged::test_row_atr_pct_above_threshold_triggers
+FAILED tests/playbook/test_low_atr_gate_screening_basis.py::TestPrimaryBasisUnchanged::test_row_atr_pct_wins_over_screening
+FAILED tests/playbook/test_low_atr_gate_screening_basis.py::TestScreeningFallback::test_missing_atr_pct_with_low_screening_blocks
+FAILED tests/playbook/test_low_atr_gate_screening_basis.py::TestScreeningFallback::test_missing_atr_pct_with_healthy_screening_triggers
+FAILED tests/playbook/test_low_atr_gate_screening_basis.py::TestScreeningFallback::test_no_atr_and_no_screening_still_fail_open
+FAILED tests/playbook/test_low_atr_gate_screening_basis.py::TestUnitDiscipline::test_threshold_is_fraction_not_percent
+FAILED tests/playbook/test_low_atr_gate_screening_basis.py::TestUnitDiscipline::test_screening_ratio_above_one_is_rejected_as_unit_error
+FAILED tests/playbook/test_low_atr_gate_screening_basis.py::TestUnitDiscipline::test_screening_ratio_at_threshold_triggers
+FAILED tests/playbook/test_low_atr_gate_screening_basis.py::TestKnobDiscipline::test_gate_disabled_never_reads_screening
+FAILED tests/playbook/test_m2_c2_live_quote_gate.py::TestSimulationUnchanged::test_sim_proxy_with_disabled_gates_still_reaches_broker
+FAILED tests/playbook/test_m2_c2_live_quote_gate.py::TestSimulationUnchanged::test_sim_without_quote_remains_fail_open
+FAILED tests/playbook/test_m2_c2_live_quote_gate.py::TestSimulationUnchanged::test_sim_gate_exception_remains_fail_open[check_quote_health]
+FAILED tests/playbook/test_m2_c2_live_quote_gate.py::TestSimulationUnchanged::test_sim_gate_exception_remains_fail_open[check_quote_freshness]
+FAILED tests/playbook/test_offline_full_chain.py::TestChainExecuteStage::test_eligible_rows_reach_sim_broker
+FAILED tests/playbook/test_offline_full_chain.py::TestChainExecuteStage::test_execute_gate_consumes_screening_snapshot
+FAILED tests/playbook/test_risk_scale_wiring.py::test_drawdown_alone_can_reach_liquidate
+FAILED tests/risk/test_pre_trade_check.py::test_pre_trade_check_rejects_low_confidence
+FAILED tests/risk/test_r1_r5_entry_gate_contracts.py::TestR1SymbolLock::test_same_symbol_concurrent_only_one_passes
+FAILED tests/scripts/test_eth_patient_maker_shadow.py::test_fill_on_crossing
+FAILED tests/scripts/test_eth_relative_volume_gate_shadow.py::test_ratio_computation_with_sufficient_history
+FAILED tests/scripts/test_eth_relative_volume_gate_shadow.py::test_would_pass_false_when_below_threshold
+FAILED tests/scripts/test_eth_relative_volume_gate_shadow.py::test_ratio_null_when_insufficient_history
+FAILED tests/scripts/test_eth_relative_volume_gate_shadow.py::test_cf_null_when_no_execution
+FAILED tests/scripts/test_eth_relative_volume_gate_shadow.py::test_cf_computed_when_execution_exists
+FAILED tests/test_config_key_census.py::test_gate_no_new_dead_keys - Assertio...
+FAILED tests/test_da_output_contract.py::TestMarketTrendPropagation::test_data_collector_classifies_premarket_and_daily_trends
+FAILED tests/test_da_output_contract.py::TestMarketTrendPropagation::test_data_collector_classifies_industry_trend
+FAILED tests/test_da_prompt_injection.py::test_checkpoint_policy_invalidates_old_baseline
+FAILED tests/test_da_prompt_injection.py::test_checkpoint_promotes_event_context
+FAILED tests/test_da_trading_day_guard.py::test_guard_skips_on_holiday - Attr...
+FAILED tests/test_da_trading_day_guard.py::test_guard_skips_on_weekend - Attr...
+FAILED tests/test_da_trading_day_guard.py::test_guard_does_not_over_block_trading_day
+FAILED tests/test_da_trading_day_guard.py::test_force_bypasses_guard - Attrib...
+FAILED tests/test_da_trading_day_guard.py::test_guard_is_fail_open_on_calendar_error
+FAILED tests/test_da_trading_day_guard.py::test_guard_text_format_stays_human_readable
+FAILED tests/test_db_connection_chokepoint.py::test_no_new_literal_db_connections
+FAILED tests/test_dead_db_literal_gate.py::test_new_unconditional_live_db_site_must_be_declared
+FAILED tests/test_entry_archetype_routing.py::TestOrderConstruction::test_routed_order_is_limit_at_confirmation
+FAILED tests/test_entry_archetype_routing.py::TestOrderConstruction::test_definitive_reject_unlocks_for_retry
+FAILED tests/test_entry_archetype_routing.py::TestOrderConstruction::test_unknown_submit_stays_locked
+FAILED tests/test_entry_archetype_routing.py::TestOrderConstruction::test_market_path_unchanged_without_route
+FAILED tests/test_event_ingest_latency_observability.py::test_daily_stats_et_day_and_asof_visibility
+FAILED tests/test_except_pass_ratchet.py::test_except_pass_not_growing - Asse...
+FAILED tests/test_ext_admission_attribution.py::test_execute_did_format_and_record_only_contract
+FAILED tests/test_ext_entry_research_arm.py::test_execute_tags_audit_and_db_metadata
+FAILED tests/test_ext_entry_research_arm.py::test_execute_strict_default_gate_mode
+FAILED tests/test_ext_entry_short_arm.py::test_default_long_path_still_buy - ...
+FAILED tests/test_ext_entry_short_arm.py::test_short_reuses_same_chain_with_sell
+FAILED tests/test_ext_entry_short_arm.py::test_long_initial_sl_below_entry - ...
+FAILED tests/test_ext_entry_test_symbol_guard.py::test_real_guard_reads_ssot_not_legacy_env_key
+FAILED tests/test_extended_hours_entry_executor.py::test_snapshot_candidates_attaches_batch_quote_without_extra_request
+FAILED tests/test_extended_hours_order_execution.py::test_entry_full_fill_writes_position_and_trade_record
+FAILED tests/test_extended_hours_order_execution.py::test_entry_grade_controls_certainty_lock_metadata
+FAILED tests/test_extended_hours_order_execution.py::test_entry_partial_fill_writes_actual_filled_quantity
+FAILED tests/test_horizon_confidence_unit.py::test_consumer_whitelist_is_closed
+FAILED tests/test_penetration_shadow.py::test_registry_entry_present_and_no_double_count
+FAILED tests/test_phase1_signal_quality.py::TestIntradayVolCurve::test_curve_is_monotonic_and_front_loaded
+FAILED tests/test_pipeline_size_ratchet.py::test_pipeline_py_not_growing - As...
+FAILED tests/test_playbook_service.py::TestDirectionGateC::test_buy_quota_blocks_third
+FAILED tests/test_playbook_service.py::TestDirectionGateC::test_buy_quota_rollback_999
+FAILED tests/test_playbook_service.py::TestDirectionGateC::test_buy_position_factor_full_size
+FAILED tests/test_playbook_service.py::TestDirectionGateC::test_short_size_untouched
+FAILED tests/test_playbook_service.py::TestDirectionGateC::test_execution_origin_and_overrides_audited
+FAILED tests/test_playbook_service.py::TestDirectionGateC::test_execution_audit_failure_does_not_mask_success
+FAILED tests/test_playbook_service.py::TestDirectionGateC::test_execution_risk_uses_actual_fill_quantity
+FAILED tests/test_playbook_service.py::TestDirectionGateC::test_buy_quota_not_counting_short
+FAILED tests/test_production_data_write_isolation.py::test_early_dead_shadow_has_no_fixture_rows
+FAILED tests/test_pullback_limit_shadow_telemetry.py::test_chase_cap_telemetry_uses_parse_raw_semantics
+FAILED tests/test_review_source_attribution.py::test_weekly_signal_funnel_reports_source_direction
+FAILED tests/test_w456_log_hygiene_ratchet.py::test_real_repo_within_registered_baseline
+ERROR tests/playbook/test_da_deferred_size_recompute.py::test_deferred_60_shares_recomputed_to_38_after_risk_tightens
+ERROR tests/playbook/test_da_deferred_size_recompute.py::test_carried_size_same_inputs_idempotent_not_double_shrunk
+ERROR tests/playbook/test_da_deferred_size_recompute.py::test_explicit_manual_size_preserved[True]
+ERROR tests/playbook/test_da_deferred_size_recompute.py::test_explicit_manual_size_preserved[False]
+ERROR tests/playbook/test_da_deferred_size_recompute.py::test_corrupt_metadata_falls_back_to_recompute
+ERROR tests/playbook/test_entry_data_bounded_fetch.py::test_cycle_audit_records_independent_reads_without_changing_policy[SELL_SHORT]
+ERROR tests/playbook/test_entry_data_bounded_fetch.py::test_no_trade_long_defer_recovers_when_regime_lifts
+ERROR tests/playbook/test_entry_data_bounded_fetch.py::test_no_trade_exp_cross_round_carried_size_recomputed
+ERROR tests/playbook/test_entry_data_bounded_fetch.py::test_no_trade_exp_carried_experiment_size_not_double_shrunk
+ERROR tests/playbook/test_entry_data_bounded_fetch.py::test_carried_auto_size_outside_experiment_recomputed

@@ -449,6 +449,21 @@ def _block_live_llm_http(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _pin_afterhours_entry_pause_off(monkeypatch):
+    """盘后新开仓暂停 (DEB-20261205 §18 R1) 是生产风险开关, 生产从 .env.us 读到 1。
+
+    测试默认钉 OFF: 既有 EXT 用例测的是下单机制本身, 不应被一个新的生产供给开关改变语义;
+    暂停行为由 tests/test_ext_afterhours_entry_pause.py 显式钉 ON 来测。
+    与 FUTU_TRD_ENV 钉 SIMULATE 同理: 测试不继承生产开关的偶然值; setenv 在先,
+    load_dotenv 不覆盖已有环境变量 ⇒ 晚导入的执行器同样拿到 OFF。
+    """
+    monkeypatch.setenv("EXT_AFTERHOURS_NEW_ENTRY_PAUSE", "0")
+    mod = sys.modules.get("scripts.extended_hours_entry_executor")
+    if mod is not None:
+        monkeypatch.setattr(mod, "AFTERHOURS_NEW_ENTRY_PAUSE", False)
+
+
+@pytest.fixture(autouse=True)
 def _block_outbound_notifications(request, monkeypatch):
     """测试**永不**触达生产通知通道 (2026-09-18, 用户实测反馈)。
 

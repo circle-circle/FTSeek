@@ -43,3 +43,10 @@
 ## 5. 当前状态
 
 仅设计方向批准。尚未改阈值、配置、执行代码或持仓；未重启。下一步是 Phase 0 一次性对账和测试契约，不宣称组合风控已统一。
+
+## 6. 2026-12-08 范围修订（用户裁决）
+
+- Phase 0 已完成：对账＋owner 矩阵＋契约矩阵落档 `docs/debates/DEB-20261208-rfc223-phase0-owner-reconciliation.md`（18 passed；语义分裂活体确证）。
+- **用户 12-08 裁：SIM 新仓不停，数据积累优先** ⇒ Phase 1 菜单项1（停新仓接线）与项2（SIM 5%→3%）**对 SIM 不批**；§4 验收中「停新仓覆盖 Playbook」不再构成 SIM 侧目标（LIVE 侧若未来实施仍须另批）。项3（计量/执行分离）/项4（墓碑宽限）/项5（REAL 新鲜度）仍候选。
+- 既有 `risk.account.sim.max_peak_drawdown=0.05` 不动；抬高/删除＝风险放宽须另行显式批准。自动全平仍不授权。
+- 详见 `docs/debates/DEB-20261208-catalyst-to-decision-feasibility-and-playbook-event-shadow.md` §1。
