@@ -407,3 +407,10 @@ cohort 窗 — 全窗已不可逆有 4 个哈希, 按全窗字面判必 BROKEN; 
 | 进程内 `live_deal_push.py` 的 `SIM_PROBE` 日志 | 快环旁路·只读可观测性探针 | SIMULATE deal 到达时记录 symbol/side/qty/price/order_id/deal_id/create_time/ctx/累计 sim_skipped；**不写 REAL 库、不通知、不调用 PositionSync、不触发订单**。双 ctx 双收照记，后续分析按 deal_id 去重；推送遗漏仍由既有 PositionSync 兜底。若 probe 日志不出现，不能据此断言券商未成交，必须结合 PositionSync 对账。回滚=删除 probe 日志代码＋重启；正式 nudge 属另一批，不在本次授权范围。 |
 
 证据：`DEB-20261202-entry-exit-performance-review.md` §10；用户「请按照建议执行优化完善和落地，如有把握有效，授权你执行」。
+
+## 11. 2026-12-08 RFC-225 SIM 隔夜跳空预算 canary（用户「同意…当前SIM模拟交易模式，可以分析和落地方案逻辑」）
+
+| 载体 | 层级/角色 | 给定值与失效模式 |
+|---|---|---|
+| `monitor_playbook_exits` → `app/playbook/overnight_gap_budget.py` | 快环·Playbook SIM 收盘前部分减仓（生产 SIM 实验，非 record-only） | 官方 RTH 收盘前 20–10min，对 `PLAYBOOK_SIM` 且 decision_id 非空的仓位计算 `qty×实时价×跳空q99`；超过 `capital_state(trade_env=1).current_equity×0.15%` 时经既有 durable ExitLedger 减至预算内。SL/MOM/价格异常先于本钩子；不自动全平、不次日回补、不改 DA/EXT 入场/SL/BE/trailing、不触 REAL/MANUAL。部分 intent 独立 close_key，成交后同事务更新原 trade_records.remaining 与 open_positions.size，原 instruction 不提前结清；最终平仓合并减仓腿的原始 quantity/加权 exit/毛费净。失效模式：权益/日K/报价不可用 ⇒ 不下单且保留原退出规则；intent 未结 ⇒ symbol busy+原恢复链；ACK 丢失按 intent 幂等。回滚=`.env.us OVERNIGHT_GAP_BUDGET_SIM_CANARY=0`+`systemctl restart ftseek-us`+冒烟，历史减仓不反向补仓。证据：RFC-225；`tests/playbook/test_overnight_gap_budget_canary*.py`。 |
+| `scripts/overnight_gap_budget_canary_report.py`（按需，无 cron） | 只读结算器·实臂无回补对照 | 逐减仓事件取次日日K open，比较 actual remaining 与当晚 qty_before；成本仅真实退出腿费用+方向性滑点，缺费 ⇒ delta_net=NULL。输出默认 stdout，指定 --output 才原子写 JSON。与原 B4「次日回补+双腿成本」预注册口径分代，不混算、不改历史。 |

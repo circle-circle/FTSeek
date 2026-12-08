@@ -18,6 +18,7 @@ TERMINAL_STATUSES = frozenset({'FILLED_ALL', 'CANCELLED_ALL', 'CANCELLED_PART',
                                'FAILED', 'DISABLED', 'DELETED'})
 ACTIVE_STATUSES = frozenset({'UNSUBMITTED', 'WAITING_SUBMIT', 'SUBMITTING', 'SUBMITTED',
                              'FILLED_PART', 'CANCELLING_PART', 'CANCELLING_ALL'})
+SIM_GAP_CANARY_RULE_VERSION = 'sim-canary-20261208-v1'
 
 
 def number(value, *, positive=False):
@@ -167,31 +168,60 @@ class ExitLedger:
                 decision, limit_price, limit_timeout_s, now, session='RTH'):
         owner = dict(owner) if isinstance(owner, dict) else {}
         quantity = number(quantity, positive=True)
-        if (not quantity or quantity != number(owner.get('quantity'), positive=True)
+        partial = owner.get('exit_scope') == 'partial'
+        owned_quantity = number(owner.get('quantity'), positive=True)
+        reduce_quantity = number(owner.get('reduce_quantity'), positive=True) if partial else None
+        expected_quantity = reduce_quantity if partial else owned_quantity
+        if (not quantity or quantity != expected_quantity
                 or target_env not in ('sim', 'real') or direction not in ('LONG', 'SHORT')
                 or owner.get('direction') != direction or owner.get('symbol') != symbol
                 or not symbol or not str(account_id).isdigit() or int(account_id) <= 0
                 or owner.get('kind') not in ('trade', 'compensation')
+                or owner.get('exit_scope', 'full') not in ('full', 'partial')
                 or not owner.get('db_path') or not owner.get('entry_time')
                 or not number(owner.get('entry_price'), positive=True)
                 or not owner.get('source_type') or not isinstance(decision, dict)
                 or not decision.get('reason') or not isinstance(decision.get('metadata'), dict)):
             raise ValueError('exit_identity_invalid')
+        # RFC-225: 唯一部分减仓用途 = Playbook SIM 隔夜跳空预算。其他策略、
+        # REAL、compensation、全平伪装成 partial 均在券商 I/O 前拒绝。
+        if partial and (
+                target_env != 'sim' or owner.get('kind') != 'trade'
+                or owner.get('source_type') != 'PLAYBOOK_SIM'
+                or decision.get('reason') != 'OVERNIGHT_GAP_BUDGET_TRIM'
+                or session != 'RTH'
+                or owned_quantity is None or quantity >= owned_quantity):
+            raise ValueError('exit_partial_scope_invalid')
         owner['db_path'] = str(Path(owner['db_path']).resolve())
-        entry_id = str(owner.get('entry_order_id') or '').strip()
-        if entry_id:
-            close_key = 'entry:' + entry_id
-        elif owner.get('kind') == 'trade' and owner.get('trade_id') is not None:
-            close_key = f"trade:{owner['db_path']}:{owner['trade_id']}:{owner['entry_time']}"
-        elif (owner.get('kind') == 'compensation' and owner.get('instruction_id') is not None
-              and owner.get('execution_attempt') is not None):
-            close_key = (f"compensation:{owner['db_path']}:{owner['instruction_id']}:"
-                         f"{owner['execution_attempt']}:{owner['entry_time']}")
+        if partial:
+            prefix = (f"partial:{owner['db_path']}:{owner.get('trade_id')}:"
+                      f"{owner['entry_time']}:{SIM_GAP_CANARY_RULE_VERSION}:")
+            close_key = str(owner.get('close_key') or '')
+            try:
+                datetime.strptime(close_key[len(prefix):], '%Y-%m-%d')
+                valid_close_key = close_key.startswith(prefix) and len(close_key) == len(prefix) + 10
+            except ValueError:
+                valid_close_key = False
+            if not valid_close_key:
+                raise ValueError('exit_identity_key_mismatch')
         else:
-            raise ValueError('exit_identity_invalid')
+            entry_id = str(owner.get('entry_order_id') or '').strip()
+            if entry_id:
+                close_key = 'entry:' + entry_id
+            elif owner.get('kind') == 'trade' and owner.get('trade_id') is not None:
+                close_key = f"trade:{owner['db_path']}:{owner['trade_id']}:{owner['entry_time']}"
+            elif (owner.get('kind') == 'compensation' and owner.get('instruction_id') is not None
+                  and owner.get('execution_attempt') is not None):
+                close_key = (f"compensation:{owner['db_path']}:{owner['instruction_id']}:"
+                             f"{owner['execution_attempt']}:{owner['entry_time']}")
+            else:
+                raise ValueError('exit_identity_invalid')
         if owner.get('close_key') != close_key:
             raise ValueError('exit_identity_key_mismatch')
-        owner['quantity'] = quantity
+        if partial:
+            owner['reduce_quantity'] = quantity
+        else:
+            owner['quantity'] = quantity
         limit_price = number(limit_price)
         limit_timeout_s = number(limit_timeout_s)
         if (limit_price is None or limit_timeout_s is None
@@ -658,6 +688,12 @@ class ExitLifecycle:
                 session='RTH'):
         if target_env not in ('sim', 'real'):
             return held('exit_environment_invalid', owner=owner, decision=decision)
+        if isinstance(owner, dict) and owner.get('exit_scope') == 'partial' and (
+                target_env != 'sim' or owner.get('source_type') != 'PLAYBOOK_SIM'
+                or session != 'RTH'
+                or not isinstance(decision, dict)
+                or decision.get('reason') != 'OVERNIGHT_GAP_BUDGET_TRIM'):
+            return held('exit_partial_scope_invalid', owner=owner, decision=decision)
         if session not in ('RTH', 'ETH'):
             return held('exit_session_invalid', owner=owner, decision=decision)
         if session == 'ETH' and (target_env != 'sim' or number(limit_price, positive=True) is None):

@@ -21,6 +21,7 @@
 | RFC-223 组合风控 Phase 0 | 一次性对账+owner契约；生产实施另批 | 已裁账户级3%/SIM-LIVE一致、Playbook纳入计量和停新；当前未改阈值/执行码 |
 | RFC-224 Playbook RTH 边界 | **已实施**；下一AFTER_HOURS自然窗复核 | OVERNIGHT真实拦截、force不绕过、fail-close、不影响EXT/LIVE/退出链；复核§6核心有效；A1代际边界注/A2评估器窗过滤+污染隔离/M1可复跑凭据已落地(用户「全部」,DEB-20261204-blackout-shadow-window-pollution) |
 | fee_gate 层 2 | **12-05 执行已批准的 staged 停 cron** | 核六面引用→停45/47两行→观察一周；数据/代码暂留，生产fee_gate不动 |
+| RFC-225 SIM 隔夜跳空预算 0.15% 实臂 canary | **首个自然窗 12-09 04:40–04:50 CST**；验收成交回执/remaining/下一 tick 幂等/原退出链；实臂报告按需跑 `scripts/overnight_gap_budget_canary_report.py` | **12-08 15:14激活、15:45最终代码重启**，MainPID38540、冒烟8/8、当前3仓数量不变、未结算出场0；仅PLAYBOOK_SIM部分减仓，不自动全平/不次日回补/不触REAL；独立复核F1–F9已返修，234 passed；经济改善未验证；回滚=env置0+重启+冒烟 |
 | GC P4 资源治理方案 | 仅低峰评估非生产dev资源上限/迁出/扩容 | P3已关闭；保留生产Hermes，不擅杀进程，具体运维变更另给回滚 |
 
 ### B. 待用户一次性裁决（agent 不自动执行）
@@ -34,6 +35,13 @@
 11 月 §5 待结算；旧 12-21「MAT vs EXT」固定竞争日程；EXT RFC-220 待签/待实施；M3 专用入场追价 bps 落库；OpenD/SDK 升级；财报夜门及该 C17 复活路径；第 N 夜日结；RFC-188 仪器与首轮自然验收；TCA 首次日结；隔夜对冲 Part A；已入库旧 push/merge。2026-12-04 新增关闭：C10 历史补库、capital full 付费回放、GC P3、eod_depth/S1/risk-size 前瞻转正路径；QCOM EXT 黑名单已激活，fee_gate 仅待 12-05 已批准执行窗。完整后续凭据见 `docs/debates/DEB-20261204-historical-debt-and-task-cleanup-audit.md`。
 
 ---
+
+## 2026-12-08 · 【用户「同意…当前SIM模拟交易模式，可以分析和落地方案逻辑」】RFC-225 隔夜跳空预算 SIM 实臂已激活；独立复核返修后234绿，经济效果待自然窗
+
+- **结论**：针对“小赢输大”，只落地一个变量——RTH收盘前20–10min，PLAYBOOK_SIM 每仓 `qty×实时价×跳空q99 > SIM权益×0.15%` 时经 durable Playbook 出场链部分减至预算内。DA/EXT入场、方向、SL/BE/trailing、ACB 5%、REAL/手动仓均不变；不自动全平、不次日回补。首窗=12-09 04:40–04:50 CST，实臂与原B4回补型影子分代不混算。
+- **凭据**：新 `app/playbook/overnight_gap_budget.py`、`scripts/overnight_gap_budget_canary_report.py`、`tests/playbook/test_overnight_gap_budget_canary{,_report}.py`；改 exit_lifecycle/pipeline/exit_monitor/close_flow/position_sync、LEDGER；`docs/decisions/RFC-225-sim-overnight-gap-budget-canary.md`＋`docs/debates/DEB-20261208-sim-overnight-gap-budget-canary.md`。提交=本次RFC-225提交。激活前真实库+假券商dry-run仅捕获 AMZN trim11/GOOG trim6、ASML0，零订单。
+- **验证**：独立审查F1同步竞态/F2最终ACK重放/F3身份归一化+F4影子污染/F5热循环/F7费用重复均返修并复验；部署门 **234 passed**，最终聚焦48 passed。15:14 CST首次激活、15:45最终代码重启 MainPID38540/NRestarts0、冒烟 **8/8**；进程目标env=1，AMZN21/ASML1/GOOG13不变，trade_records1331/max_id2000，exit_intents507全BOOKED/在途0，启动段journal err0。棘轮仍3既有红：except931>897、pipeline3842>3700、position_sync W6 15>14；本批新文件W4清零、pipeline维持3842、未调基线。
+- **未验证/下一步**：尚无真实canary成交或经济改善证据。首窗逐仓核 allowed/trim/fill/remaining/下一tick无重复单/原SL继续；次日跑无回补实臂报告。MARKET终态短量沿用既有HELD人工复核；预算需全平或单股仓不执行。回滚=`.env.us OVERNIGHT_GAP_BUDGET_SIM_CANARY=0`+`systemctl restart ftseek-us`+冒烟，历史减仓不反向补仓。**最后更新：2026-12-08。**
 
 ## 2026-12-04 · 【用户「全部」批准】RFC-224/158 整批 commit+push＋复核三建议 A1/A2/M1 全落地：评估器窗过滤去污染（影子差分实证）、注册表代际边界注、M1 可复跑凭据；原始 jsonl 不改写、未重启
 

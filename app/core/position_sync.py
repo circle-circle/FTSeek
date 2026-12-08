@@ -480,6 +480,27 @@ def upsert_external_close_trade_record(
         (symbol, direction),
     ).fetchone()
     if open_trade:
+        # RFC-225: 外部平仓只观察到 remaining；若此前有 canary 减仓，恢复原交易
+        # 数量并合并 gross/加权 exit。外部路径没有完整费用证据，fees/net 不伪造。
+        _cols = {r[1] for r in conn.execute("PRAGMA table_info(trade_records)")}
+        if "metadata_json" in _cols:
+            _meta_row = conn.execute(
+                "SELECT metadata_json,entry_price FROM trade_records WHERE id=?",
+                (open_trade[0],)).fetchone()
+            try:
+                _meta = json.loads(_meta_row[0] or "{}")
+            except (TypeError, ValueError):
+                _meta = {}
+            from app.playbook.overnight_gap_budget import combine_close_values
+            _combined = combine_close_values(
+                _meta, float(quantity), float(exit_price), float(realized_pnl), None,
+                entry_price=float(_meta_row[1]), direction=direction,
+                trade_date=str(entry_time)[:10], current_fee_breakdown=None)
+            if _combined is not None:
+                quantity = _combined["original_qty"]
+                exit_price = _combined["exit_price"]
+                realized_pnl = _combined["gross"]
+                pnl_pct = realized_pnl / (float(_meta_row[1]) * quantity)
         conn.execute(
             "UPDATE trade_records SET exit_price=?, exit_time=?, quantity=?, "
             "realized_pnl=?, pnl_pct=?, exit_reason='external_close', "

@@ -3351,7 +3351,7 @@ def _book_playbook_exit_result(dual, result, conn=None):
     intent_id = result["exit_intent_id"]
     price = number(result.get("filled_price"), positive=True)
     qty = number(result.get("dealt_qty"), positive=True)
-    if not intent_id or price is None or qty != number(owner["quantity"], positive=True):
+    if not intent_id or price is None or qty is None or qty != number(owner.get("reduce_quantity", owner["quantity"]), positive=True):
         raise ValueError("exit fill evidence incomplete")
     owned_connection = conn is None
     if owned_connection:
@@ -3402,6 +3402,25 @@ def _book_playbook_exit_result(dual, result, conn=None):
         if confirmed_at is None:
             raise ValueError("exit confirmation time missing")
         closed_at = datetime.fromtimestamp(confirmed_at, _now_et()).isoformat()
+        if owner.get("exit_scope") == "partial":
+            # RFC-225: 仅 SIM 隔夜预算减仓。原仓保留 remaining，不能进入全平落账器；
+            # 已成交但 ACK 失败时按 intent 事件幂等返回，随后仍必须完成 ACK。
+            from app.playbook.overnight_gap_budget import book_partial_reduction, load_exit_fill_legs
+            exit_fill_legs = load_exit_fill_legs(dual, intent_id, logger)
+            booked = book_partial_reduction(
+                conn, owner=owner, decision=decision, intent_id=intent_id,
+                price=price, qty=qty, confirmed_at=confirmed_at,
+                exit_fill_legs=exit_fill_legs, logger=logger)
+            if booked:
+                _clear_close_fail_state(owner["symbol"])
+                logger.info(
+                    "[playbook] 隔夜跳空预算减仓已落账 trade=%s symbol=%s "
+                    "trim=%s remaining=%s intent=%s",
+                    owner["trade_id"], owner["symbol"], qty,
+                    number(owner["quantity"], positive=True) - qty, intent_id)
+            if not dual.acknowledge_close(intent_id, receipt):
+                logger.error("[playbook] partial receipt acknowledgement pending: %s", intent_id)
+            return 0
         booked = _close_trade_record(
             conn, owner["trade_id"], price, exit_reason, pnl, pnl / (entry * qty),
             decision.get("holding_hours", 0.0), inst_id=owner.get("instruction_id"),

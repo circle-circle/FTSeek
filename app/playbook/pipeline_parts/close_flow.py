@@ -95,6 +95,13 @@ def _close_trade_record(
             from pathlib import Path
             if not isinstance(exit_owner, dict):
                 raise ValueError("exit owner identity is required")
+            # Receipt replay must precede the mutable current-quantity comparison:
+            # RFC-225 final close restores original quantity after combining partials.
+            if _meta.get("exit_intent_id") == exit_intent_id and _tr[7] and _tr[8] is not None:
+                if exit_owner.get("trade_id") != trade_id:
+                    raise ValueError("exit receipt trade identity mismatch")
+                conn.rollback()
+                return False
             _expected = {
                 "trade_id": trade_id, "entry_time": _tr[3], "entry_price": _tr[2],
                 "quantity": _tr[4], "source_type": _tr[5],
@@ -113,9 +120,6 @@ def _close_trade_record(
             _entry_order = conn.execute("SELECT futu_order_id FROM trade_records WHERE id=?", (trade_id,)).fetchone()[0]
             if str(_entry_order or "") != str(exit_owner.get("entry_order_id") or ""):
                 raise ValueError("exit owner entry order identity mismatch")
-            if _meta.get("exit_intent_id") == exit_intent_id and _tr[7] and _tr[8] is not None:
-                conn.rollback()
-                return False
         if _meta.get("exit_intent_id"):
             raise ValueError("exit intent receipt conflict")
         if _tr[7] or _tr[8] not in (None, 0, 0.0):
@@ -339,6 +343,36 @@ def _close_trade_record(
         except Exception as _fee_err:
             logger.debug(f"[_close_trade_record] 费用估算失败 trade_id={trade_id}: {_fee_err}")
 
+        # RFC-225: 原仓可能已在收盘前做过一次或多次 SIM 跳空预算减仓。
+        # 最终平仓仍只保留一笔原交易：合并各减仓腿的毛盈亏、费用与加权出场价，
+        # 同时把 quantity 恢复为原始入场数量。owner/open_positions 的身份校验仍用
+        # 上方读出的减仓后 current quantity，避免用原始数量覆盖或误删他人仓位。
+        _analytics_qty = float(_tr[4] or 0) if _tr is not None else 0.0
+        _partial_original_qty = None
+        if _tr is not None and _meta_parse_ok:
+            from app.playbook.overnight_gap_budget import combine_close_values
+            _combined = combine_close_values(
+                _meta, float(_tr[4] or 0), float(exit_price or 0), float(pnl or 0), _fees_total,
+                entry_price=float(_tr[2]), direction=str(_tr[1]),
+                trade_date=str(_tr[3])[:10],
+                current_fee_breakdown=_meta.get("fee_breakdown"))
+            if _combined is not None:
+                _partial_original_qty = _combined["original_qty"]
+                _analytics_qty = _partial_original_qty
+                exit_price = _combined["exit_price"]
+                pnl = _combined["gross"]
+                _fees_total = _combined["fees"]
+                if _combined.get("fee_totals") is not None:
+                    _meta["fee_breakdown"]["combined_original_order"] = _combined["fee_totals"]
+                pnl_pct = pnl / (float(_tr[2]) * _partial_original_qty)
+                if isinstance(_meta.get("exit_telemetry"), dict):
+                    _meta["exit_telemetry"].update({
+                        "exit_price": round(float(exit_price), 4),
+                        "pnl_pct": round(pnl_pct * 100, 4),
+                        "partial_reductions_combined": True,
+                    })
+                    _meta_dirty = True
+
         # 2026-08-21 (用户裁"落"): BE 出场分类标签 be_exit_class — 解决"保本名义亏损"歧义.
         #   8/1-8/21 47 笔 SL_BREAKEVEN 实证三分: 净正 17 / 瀑布坠穿 6 (-$85) / 贴线滑点残差 24.
         #   GAP = 触发时价格已坠穿保本线 ≥5bp (两次轮询缝里的瀑布, 砍掉的是坠落本身, 机制无误);
@@ -449,12 +483,15 @@ def _close_trade_record(
             _closed_row = conn.execute(_sql_old, _params_old)
         if _closed_row.rowcount != 1:
             raise ValueError("exit owner row is no longer open")
+        if _partial_original_qty is not None:
+            conn.execute("UPDATE trade_records SET quantity=? WHERE id=?",
+                         (_partial_original_qty, trade_id))
         # 2026-07-30 (DEB-fee-net-pnl): 净额列跟随主 UPDATE 落库 — pnl_net = 毛 - 估算费;
         #   三态只升不降 (broker/reconciled 不被 est 覆盖); 旧库/测试库无列 → 静默跳过。
         if _fees_total is not None:
             try:
                 _net_pnl = round(round(pnl, 2) - _fees_total, 2)
-                _fee_notional = float(_tr[2] or 0) * float(_tr[4] or 0)
+                _fee_notional = float(_tr[2] or 0) * _analytics_qty
                 _net_pnl_pct = (
                     round(_net_pnl / _fee_notional, 4)
                     if _fee_notional > 0 else None
@@ -475,7 +512,7 @@ def _close_trade_record(
         try:
             # #6: 复用 _tr (原此处独立 SELECT entry_price/quantity)
             if _tr is not None:
-                _notional = float(_tr[2] or 0) * float(_tr[4] or 0)
+                _notional = float(_tr[2] or 0) * _analytics_qty
                 _mfe_usd = round(_mfe_pct / 100.0 * _notional, 2)
                 _mae_usd = round(_mae_pct / 100.0 * _notional, 2)
         except Exception:
@@ -491,7 +528,9 @@ def _close_trade_record(
             #   8/1-8/20 实测 125 笔中 23 笔假盈利, 毛胜率虚高 18pp. pnl_net 已在本函数算出
             #   (_fees_total); 费用估算失败→回退毛判定 (fail-open, 不阻断). instruction.pnl 语义
             #   从此=净, 下游周报/推送/因子分析/Obsidian 自动继承, 无需逐处改.
-            _inst_pnl, _inst_pnl_pct = _net_pnl_pair(pnl, pnl_pct, _fees_total, _tr)
+            _analytics_tr = (_tr[:4] + (_analytics_qty,) + _tr[5:]
+                             if _tr is not None else None)
+            _inst_pnl, _inst_pnl_pct = _net_pnl_pair(pnl, pnl_pct, _fees_total, _analytics_tr)
             _outcome = "void" if _is_ghost else ("win" if _inst_pnl > 0 else "loss")
             # 2026-07-16 P0 修复: 幂等条件加入 'void', 防止已标 void 的幽灵仓被重复处理.
             #   旧逻辑 WHERE outcome NOT IN ('win','loss') — void 不在排除列表 →
@@ -736,7 +775,7 @@ def _close_trade_record(
                     direction=_tr[1] or "LONG",
                     entry_price=float(_tr[2] or 0),
                     exit_price=exit_price,
-                    quantity=int(_tr[4] or 0),
+                    quantity=int(_analytics_qty),
                     entry_time=_tr[3] or now_iso,
                     exit_time=now_iso,
                     peak_price=_peak_price,

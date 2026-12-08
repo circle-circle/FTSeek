@@ -617,6 +617,51 @@ def monitor_playbook_exits(
                 if abs(current_price - entry_price) / entry_price > 0.15:
                     continue  # 价格异常跳过 (2026-07-02: 50%→15%, 50%让巨亏/巨盈仓位失保护)
 
+                # RFC-225 · 用户 2026-12-08 批准「SIM 可以分析和落地方案逻辑」:
+                # 收盘前 20–10min 才把超过权益 0.15% q99 跳空预算的 SIM 仓减到预算内。
+                # SL/MOM 硬退出已在上方优先；本钩子只减少数量，不改任何退出阈值。
+                # 下单或挂起后本轮 continue，下一循环重新读取 remaining，杜绝旧 qty 二次平仓。
+                try:
+                    from app.playbook.overnight_gap_budget import (
+                        enabled as _og_enabled, request_trim as _og_request_trim)
+                    _og_result = None
+                    _og_dual = None
+                    if _og_enabled():
+                        from app.execution.dual_broker import get_dual_broker as _og_get_dual
+                        _og_dual = _og_get_dual()
+                        _og_result = _og_request_trim(
+                            dual=_og_dual, db_path=db_path, row=r, meta=meta,
+                            current_price=current_price, now_et=now_et,
+                            minutes_to_close=minutes_to_close)
+                except Exception as _og_err:
+                    _og_warned = getattr(monitor_playbook_exits, "_og_warned", set())
+                    _og_key = (symbol, now_et.date().isoformat(), str(_og_err))
+                    if _og_key not in _og_warned:
+                        if len(_og_warned) > 512:
+                            _og_warned.clear()
+                        _og_warned.add(_og_key)
+                        monitor_playbook_exits._og_warned = _og_warned
+                        logger.warning(
+                            "[playbook] 隔夜跳空预算减仓未执行 symbol=%s: %s",
+                            symbol, _og_err, exc_info=True)
+                else:
+                    if _og_result is not None and _og_result.get("exit_intent_id"):
+                        _book_playbook_exit_result(_og_dual, _og_result, conn)
+                        continue
+                    if _og_result is not None:
+                        # 未创建 intent 的 BLOCKED/identity error 不冻结正常规则链。
+                        _og_warned = getattr(monitor_playbook_exits, "_og_warned", set())
+                        _og_key = (symbol, now_et.date().isoformat(),
+                                   "no_intent", _og_result.get("error"))
+                        if _og_key not in _og_warned:
+                            if len(_og_warned) > 512:
+                                _og_warned.clear()
+                            _og_warned.add(_og_key)
+                            monitor_playbook_exits._og_warned = _og_warned
+                            logger.warning(
+                                "[playbook] 隔夜跳空预算请求未建立 intent symbol=%s error=%s",
+                                symbol, _og_result.get("error"))
+
                 # cohort B skip 判定 (RFC-130 2026-10-03: SIM/LIVE 同语义, 原 LIVE env 门已退役)
                 _cohort = meta.get("cohort", "A")
                 _src = r["source_type"]
