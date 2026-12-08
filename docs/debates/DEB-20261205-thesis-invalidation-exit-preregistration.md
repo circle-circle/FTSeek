@@ -111,3 +111,25 @@ PULLBACK_LIMIT 可判定子集（覆盖仅 33.9%：45 票白名单外 95 仓无 
 ### 8.4 凭据 / 回滚
 - 产物：`/tmp/thesis_dead_alive_1205/`、`/tmp/thesis_invalidation_paired_1205/`（per_trade 明细 + result.json + measure 脚本）。生产判定 import `app/playbook/pullback_failure.py`（R10/R11），fee parity 通过。
 - 回滚：纯只读 + .md，`git revert` 本 DEB 即可，无服务/数据回滚。
+---
+
+## 9. 执行记录（2026-12-08 · 用户「同意」保守组合：record-only 前瞻攒样＋覆盖审计先行，白名单扩张暂缓）
+
+### 9.1 裁决与实施
+- 用户对本 DEB 待裁项批**保守组合**：①批准 record-only 前瞻攒样；②覆盖审计先行（只读）；③白名单扩张**暂缓**，等审计结果另裁；上线门不放宽（五门读前写死＋独立前瞻 n≥120/≥20 ET 日＋用户另裁）。
+- 新 `scripts/settle_thesis_invalidation_forward.py`：cohort=PULLBACK_LIMIT ∧ **trade_date>=2026-12-09（FORWARD_START 预注册冻结）** ∧ clean ∧ 已平 ∧ pnl_net 已知（缺费不填零，剔出单列）；判定=生产纯函数 `pullback_failure.evaluate_pullback`（R10/R11），known_at=fill 后第二根完整 5m end+1min（不时间穿越）；A=实际 vs B=FAILED_RECLAIM 下一根 1m 开盘+3bps 不利滑点 / WAIT 持到 planned SL 触碰或实际退出先到者；费用同尺 `estimate_round_trip`，parity $0.02；五门/verdict 逐字实现 §3.3（KEEP_SAMPLING/FIDELITY_FAIL/PASS_FOR_USER_ADJUDICATION/NOT_WORTH/INCONCLUSIVE）。**12-05 历史配对（§8 INCONCLUSIVE）只作假设生成，与前瞻窗不混算**（同 RFC-220 era 分段先例）。
+- 接线：registry `thesis_invalidation_forward`（与 thesis_management_shadow 分工＝机制/覆盖率 vs 退出经济 paired Δ，复用 RFC-213 轴不新增实验槽）＋cron `56 6 * * 2-6`（flock+timeout 900，备份 /tmp/crontab-20261208-pre-b1-thesis-forward.txt）＋`.env.us THESIS_INVALIDATION_FORWARD=1`＋台账 §14。零下单/零交易DB写/零推送/零模型券商调用，mode=ro+query_only；独立 cron 每轮现读 env，**未重启**。
+
+### 9.2 覆盖审计首读（45 日窗 2026-10-24 起，只读实测）
+- 130 闭仓（另 3 未平不计）：**judgeable MAIN 52（40.0%）**；NO_BAR 28（24 票在 45 文件白名单外：ABNB/AMD/AMT/APH/APP/DPC/DYN/EL/ELV/FLGT/FTNT/GFL/HOOD/MPWR/NEM/NTES/NXPI/PANW/RCL/SKHY/STX/TJX/TTEK/WING）；追价 plan_gap>1% ABSTAIN 50（**结构性排除**，非覆盖问题，白名单扩张救不了）；EXCLUDE_OTHER 0；net_unknown 0。
+- 解读：目标人群（非追价）内覆盖 52/80=65%；§8 的 33.9% 是含追价分母口径。白名单扩 24 票可把 no_bar 段纳入，但**选择偏差风险**（白名单票 vs 全体）与 API 配额成本须权衡 ⇒ 扩张与否留用户另批，本批不动白名单。
+- 产物 `data/shadow/thesis_invalidation_forward/coverage_audit.json`。
+
+### 9.3 前瞻首读与验证
+- 首读 n=0/days=0 ⇒ **KEEP_SAMPLING**（窗 >=12-09，今日 12-08 无窗内样本＝预期正常态，同 B4/RFC-220 窗前先例）；预注册常量测试锁死（`test_prereg_constants_frozen`）。
+- `pytest tests/test_thesis_invalidation_forward.py` **12 passed**（era 分段/缺费剔除/不时间穿越/早退滑点/WAIT 两路径/parity/覆盖分类/幂等/判据冻结）；守卫合并（台账 10＋判据出处＋可见性＋compound distinct＋intent 唯一 16）**43+16 passed**。
+- 回滚=注释 cron 行＋`.env.us THESIS_INVALIDATION_FORWARD=0`（无需重启），产物留档。
+
+### 9.4 未验证 / 下一步
+- 自然样本积累（首个窗内交易日 12-09；死论点事件稀少，n≥30∧≥10 ET 日须数周）；经济结论未证（§8 方向利好但误杀 14.29% 门未过，攒样正是看它能否收敛）；1m 收盘近似非 tick 真值；组合容量/并发/借券费未验。
+- 下一机械点：每日 06:56 CST cron 自动结算；白名单扩张裁决等用户（输入=§9.2 审计）；五门过后再立独立前瞻确认批（n≥120/≥20 ET 日）＋用户另裁才谈上线。

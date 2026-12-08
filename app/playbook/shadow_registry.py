@@ -4669,6 +4669,40 @@ REGISTRY: list[ShadowItem] = [
               "第二切片 PULLBACK_LIMIT EOD 论点复核须另裁，不与本项同批扩展。",
     ),
     ShadowItem(
+        id="thesis_invalidation_forward",
+        name="B1 论点失效退出前瞻攒样 paired Δ (record-only, DEB-20261205-thesis-invalidation)",
+        status=ShadowStatus.OBSERVING,
+        description="用户 2026-12-08「同意」批准 record-only 前瞻攒样＋覆盖审计 (白名单扩张暂缓)。"
+                    "cohort=PULLBACK_LIMIT ∧ trade_date>=2026-12-09 (前瞻窗, 12-05 历史配对 "
+                    "INCONCLUSIVE 只作假设生成不混算) ∧ clean ∧ 已平 ∧ pnl_net 已知 (缺费不填零)。"
+                    "判定=生产纯函数 pullback_failure.evaluate_pullback (R10/R11), known_at=fill 后"
+                    "第二根完整 5m end+1min 不时间穿越; A=实际退出 vs B=FAILED_RECLAIM 下一根 1m "
+                    "开盘+3bps 不利滑点早退 / WAIT 持到 planned SL 触碰或实际退出先到者; "
+                    "费用同尺 estimate_round_trip, parity 门 $0.02。零下单/零交易DB写/零推送/"
+                    "零模型券商调用, 交易库 mode=ro+query_only。",
+        data_path="data/shadow/thesis_invalidation_forward/latest.json",
+        config_key=None,
+        min_n=30,
+        count_mode="json_key:summary.n_pairs",
+        graduation_criteria="预注册五门 (DEB §3.3 读前写死): ①B avgL/左尾(<−$100/worst5)较A下降 "
+                            "②右尾(>+$50/top5)不减∧赢家保留率≥90%(误杀≤10%) ③ΣΔ_net>0∧日聚类CI80下界>0"
+                            "∧|mean|>MDE80 ④0bps/剔最大单笔/剔最大日/前后半窗同向 ⑤n≥30独立仓∧≥10 ET日。"
+                            "全过⇒PASS_FOR_USER_ADJUDICATION; ΣΔ≤0∧CI80上界<0⇒NOT_WORTH; 其余INCONCLUSIVE; "
+                            "n/日不足⇒KEEP_SAMPLING; parity破⇒FIDELITY_FAIL。上线另须独立前瞻 "
+                            "n≥120/≥20 ET日＋用户另裁, 不自动部署、不换阈值救参。",
+        eval_script="scripts/settle_thesis_invalidation_forward.py",
+        eval_on_demand=True,
+        created="2026-12-08",
+        notes="写方=本脚本 (--coverage-audit 出覆盖审计); 环境开关 THESIS_INVALIDATION_FORWARD 缺省 false, "
+              "cron 56 6 * * 2-6 Asia/Shanghai (ET 17:56, 日K/1m 缓存就绪后)。"
+              "回滚=注释 cron 行+.env.us 置0, 每轮现读无需重启。"
+              "与 thesis_management_shadow 分工: 后者=机制/覆盖率观测 (KR4 名额), 本项=退出经济 paired Δ "
+              "前瞻证据 (复用 RFC-213 轴, 不新增实验槽); 共用同一判定纯函数, 判据/cohort 互不消费。"
+              "覆盖审计首读 (45日窗): 130 闭仓 judgeable 40.0% (52), no_bar 28 (24票在白名单外), "
+              "追价 plan_gap>1% ABSTAIN 50 (结构性排除非覆盖问题) ⇒ 白名单扩张裁决输入, 须用户另批。"
+              "1m bar 收盘近似非 tick 真值; 组合容量/并发/借券费未验。",
+    ),
+    ShadowItem(
         id="post_ca4487",
         name="post_ca4487 清洁观测窗 (KR1 换版后, DEB-20261009 §28.11)",
         status=ShadowStatus.OBSERVING,
