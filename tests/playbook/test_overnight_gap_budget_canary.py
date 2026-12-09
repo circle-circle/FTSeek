@@ -491,3 +491,21 @@ def test_remaining_trade_without_intent_event_fails_closed(tmp_path):
     with pytest.raises(ValueError, match="trade quantity conflict"):
         _book_playbook_exit_result(_dual(), result, conn=conn)
     conn.close()
+
+
+def test_booked_position_never_trims_again_on_later_day(tmp_path, monkeypatch):
+    conn = _schema(tmp_path / "lifetime-once.db")
+    assert _book_playbook_exit_result(_dual(), _partial_request(conn), conn=conn) == 0
+    row = _row(conn)
+    meta = json.loads(row["metadata_json"])
+    monkeypatch.setenv(og.ENV_FLAG, "1")
+    dual = SimpleNamespace(close_position=MagicMock())
+    # 日期、行情和权益即使变化，已有 BOOKED/events 的原仓也不得再次进入计算/下单。
+    result = og.request_trim(
+        dual=dual, db_path=conn.execute("PRAGMA database_list").fetchone()[2],
+        row=row, meta=meta, current_price=80.0,
+        now_et=datetime(2026, 12, 10, 15, 40, tzinfo=ET), minutes_to_close=15,
+        kline_path=tmp_path / "not-needed.json")
+    assert result is None
+    dual.close_position.assert_not_called()
+    conn.close()

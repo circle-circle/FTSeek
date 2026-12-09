@@ -461,7 +461,7 @@ class TestGetDailyKlineGate:
 
         class Ctx:
             def request_history_kline(self, **kw):
-                return -1, None, "获取历史K线频率太高，请求失败，每30秒最多60次。"
+                return -1, "获取历史K线频率太高，请求失败，每30秒最多60次。", None
 
         provider._quote_ctx = Ctx()
         import logging
@@ -469,6 +469,30 @@ class TestGetDailyKlineGate:
             out = provider.get_daily_kline("US.MSI", count=30)
         assert out is None
         assert "频率太高" in caplog.text
+
+    def test_historical_quota_failure_is_not_retried_and_real_error_is_logged(
+            self, provider, caplog, monkeypatch):
+        """第二返回值才是错误正文；7日额度耗尽不得再2s退避+第二次请求。"""
+        provider._daily_disk_loaded = True
+        provider._daily_disk_next_probe = float("inf")
+        provider._daily_disk_save = lambda *args, **kwargs: None
+        calls = []
+        raw = "历史K线额度不足，请求失败（已用正股额度：300/300）。额度会在7天后全部释放。"
+
+        class Ctx:
+            def request_history_kline(self, **kw):
+                calls.append(kw)
+                return -1, raw, None
+
+        self._make_live(provider, time.time(), Ctx())
+        sleeps = []
+        monkeypatch.setattr(time, "sleep", lambda s: sleeps.append(s))
+        import logging
+        with caplog.at_level(logging.WARNING):
+            out = provider.get_daily_kline("US.QUOTA", count=30)
+        assert out is None and len(calls) == 1
+        assert sleeps == []
+        assert "300/300" in caplog.text and "取消退避重试" in caplog.text
 
     def test_daily_retry_reserves_quota_for_each_physical_request(self, provider, monkeypatch):
         """首次与退避重试各对应一次配额预占，不能两次请求只记一次账。"""

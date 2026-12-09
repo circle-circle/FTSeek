@@ -38,6 +38,7 @@ from futu import CurKlineHandlerBase
 from app.utils.symbol_utils import to_dotted_class_share
 from app.data.quote_cache_policy import DATA_CACHE_PUBLICATION_ALLOWED
 from app.data.daily_kline_shared import get_daily_disk_state
+from app.data.kline_error_policy import classify_kline_error
 
 logger = logging.getLogger("ftseek_us.futu_lv3")
 
@@ -2151,21 +2152,30 @@ class FutuLV3Provider:
             #   60/30s 窗口只是近似 ⇒ 应用侧放行也可能被 OpenD 拒)。单次退避重试,
             #   避免一次抖动就把日K永久推到 TwelveData (口径不同 + 更慢)。
             if ret != 0:
-                time.sleep(2.0)
-                # 第二次物理请求必须重新预占全局配额；symbol=None 只跳过单标的冷却，
-                # 保留既有 2s 单次退避语义。窗口满则放弃重试并走既有缓存降级。
-                if self._wait_kline_quota():
-                    ret, data, _err = self._quote_ctx.request_history_kline(
-                        code=futu_symbol,
-                        ktype=KLType.K_DAY,
-                        max_count=max(count + 10, 320),
-                        start=_start,
-                        end=_end,
+                # 第三返回值是 page_req_key，不是错误正文；错误字符串在 data。
+                # 兼容旧fake/其他适配器才回落第三值，避免生产日志永远 msg=None。
+                error_text = data if isinstance(data, str) else _err
+                if classify_kline_error(error_text) == "quota":
+                    logger.warning(
+                        f"[FutuLV3·DailyK] {symbol} 历史K线额度耗尽，取消退避重试，"
+                        f"走缓存/Router备用源: {error_text}"
                     )
-                    if ret == 0:
-                        logger.info(f"[FutuLV3·DailyK] {symbol} 退避重试成功")
                 else:
-                    logger.warning(f"[FutuLV3·DailyK] {symbol} 退避后配额仍满，跳过重试")
+                    time.sleep(2.0)
+                    # 第二次物理请求必须重新预占全局配额；symbol=None 只跳过单标的冷却，
+                    # 保留既有 2s 单次退避语义。窗口满则放弃重试并走既有缓存降级。
+                    if self._wait_kline_quota():
+                        ret, data, _err = self._quote_ctx.request_history_kline(
+                            code=futu_symbol,
+                            ktype=KLType.K_DAY,
+                            max_count=max(count + 10, 320),
+                            start=_start,
+                            end=_end,
+                        )
+                        if ret == 0:
+                            logger.info(f"[FutuLV3·DailyK] {symbol} 退避重试成功")
+                    else:
+                        logger.warning(f"[FutuLV3·DailyK] {symbol} 退避后配额仍满，跳过重试")
 
             if ret == 0 and data is not None and len(data) > 0:
                 klines = []
@@ -2229,8 +2239,11 @@ class FutuLV3Provider:
                         self._daily_disk_save()
                 return klines[-count:]
             else:
-                # 2026-08-27: 透出 OpenD retMsg (此前 `_` 吞掉 → 频控/权限/无数据都只见 "ret=-1", 病灶查了10天)
-                logger.warning(f"[FutuLV3·DailyK] {symbol} 日K线获取失败: ret={ret} msg={_err}")
+                # 2026-08-27: 透出 OpenD retMsg；实际错误字符串在第二返回值 data，
+                # 第三值是 page_req_key（旧日志 msg=None 的错位根因）。
+                logger.warning(
+                    f"[FutuLV3·DailyK] {symbol} 日K线获取失败: ret={ret} "
+                    f"msg={data if isinstance(data, str) else _err}")
                 # [DEB-20261202 C3] 从未成功标的累计 strikes → 达阈值冷却 (镜像 get_kline
                 #   2026-10-29)。曾成功标的失败不在此计数: 日K路径不触发 force_reconnect
                 #   (避免重连风暴), 断线判据仍由分钟K路径独掌; 这里只冷却数据面缺口。

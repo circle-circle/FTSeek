@@ -63,3 +63,19 @@ def test_unrelated_stderr_noise_does_not_hijack():
     got = pdb._pick_refresh_summary(stderr, SDK_STDOUT)
     assert "[日K刷新]" not in got and "RuntimeError" not in got
     assert "on_disconnect" in got  # 退回 stdout 末行
+
+
+def test_step0_uses_shared_cron_gate(monkeypatch):
+    """P0复核：pangan不得裸CLI绕开quota状态；必须带--cron复用同一执行门。"""
+    calls = []
+
+    class Result:
+        returncode = 0
+        stderr = ""
+        stdout = ""
+
+    monkeypatch.setattr(pdb.subprocess, "run",
+                        lambda args, **kwargs: calls.append((args, kwargs)) or Result())
+    pdb.step0_daily_increment()
+    assert len(calls) == 1 and "--cron" in calls[0][0]
+    assert calls[0][1]["env"]["PYTHONPATH"] == str(pdb.ROOT)

@@ -20,7 +20,7 @@
 - 预算：`qty × current_price × gap_q99 ≤ 0.0015 × capital_state(trade_env=1).current_equity`。
 - 超限时：`allowed_qty=floor(budget/(price×q99))`，减少 `qty-allowed_qty`。
 - **只允许部分减仓**：若预算为 0 股或减仓数等于全仓，本 canary 不自动全平，拒绝执行并告警。
-- 同一交易每 ET 日至多一次；使用 RTH 市价腿和 durable exit ledger。已有未结算出场意图时，由 symbol busy/恢复流程串行化，不并发下单。
+- **2026-12-09 用户收紧**：同一笔原交易**整个生命周期至多一次**，不是每日一次；已有 BOOKED/events 后跨日永久跳过。新开仓是另一笔交易，仍可最多一次。使用 RTH 市价腿和 durable exit ledger。已有未结算出场意图时，由 symbol busy/恢复流程串行化，不并发下单。
 
 ## 3. 执行与簿记契约
 

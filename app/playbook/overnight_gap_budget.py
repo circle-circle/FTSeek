@@ -397,14 +397,16 @@ def book_partial_reduction(conn, *, owner: Dict[str, Any], decision: Dict[str, A
 def request_trim(*, dual, db_path: str, row: Dict[str, Any], meta: Dict[str, Any],
                  current_price: float, now_et: datetime, minutes_to_close: int,
                  kline_path: Path = DEFAULT_KLINE) -> Optional[Dict[str, Any]]:
-    """在收盘前窗口请求一次 SIM 部分减仓；None=本轮无动作。"""
+    """每笔原交易生命周期最多请求一次 SIM 部分减仓；None=无动作。"""
     if not enabled() or row.get("source_type") != "PLAYBOOK_SIM" or not row.get("decision_id"):
         return None
     if not TRIM_MINUTES_TO_CLOSE_MIN <= minutes_to_close <= TRIM_MINUTES_TO_CLOSE_MAX:
         return None
     night_date = now_et.date().isoformat()
     state = meta.get("overnight_gap_budget_canary") or {}
-    if state.get("last_booked_date_et") == night_date:
+    # 2026-12-09 用户裁：不是每日一次，而是每仓生命周期一次。
+    # BOOKED/事件均持久化于原交易 metadata；跨日不得因日期变化重新打开闸门。
+    if state.get("status") == "BOOKED" or state.get("events"):
         return None
     qty = int(float(row.get("quantity") or 0))
     if qty < 2 or current_price <= 0:

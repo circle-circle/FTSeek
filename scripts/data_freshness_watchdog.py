@@ -36,7 +36,7 @@ import math
 import re
 import time
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,6 +59,11 @@ WATCHLIST = [
     # 2026-10-18: 日K刷新移出 AFTER_HOURS 主循环 → 独立 cron; 目录 mtime 由 tmp+rename
     #   更新。80h 容忍周末 (周五 16:05 ET → 周一 16:05 ET = 72h), weekday_only 跳过周末。
     ("data/replay_bars_daily",                     80, "日K缓存 (双季 cron, 周末 80h 口径)", True),
+    # 2026-12-09 (DEB-20261209 P0, §8.7(5)): provider 日K缓存与分钟K缓存补登记 ——
+    #   此前完全无新鲜度监控。文件/目录 mtime 只是粗粒度死开关 (任一票写入即刷新),
+    #   逐票覆盖盲区由下方 D5 补 (12-09 实证: 30 票成功掩盖 374 票陈旧, 目录 mtime 报 OK)。
+    ("data/cache/daily_kline_v1.json",             80, "provider 日K缓存 (holdings cron+router; 逐票见D5)", True),
+    ("data/replay_bars_1m",                        80, "分钟K缓存 (pangan step1; 逐票见D5)", True),
     ("data/opportunity_scan_{today}.json",         30, "DA 指令生成 bridge",               True),
     ("data/factor_ic_latest.json",                 50, "因子 IC 回填 (Tue-Sat cron, 周一 gap 49h 为计划内)", True),
     ("data/shadow/llm_universe_scan.jsonl",        30, "UE 宇宙扫描 shadow",               True),
@@ -785,6 +790,320 @@ def collect_liveness() -> dict:
     }
 
 
+# ══════════════════════════════════════════════════════════════════════
+# D5 日K/分钟K 逐票覆盖 (2026-12-09, DEB-20261209 §3.3(4)/§8.7(5)/§10.4)
+#   病灶: 目录 mtime 判 replay_bars_daily OK —— 12-09 历史K线额度 300/300 致
+#   30 成功/374 失败, 30 只成功掩盖 374 只陈旧 (监控盲区, 评价失明同根因)。
+#   D5 改看逐票 last_bar vs 日历相位期望会话:
+#   · required cohort = POSITION + MANUAL + 未过期 PLAN/SCAN/INTRADAY_ALERT，
+#     双日K存储均新鲜才 OK；无 expires_at 的历史 SCAN 残留不冒充当日计划。
+#   · 全宇宙 / provider cache / 分钟K 覆盖率只报告不逐票告警 (冷票陈旧是额度
+#     约束下的已知态, 逐票告警 = 风暴; 分钟K required 缺口亦只报告, 本批裁定);
+#   · 配额拦截日 (refresh state 当日 quota_blocked 非空) 标 DEGRADED;
+#   · 活池缺失/损坏 → DEGRADED + detector_error (fail-loud, 不静默 OK)。
+#   告警合规 (军规 2026-10-03): 新增推送走 app/push hub、默认静默、状态变化才推、
+#   独立去重状态文件; **不进 D1-D4 基线棘轮** (防 --update-liveness-baseline
+#   把真配额故障静默掉); 既有 stale/missing/D1-D4 飞书直连是存量旁路, 不动。
+# ══════════════════════════════════════════════════════════════════════
+BAR_DAILY_DIR = DATA / "replay_bars_daily"
+BAR_PROVIDER_CACHE = DATA / "cache" / "daily_kline_v1.json"
+BAR_MINUTE_DIR = DATA / "replay_bars_1m"
+BAR_ACTIVE_POOL = DATA / "daily_active_pool.json"
+BAR_REFRESH_STATE = DATA / "refresh_daily_bars_state.json"
+BAR_COVERAGE_LATEST = DATA / "watchdog_bar_coverage_latest.json"
+BAR_COVERAGE_PUSH_STATE = DATA / "watchdog_bar_coverage_push.json"
+# 数据可用相位: 刷新 cron 16:05 ET 发车 (双季 04:05/05:05 CST) + 扫描时长余量。
+#   半日市 13:00 收盘但 cron 仍 16:05 ET ⇒ 可用时刻取 max(收盘, 16:05)+grace;
+#   假日/周末由 holiday_calendar SSOT 判 (离线不触网), 期望会话回退上一交易日。
+#   watchdog cron 06:25 CST = 17:25 EST / 18:25 EDT, 均晚于 16:05+75min=17:20 ET。
+_REFRESH_CRON_MINUTES_ET = 16 * 60 + 5
+DAILY_SESSION_GRACE_MINUTES = 75
+
+
+def _expected_daily_session(now: datetime) -> str:
+    """期望的最新**完整**日K会话日期 (ET, 日历相位感知)。
+
+    交易日且已过数据可用时刻 (max(收盘,16:05)+grace) → 当日;
+    盘前/盘中/周末/假日 → 上一交易日。半日市 (13:00 收盘) 当日期望仍是当日,
+    不会把半日 bar 误判为陈旧; 假日 (如 12-25) 回退到上一交易日 (12-24 半日市)。
+    日历 SSOT 不可用 → 退化周末-only + 960 收盘 (fail-loud 记 WARNING)。
+    """
+    d = now.date()
+    close_min = 960
+
+    def _non_trading(dd):
+        return dd.weekday() >= 5
+
+    try:
+        from app.utils.holiday_calendar import (get_holiday_calendar,
+                                                get_us_close_minutes_et)
+        cal = get_holiday_calendar()
+        close_min = int(get_us_close_minutes_et(d))
+        _non_trading = cal.is_us_holiday
+    except Exception:
+        _log.warning("D5 日历 SSOT 不可用, 退化周末-only 判定 (假日可能误报)",
+                     exc_info=True)
+    avail_min = max(close_min, _REFRESH_CRON_MINUTES_ET) + DAILY_SESSION_GRACE_MINUTES
+    if not _non_trading(d) and (now.hour * 60 + now.minute) >= avail_min:
+        return d.isoformat()
+    prev = d - timedelta(days=1)
+    for _ in range(10):  # 防死循环兜底 (连休最长 ~4 天)
+        if not _non_trading(prev):
+            break
+        prev -= timedelta(days=1)
+    return prev.isoformat()
+
+
+def _last_date_of_rows(rows):
+    """list[[date,...],...] 末行日期 (replay daily / 1m 同形态, 1m 带时分秒取前10)。"""
+    try:
+        if isinstance(rows, list) and rows:
+            return str(rows[-1][0])[:10]
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def _scan_bar_dir(directory: Path) -> dict:
+    """{sym: last_date} + 解析失败名单。单文件损坏不拖垮整目录。"""
+    dates, errors = {}, []
+    try:
+        files = sorted(directory.glob("US_*.json"))
+    except Exception as e:
+        return {"dates": {}, "errors": [f"glob:{e}"], "total": 0}
+    for fp in files:
+        sym = fp.stem.replace("_", ".")
+        try:
+            d = _last_date_of_rows(json.loads(fp.read_text(encoding="utf-8")))
+        except Exception:
+            d = None
+        if d is None:
+            errors.append(sym)
+        else:
+            dates[sym] = d
+    return {"dates": dates, "errors": errors, "total": len(files)}
+
+
+def _provider_cache_dates(path: Path) -> dict:
+    """provider 日K缓存 {symbols: {SYM: {bars:[{time,...}], fetched_at}}} → 末bar日期。"""
+    try:
+        blob = json.loads(path.read_text(encoding="utf-8"))
+        syms = blob.get("symbols") or {}
+        if not isinstance(syms, dict):
+            raise ValueError("symbols 非 dict")
+    except Exception as e:
+        return {"dates": {}, "errors": [f"cache_unreadable:{e}"], "total": 0}
+    dates, errors = {}, []
+    for sym, entry in syms.items():
+        d = None
+        try:
+            bars = (entry or {}).get("bars") or []
+            if bars:
+                d = str(bars[-1].get("time", ""))[:10] or None
+        except Exception:
+            d = None
+        if d:
+            dates[str(sym)] = d
+        else:
+            errors.append(str(sym))
+    return {"dates": dates, "errors": errors, "total": len(syms)}
+
+
+def _required_cohort(path: Path, now: datetime = None):
+    """共享日K活跃cohort SSOT；本层只负责把异常转为DEGRADED。"""
+    try:
+        from app.data.daily_bar_cohort import active_bar_cohort
+        return sorted(active_bar_cohort(path, now=now)), None
+    except Exception as e:
+        return None, f"active_pool_unreadable:{e}"
+
+
+def collect_bar_coverage(now: datetime = None) -> dict:
+    """D5 采集 (纯只读)。返回 JSON-able 覆盖报告; status=OK/DEGRADED。
+
+    DEGRADED 触发: required cohort 任一日K存储陈旧 / 当日配额拦截 / 检测器异常
+    (活池不可读、replay 目录空、provider cache 不可读)。冷票陈旧与分钟K缺口只报告。
+    """
+    now = now or _now_et()
+    expected = _expected_daily_session(now)
+    daily = _scan_bar_dir(BAR_DAILY_DIR)
+    cache = _provider_cache_dates(BAR_PROVIDER_CACHE)
+    minute = _scan_bar_dir(BAR_MINUTE_DIR)
+    required, pool_err = _required_cohort(BAR_ACTIVE_POOL, now=now)
+
+    def _fresh(dates, sym):
+        d = dates.get(sym)
+        return bool(d and d >= expected)
+
+    required_detail, required_stale = [], []
+    for sym in (required or []):
+        ok_rd = _fresh(daily["dates"], sym)
+        ok_pc = _fresh(cache["dates"], sym)
+        required_detail.append({
+            "symbol": sym,
+            "replay_daily": daily["dates"].get(sym),
+            "provider_cache": cache["dates"].get(sym),
+            "replay_ok": ok_rd, "cache_ok": ok_pc,
+            "minute_1m": minute["dates"].get(sym),
+        })
+        if not ok_rd:
+            required_stale.append(f"{sym}:replay_daily")
+        if not ok_pc:
+            required_stale.append(f"{sym}:provider_cache")
+
+    # 配额拦截: 仅当 refresh state.date == 期望会话日才采信 (防陈旧 state 误标今日)。
+    quota = {"today": False, "blocked_count": 0, "error_raw": "", "state_date": None}
+    try:
+        rst = json.loads(BAR_REFRESH_STATE.read_text(encoding="utf-8"))
+        quota["state_date"] = rst.get("date")
+        if rst.get("date") == expected:
+            qb = rst.get("quota_blocked_syms") or []
+            quota["today"] = bool(qb)
+            quota["blocked_count"] = len(qb)
+            quota["error_raw"] = str(rst.get("quota_error_raw") or "")[:200]
+    except FileNotFoundError:
+        rst = {}
+    except (OSError, ValueError, TypeError) as _state_err:
+        _log.warning("D5 refresh state 不可读, 本次不采信quota标记: %s",
+                     _state_err, exc_info=True)
+        rst = {}
+
+    def _cov(scan):
+        fresh = sum(1 for d in scan["dates"].values() if d >= expected)
+        total = scan["total"]
+        return {"fresh": fresh, "total": total,
+                "coverage": round(fresh / total, 4) if total else None}
+
+    detector_errors = []
+    if pool_err:
+        detector_errors.append(pool_err)
+    if daily["total"] == 0:
+        detector_errors.append("replay_daily_dir_empty_or_missing")
+    if cache["total"] == 0:
+        detector_errors.append("provider_cache_unreadable_or_empty")
+    # 单文件损坏只入parse_errors；整存储全部不可解析=检测器失效，必须DEGRADED。
+    for label, scan in (("replay_daily", daily), ("provider_cache", cache),
+                        ("minute_1m", minute)):
+        if scan["total"] > 0 and len(scan["errors"]) >= scan["total"]:
+            detector_errors.append(f"{label}_all_unparseable")
+
+    status = "DEGRADED" if (required_stale or quota["today"] or detector_errors) else "OK"
+    return {
+        "at": datetime.now().isoformat(timespec="seconds"),
+        "expected_session": expected,
+        "status": status,
+        "required_cohort": required,
+        "required_detail": required_detail,
+        "required_stale": sorted(required_stale),
+        "quota": quota,
+        "universe_daily": _cov(daily),
+        "provider_cache_coverage": _cov(cache),
+        "minute_coverage": _cov(minute),
+        "daily_parse_errors": daily["errors"][:20],
+        "minute_parse_errors": minute["errors"][:20],
+        "detector_errors": detector_errors,
+    }
+
+
+def _bar_coverage_signature(cov: dict) -> str:
+    """状态变化指纹: 只含 status / required_stale 集合 / 配额日旗标 / 检测器异常类。
+    覆盖率数字与日期每日漂移, 不入指纹 (否则每日重推 = 告警风暴)。"""
+    import hashlib
+    errs = [re.sub(r"[\d.]+", "#", str(e)) for e in (cov.get("detector_errors") or [])]
+    payload = {
+        "status": cov.get("status"),
+        "required_stale": sorted(cov.get("required_stale") or []),
+        "quota_today": bool((cov.get("quota") or {}).get("today")),
+        "detector_errors": sorted(errs),
+    }
+    return hashlib.md5(json.dumps(payload, sort_keys=True,
+                                  ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+
+
+def _build_bar_coverage_message(cov: dict) -> str:
+    q = cov.get("quota") or {}
+    degraded = cov.get("status") != "OK"
+    lines = ["📊 日K逐票覆盖 DEGRADED" if degraded else "✅ 日K逐票覆盖恢复 OK"]
+    lines.append(f"期望会话: {cov.get('expected_session')} (ET)")
+    rd = cov.get("required_detail") or []
+    if rd:
+        lines.append("── required cohort (持仓+MANUAL+有效计划, 双日K存储) ──")
+        for r in rd:
+            flag = "OK" if (r.get("replay_ok") and r.get("cache_ok")) else "STALE"
+            lines.append(f"{flag} {r.get('symbol')}: replay={r.get('replay_daily')} "
+                         f"cache={r.get('provider_cache')} 1m={r.get('minute_1m')}")
+    if q.get("today"):
+        lines.append(f"── 历史K线额度拦截: {q.get('blocked_count')} 票 (当夜不重试) ──")
+        if q.get("error_raw"):
+            lines.append(f"原文: {q['error_raw']}")
+    u = cov.get("universe_daily") or {}
+    c = cov.get("provider_cache_coverage") or {}
+    m = cov.get("minute_coverage") or {}
+    lines.append(f"覆盖率: replay {u.get('fresh')}/{u.get('total')} | "
+                 f"provider {c.get('fresh')}/{c.get('total')} | "
+                 f"1m {m.get('fresh')}/{m.get('total')} "
+                 f"(冷票陈旧=额度约束已知态, 报告不逐票告)")
+    if cov.get("detector_errors"):
+        lines.append("── 检测器异常 ──")
+        lines.extend(str(e) for e in cov["detector_errors"][:5])
+    return "\n".join(lines)
+
+
+def _write_bar_coverage(cov: dict, dry: bool) -> None:
+    """生产latest仅正式轮原子覆盖；--dry只打印，不覆盖操作员排障快照。"""
+    if dry:
+        return
+    try:
+        from scripts import shadow_runtime
+        shadow_runtime.atomic_write_json(BAR_COVERAGE_LATEST, cov)
+    except Exception:
+        _log.warning("D5 coverage write failed", exc_info=True)
+
+
+def _maybe_push_bar_coverage(cov: dict, push: bool, dry: bool) -> None:
+    """D5 告警: 走 app/push hub (军规), 状态变化才推, 独立去重状态文件。
+    首次运行且 OK → 无料不推 (只建立基线); DEGRADED→OK 恢复也推一次。"""
+    if not push or dry:
+        return
+    sig = _bar_coverage_signature(cov)
+    prev = None
+    try:
+        if BAR_COVERAGE_PUSH_STATE.exists():
+            prev = json.loads(BAR_COVERAGE_PUSH_STATE.read_text(encoding="utf-8"))
+    except Exception:
+        _log.warning("D5 推送去重状态不可读 → fail-loud 照推", exc_info=True)
+    if isinstance(prev, dict) and prev.get("sig_hash") == sig:
+        print("[D5 cooldown] 覆盖状态与上次推送一致, 跳过 (状态变化即恢复推送)")
+        return
+    if prev is None and cov.get("status") == "OK":
+        try:
+            BAR_COVERAGE_PUSH_STATE.write_text(json.dumps(
+                {"ts": time.time(), "sig_hash": sig, "status": "OK"}, ensure_ascii=False))
+        except Exception as e:
+            print(f"[D5 warn] 去重状态写失败: {e!r} → 下轮可能重复推送")
+        return
+    msg = _build_bar_coverage_message(cov)
+    degraded = cov.get("status") != "OK"
+    try:
+        from app.push.hub import push_text_safe
+        from app.push.message import Category, Level
+        sent = push_text_safe(
+            msg,
+            level=Level.HIGH if degraded else Level.NORMAL,
+            category=Category.SYSTEM,
+            title="日K覆盖 DEGRADED" if degraded else "日K覆盖恢复 OK",
+            sync=True)  # cron 短命进程: 同步送达, 防异步 worker 被进程退出杀掉
+        print(f"[D5 pushed] hub={sent}")
+        if sent:
+            try:
+                BAR_COVERAGE_PUSH_STATE.write_text(json.dumps(
+                    {"ts": time.time(), "sig_hash": sig,
+                     "status": cov.get("status")}, ensure_ascii=False))
+            except Exception as e:
+                print(f"[D5 warn] 去重状态写失败: {e!r} → 下轮可能重复推送")
+    except Exception as e:
+        print(f"[D5 warn] 推送失败: {e}")
+
+
 def main(push=False, dry=False, update_baseline=False):
     if update_baseline:
         keys = save_liveness_baseline()
@@ -820,6 +1139,23 @@ def main(push=False, dry=False, update_baseline=False):
             json.dumps(live, ensure_ascii=False, indent=1))
     except Exception:
         _log.warning("watchdog liveness write failed", exc_info=True)
+
+    # D5 逐票覆盖 (独立于 D1-D4 棘轮与既有飞书直连存量旁路; 新增告警走 hub)。
+    try:
+        cov = collect_bar_coverage()
+    except Exception as e:
+        _log.warning("D5 采集异常", exc_info=True)
+        cov = {"status": "DEGRADED", "detector_errors": [f"collector_crash:{e}"],
+               "expected_session": None, "required_detail": [], "required_stale": [],
+               "quota": {}, "universe_daily": {}, "provider_cache_coverage": {},
+               "minute_coverage": {}}
+    _u = cov.get("universe_daily") or {}
+    print(f"[D5] 日K逐票覆盖 {cov.get('status')} | 期望会话 {cov.get('expected_session')} | "
+          f"required stale {len(cov.get('required_stale') or [])} | "
+          f"replay {_u.get('fresh')}/{_u.get('total')} | "
+          f"quota拦截 {(cov.get('quota') or {}).get('blocked_count', 0)}")
+    _write_bar_coverage(cov, dry=dry)
+    _maybe_push_bar_coverage(cov, push=push, dry=dry)
 
     msg = _build_message(stale, missing, live)
     if msg and push and not dry:

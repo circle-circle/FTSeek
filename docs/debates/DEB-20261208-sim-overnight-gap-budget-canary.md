@@ -85,3 +85,20 @@
 - **最终提交码复验**：15:45 CST 再次重启加载向后兼容修正，MainPID=38540、NRestarts=0、目标键=1、未结算出场0，冒烟再次 8/8 PASS。
 - **首个自然窗**：2026-12-09 04:40–04:50 CST（ET 12-08 15:40–15:50）。届时按实时价重算，不把激活前 AMZN11/GOOG6 dry-run 当实际成交；验收订单回执、remaining、下一 tick 幂等、原 SL/BE/trailing 继续。
 - **未验证**：没有实际 canary 成交，没有经济改善证据；MARKET 终态短量等既有 lifecycle 残余仍走 HELD/人工复核。回滚=env置0+restart+冒烟，历史减仓不反向补仓。
+
+## 8. 首个自然窗验收（2026-12-09 只读核查，ET 12-08 场）
+
+- **实际两笔、各一次**：GOOG trade2001 17→7（trim10），AMZN trade1972 21→9（trim12）；ASML1未触。每仓 events 恰好1、各自单一 MARKET leg、FILLED_ALL、BOOKED+ACK；当前在途0。GOOG旧trade2000于07:06 ET以SL_BREAKEVEN费后+$9.12正常平仓，07:37新EXT仓2001才建立；旧仓平仓+新仓减仓不是同仓重复减。
+- **成交**：GOOG ref281.64/fill281.675（有利约$0.35）；AMZN ref259.67/fill259.57（不利约$1.20）。计划后q99尾部=$127.35/$129.42，均≤预算$143.24。
+- **活体竞态验证**：PositionSync先于簿记把GOOG17→7、AMZN21→9；F1修复接受open_positions合法remaining，随后正常簿记，未卡死、未重复发单。GOOG约36s、AMZN约66s完成证据回流，均<120s告警宽限。
+- **券商直查**：SIM AMZN9/ASML1/GOOG7，与trade_records/open_positions一致；当前服务MainPID121239 active，01:07:58 CST后续重启以来journal err=0，健康检查连续OK。
+- **结果边界**：ET12-08已平仓仅GOOG旧仓净+$9.12；两笔减仓gross=-$112.91、退出估费≈$4.19属于既有浮亏转已实现，保留在原仓最终合并，不把它与已平仓数混拼成“全天收益”。实臂报告pending=2，次日日K未出，**经济改善仍未知**。当前SIM equity≈$95,456.52、峰值回撤≈−4.543%，5%线未改。
+- **报告缺口**：`sim_daily_risk_briefing`仍沿用“B4全record-only/生产另批”旧脚注，未展示RFC-225两实臂事件；属展示层滞后，不影响执行/账本，后续只读展示修正应单列，不改策略。
+- **频率结论**：当前是每原交易×ET日一次决策+一个durable intent；跨日可重新评估，同一intent未来若限价回退可有多执行腿但经济决策仍一次。不建议一晚反复减仓；后续候选=实臂日报可见性、allowed0/单股超预算人群的入场前隔夜资格，以及组合相关跳空预算，均须独立变量另评。
+
+## 9. 用户收紧为每仓生命周期一次（2026-12-09）
+
+- **新裁决**：用户「是否可以先限制只减仓一次？避免多交易日反复减」⇒ 将原“每原交易×ET日一次”收紧为“每原交易生命周期一次”。AMZN1972/GOOG2001已有事件，后续日期不再减；未来同股新开仓是另一笔原交易，最多一次。
+- **实现**：`request_trim` 在日期计算后、DB/日K/券商前检查持久化 state；`status=BOOKED` 或 `events` 非空即返回 None。不再以 `last_booked_date_et==当天` 作为唯一闸门。正常SL/BE/trailing/全平不受影响。
+- **验证**：新增 `test_booked_position_never_trims_again_on_later_day`，跨日且价格变化仍零DB/日K/券商动作；canary+report+exit lifecycle+控制环 **151 passed**。本项为纯收紧，无新增出场类型。
+- **部署**：10:32 CST重启，MainPID=167720、NRestarts=0，冒烟8/8；AMZN9/ASML1/GOOG7不变、在途出场0、journal err=0。账本按原交易生命周期判断，不是同股票账户级永久禁令；新仓另计一次。已提交版本f7a6ca9a8之后本次修改未提交。

@@ -5,6 +5,7 @@
 挂载: 盘后 cron (refresh_daily_bars.py 之后), 幂等。
 """
 import json
+import os
 import subprocess
 import sys
 import time
@@ -91,8 +92,11 @@ def step3b_trading_cards():
 #   ⇒ 日K刷新的失败票名单长期不可见 (returncode 仍被核, 故只显示 OK/FAIL, 病灶被"OK"掩盖)。
 #   这正是 DEB §8.3「改输出面必须普查下游解析面」漏掉的第七面: **流归属** (stdout vs stderr)。
 def step0_daily_increment():
-    r = subprocess.run([PY, str(ROOT / "scripts" / "refresh_daily_bars.py")],
-                       capture_output=True, text=True)
+    # 2026-12-09 P0复核：必须复用 refresh_daily_bars 的同一执行门/状态。
+    # 裸CLI曾绕开quota_blocked状态，05:50把05:05已确认的quota失败再重试一遍。
+    r = subprocess.run([PY, str(ROOT / "scripts" / "refresh_daily_bars.py"), "--cron"],
+                       capture_output=True, text=True,
+                       env={**os.environ, "PYTHONPATH": str(ROOT)})
     print(f"[step0] 日K增量: {'OK' if r.returncode == 0 else 'FAIL'} "
           f"{_pick_refresh_summary(r.stderr, r.stdout)}")
 

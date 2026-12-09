@@ -30,6 +30,7 @@ from zoneinfo import ZoneInfo
 
 REPO = Path(__file__).resolve().parents[1]
 DAILY_DIR = REPO / "data" / "replay_bars_daily"
+BAR_ACTIVE_POOL = REPO / "data" / "daily_active_pool.json"
 # 2026-09-10 (DEB-20260910 §1 议题一 A 案, 用户裁「按照建议执行优化」): 执行级日门。
 #   病灶: 原"幂等"只是**数据级**(不重复写行), 无执行级门 ⇒ AFTER_HOURS 每轮重跑,
 #   实测一晚 32 轮 × 281 票 = ~8992 次 Futu 历史K线请求, 有效仅首轮 ~281 次 (32× 浪费);
@@ -46,6 +47,21 @@ ET = ZoneInfo("America/New_York")
 #   下一轮**只重试失败票**(成本 ~1.65s/票, 非 281 票全量), 连续 MAX_ATTEMPTS 轮仍失败
 #   即视为已知病灶, 写标记停止 + 单条 WARNING 列名 (DEB §1.5 判据 5: ≤3 条/日)。
 MAX_ATTEMPTS_ON_FAIL = 3
+
+# 2026-12-09 (DEB-20261209 §3.3(1)/§8.4/§10.4, 用户裁「确认无误…执行落地」P0 批):
+#   历史K线额度耗尽错误分类。病灶: 12-09 实测额度 300/300 (7日窗按 distinct 标的计),
+#   404 票扫描 30 成功/374 失败, 失败票当夜被重试 3 轮 = 无效请求风暴; 错误原文只在
+#   DEBUG 可见。语义: quota 票当夜不再重试 (跳过 rounds 2/3)、省 1.2s sleep、
+#   **继续扫描其余票** —— 窗内票重复请求免费, 中止整循环会让字母序靠后的窗内票
+#   30→0 回归 (§10.4); transient (含 provider 60次/30s「K线配额窗口满」瞬时限速)
+#   保留 MAX_ATTEMPTS_ON_FAIL 有界重试。聚合一条 WARNING 带原文+计数。
+#   分类只认错误原文标记, 不依赖具体上限数值 (1000→300 回归原因未证, §8.1)。
+from app.data.kline_error_policy import classify_kline_error
+
+
+def _classify_kline_error(err_txt: str) -> str:
+    """兼容既有调用/测试缝；实际策略唯一归属 app.data.kline_error_policy。"""
+    return classify_kline_error(err_txt)
 
 
 # 2026-09-10 (可观测性批): print → logger。本脚本经 scheduler._load_script_module 在
@@ -123,23 +139,41 @@ def run_check(scheduler=None, *, enforce_window: bool = False) -> None:
     today = _today_et()
     st = _load_state()
     if st.get("date") != today:
-        st = {"date": today, "done": False, "attempts": 0, "failed_syms": []}
+        st = {"date": today, "done": False, "attempts": 0, "failed_syms": [],
+              "quota_blocked_syms": [], "quota_error_raw": "", "quota_blocked_count": 0,
+              "degraded": False}
     if st.get("done"):
         # DEBUG 而非 INFO: 盘后窗 ~31 轮, 打 INFO 就是把刚清掉的噪声换个形态请回来。
         logger.debug("[日K刷新] %s 已完成 (attempts=%s), 本轮跳过", today, st.get("attempts"))
         return
 
-    retry_only = set(st.get("failed_syms") or [])
+    # 2026-12-09 (DEB-20261209 P0): quota 票当夜不再重试 —— 7日窗 distinct 额度已耗尽,
+    #   重试只消耗请求不产生数据; transient 票保留有界重试。quota 名单跨轮累计。
+    quota_prev = set(st.get("quota_blocked_syms") or [])
+    retry_only = set(st.get("failed_syms") or []) - quota_prev
     res = do_refresh(limit=0, dry_run=False,
                      only_syms=(retry_only or None))
     st["attempts"] = int(st.get("attempts") or 0) + 1
+    quota_all = quota_prev | set(res.get("quota_blocked_syms") or [])
+    transient_fail = [s for s in (res.get("failed_syms") or []) if s not in quota_all]
     st.update({"ok": res["ok"], "skip": res["skip"], "fail": res["fail"],
-               "failed_syms": res["failed_syms"]})
+               "failed_syms": res["failed_syms"],
+               "quota_blocked_syms": sorted(quota_all),
+               "quota_blocked_count": len(quota_all),
+               "quota_error_raw": st.get("quota_error_raw") or res.get("quota_error_raw") or "",
+               "degraded": bool(quota_all)})
 
     if res["fail"] == 0:
         st["done"] = True
         st["failed_syms"] = []
-        logger.info("[日K刷新] %s 完成 (attempts=%d), 后续轮次跳过", today, st["attempts"])
+        logger.info("[日K刷新] %s 完成 (attempts=%d), 后续轮次跳过%s", today, st["attempts"],
+                    f" (配额拦截 {len(quota_all)} 票仍陈旧, DEGRADED)" if quota_all else "")
+    elif not transient_fail:
+        # 全部失败都是历史额度拦截 → 当夜停止重试 (DEGRADED), 次日额度释放后重新尝试。
+        #   带原文的 WARNING 已由 do_refresh 聚合一条发出, 此处不重复 WARNING (≤3条/日)。
+        st["done"] = True
+        logger.info("[日K刷新] %s 失败 %d 票全部为历史K线额度拦截 → 当夜不再重试 (DEGRADED, 次日重新尝试)",
+                    today, res["fail"])
     elif st["attempts"] >= MAX_ATTEMPTS_ON_FAIL:
         st["done"] = True
         logger.warning(
@@ -147,21 +181,36 @@ def run_check(scheduler=None, *, enforce_window: bool = False) -> None:
             today, st["attempts"], res["fail"], ", ".join(res["failed_syms"][:20]))
     else:
         logger.warning(
-            "[日K刷新] %s 第 %d/%d 轮有 %d 票失败, 下一轮只重试这些票: %s",
+            "[日K刷新] %s 第 %d/%d 轮有 %d 票失败 (配额拦截 %d 票当夜不重试), 下一轮只重试: %s",
             today, st["attempts"], MAX_ATTEMPTS_ON_FAIL, res["fail"],
-            ", ".join(res["failed_syms"][:20]))
+            len(quota_all & set(res.get("failed_syms") or [])),
+            ", ".join(transient_fail[:20]))
     _save_state(st)
+
+
+def _prioritize_daily_files(files):
+    """持仓→MANUAL→有效计划→其余研究/基准票；冷票仍保留在扫描尾部。"""
+    try:
+        from app.data.daily_bar_cohort import active_bar_cohort
+        cohort = active_bar_cohort(BAR_ACTIVE_POOL)
+    except Exception as exc:
+        logger.warning("[日K刷新] 活跃池不可读，保留字母序刷新: %s", exc, exc_info=True)
+        return sorted(files)
+    return sorted(files, key=lambda fp: (
+        cohort.get(fp.stem.replace("_", "."), 99), fp.name))
 
 
 def do_refresh(limit: int = 0, dry_run: bool = False,
                only_syms: "set[str] | None" = None) -> dict:
-    """增量刷新日K缓存。返回 {ok, skip, fail, failed_syms} 供执行门判定。
+    """增量刷新日K缓存。返回 {ok, skip, fail, failed_syms, quota_blocked_syms,
+    quota_error_raw} 供执行门判定 (2026-12-09 增 quota 两键, 旧消费方缺键按空处理)。
 
     only_syms 非空 → 只刷这些标的 (失败重试路径, 成本 ~1.65s/票 而非 281 票全量)。
     """
     files = sorted(DAILY_DIR.glob("US_*.json"))
     if only_syms:
         files = [fp for fp in files if fp.stem.replace("_", ".") in only_syms]
+    files = _prioritize_daily_files(files)
     if limit:
         files = files[:limit]
     logger.info("[日K刷新] 扫描 %d 个日K缓存文件%s", len(files),
@@ -172,6 +221,8 @@ def do_refresh(limit: int = 0, dry_run: bool = False,
                            port=int(os.getenv("FUTU_OPEND_PORT", "11111")))
     ok = skip = fail = 0
     failed_syms: list = []
+    quota_blocked_syms: list = []
+    quota_error_raw = ""
     try:
         for fp in files:
             sym = fp.stem.replace("_", ".")
@@ -195,6 +246,7 @@ def do_refresh(limit: int = 0, dry_run: bool = False,
             new_rows: list[list] = []
             page_key = None
             err_txt = ""
+            quota_hit = False
             for _ in range(3):  # 增量最多3页足够
                 ret, data, page_key = ctx.request_history_kline(
                     sym, ktype=KLType.K_DAY, start=start,
@@ -204,6 +256,10 @@ def do_refresh(limit: int = 0, dry_run: bool = False,
                     # ret != RET_OK 时 futu 把错误正文放在 data (str)。原实现只打 ret=-1,
                     #   错误正文整条丢弃 → US.SKYT 连续 31 夜 ret=-1 无从根因 (2026-09-10)。
                     err_txt = data if isinstance(data, str) else f"<{type(data).__name__}>"
+                    if _classify_kline_error(err_txt) == "quota":
+                        quota_hit = True
+                        if not quota_error_raw:
+                            quota_error_raw = err_txt
                     break
                 for _, r in data.iterrows():
                     new_rows.append([str(r.get("time_key", ""))[:10],
@@ -212,6 +268,15 @@ def do_refresh(limit: int = 0, dry_run: bool = False,
                 if page_key is None:
                     break
                 time.sleep(1.2)
+            if quota_hit:
+                # 2026-12-09 (DEB-20261209 P0): 历史额度拦截 → 当夜不重试、省 sleep,
+                #   **继续扫描其余票** (额度按 distinct 标的计, 窗内票重复请求免费;
+                #   中止整循环会让字母序靠后的窗内票 30→0 回归, §10.4)。
+                fail += 1
+                failed_syms.append(sym)
+                quota_blocked_syms.append(sym)
+                logger.debug("[日K刷新] %s 历史K线额度拦截 (当夜不重试): %s", sym, err_txt)
+                continue
             time.sleep(1.2)  # kline 配额保护 (同 fetch_daily)
             if not new_rows:
                 fail += 1
@@ -238,8 +303,15 @@ def do_refresh(limit: int = 0, dry_run: bool = False,
                 logger.info("[日K刷新] %s: %s → %s (+%d行)", sym, last, out[-1][0], added)
     finally:
         ctx.close()
+    if quota_blocked_syms:
+        # 聚合一条 WARNING 带原文 (DEB-20261209 §3.3(1)): 逐票 DEBUG 保留, 汇总只此一条。
+        logger.warning(
+            "[日K刷新] 历史K线额度耗尽: %d 票被拦截 (当夜不再重试, 次日重新尝试); 原文: %s; 示例: %s",
+            len(quota_blocked_syms), quota_error_raw or "(未捕获原文)",
+            ", ".join(quota_blocked_syms[:10]))
     logger.info("[日K刷新] 完成: 刷新 %d | 已最新跳过 %d | 失败 %d", ok, skip, fail)
-    return {"ok": ok, "skip": skip, "fail": fail, "failed_syms": failed_syms}
+    return {"ok": ok, "skip": skip, "fail": fail, "failed_syms": failed_syms,
+            "quota_blocked_syms": quota_blocked_syms, "quota_error_raw": quota_error_raw}
 
 
 def main() -> int:
