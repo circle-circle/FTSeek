@@ -72,9 +72,9 @@
 ## 2026-12-10 · 【用户「授权修复」】独立审计收尾 A/B/C 已执行：诊断事件门测试 ET 时钟修复（tests-only）＋handoff 本批状态同步；零重启
 
 - **结论**：①**A 既存测试定时炸弹已修**（非另一 Agent 回归：blame 证 L154–155 自 `283c80799` 2026-10-10 创建起未变）：`tests/test_intraday_diagnose_event_gate.py` 的 sbx fixture（L155）与 test_e1（L397）两处硬编码 `UTC−4` 取「今天」，而载体用 zoneinfo 真实 ET ⇒ EST 期每天 UTC 04:00–05:00（CST 12:00–13:00）fixture 日期比载体多一天，指令日期错配 ⇒ 6 功能用例假红。两处改 `datetime.now(ZoneInfo("America/New_York"))` 与载体同口径（DST 自适）；**窗内现场复现 6F/14P → 修后同窗 20P 全绿**。UTC−4 棘轮扫描面为 app/scripts/ops，tests/ 不在管辖 ⇒ 病灶得以存活；棘轮扩围 tests/ 列治理观察项，未实施（另批）。②**B/C handoff 同步**：A 表 P0 行提交态/现役 MainPID 更新、RFC-225 行补盘前排除/partial 释放、新增 DEB-20261210 自然窗待验行；qwen 缓存价条目标题「未 commit」残留修正（正文早已改「已提交」，标题漏改）。
-- **凭据**：`tests/test_intraday_diagnose_event_gate.py`（两处时钟口径＋注释）＋`handoff.md`（A 表三处＋标题＋本条）；基点 HEAD `39a9b6140`，**未 commit**；他人 WIP（scripts/tests 4 未跟踪＋obsidian .md）未碰；**零重启/零 config/零 cron/零生产代码改动**。
+- **凭据**：`tests/test_intraday_diagnose_event_gate.py`（两处时钟口径＋注释）＋`handoff.md`（A 表三处＋标题＋本条）；基点 HEAD `39a9b6140`，本批已提交 **`3ae08612d`**（未 push）；他人 WIP（scripts/tests 4 未跟踪＋obsidian .md）未碰；**零重启/零 config/零 cron/零生产代码改动**。
 - **验证**：`PYTHONPATH=. ./venv/bin/python -m pytest tests/test_intraday_diagnose_event_gate.py -q` 修前 **6F/14P**（12:31 CST 窗内）→ 修后 **20P**（12:33:52 CST 同窗）；`test_hardcoded_utc4_ratchet.py＋test_naive_datetime_now_ratchet.py` **13P**（基线 18 未动）；py_compile OK；`git diff --check` 两文件净；服务 MainPID339155/NRestarts=0 未动。
-- **未验证**：DEB-20261210 自然窗项（见 A 表新行：今晚 regime/下次日K tick/partial 交错/报价超龄）；棘轮 tests/ 扩围未实施（观察项待裁）。**测试修尺子 ≠ 载体行为变更（载体本轮未动）；部署 ≠ 自然窗已验 ≠ 经济收益已证。** 回滚＝`git checkout` 两文件。**最后更新：2026-12-10。**
+- **未验证**：DEB-20261210 自然窗项（见 A 表新行：今晚 regime/下次日K tick/partial 交错/报价超龄）；棘轮 tests/ 扩围未实施（观察项待裁）。**测试修尺子 ≠ 载体行为变更（载体本轮未动）；部署 ≠ 自然窗已验 ≠ 经济收益已证。** 回滚＝`git revert 3ae08612d`（tests/纯文档，零重启）。**最后更新：2026-12-10。**
 
 ## 2026-12-10 · 【用户补充 qwen4-max 缓存命中价】0.5 元/百万 Token 已接入日报＋统一调用侧；已提交 03a23b61e（未 push）
 
