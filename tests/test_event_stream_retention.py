@@ -64,3 +64,66 @@ def test_clean_is_idempotent_on_not_null_schema(tmp_path, monkeypatch):
     monkeypatch.setattr(ret, "DB", db)
     assert ret.clean(days=14)["nulled"] == 1
     assert ret.clean(days=14)["rows_to_null"] == 0
+
+
+# ── A3-E1 分源短窗 (2026-12-11, DEB-20261211-arch-batch §3.1/§9) ──────────────
+
+def _mk_source_db(path):
+    conn = sqlite3.connect(str(path))
+    conn.execute("""CREATE TABLE raw_events (
+        raw_id TEXT PRIMARY KEY, source_id TEXT, source_tier TEXT,
+        source_url TEXT, source_published_at TEXT, fetched_at TEXT,
+        payload_hash TEXT, raw_artifact TEXT NOT NULL, parse_status TEXT, error TEXT)""")
+    conn.execute("CREATE TABLE canonical_events (event_id TEXT PRIMARY KEY, payload TEXT)")
+    now = datetime.now(timezone.utc)
+    rows = [
+        ("g-5d", "GOOGLE_NEWS_RSS", 5, "G_BODY_5D"),   # 超 3d 窗 → 清
+        ("g-2d", "GOOGLE_NEWS_RSS", 2, "G_BODY_2D"),   # 3d 窗内 → 留
+        ("o-5d", "FINNHUB_NEWS", 5, "O_BODY_5D"),      # 非 GOOGLE 14d 窗内 → 留
+        ("o-20d", "FINNHUB_NEWS", 20, "O_BODY_20D"),   # 超 14d → 清
+    ]
+    for rid, src, age, body in rows:
+        ts = (now - timedelta(days=age)).isoformat()
+        conn.execute("INSERT INTO raw_events VALUES (?,?,?,?,?,?,?,?,?,?)",
+                     (rid, src, "t", "u", "p", ts, "h", body, "ok", ""))
+    conn.commit()
+    conn.close()
+
+
+def test_e1_google_short_window_other_sources_unchanged(tmp_path, monkeypatch):
+    db = tmp_path / "es.db"
+    _mk_source_db(db)
+    monkeypatch.setattr(ret, "DB", db)
+    out = ret.clean(days=14)
+    assert out["rows_to_null"] == 2 and out["nulled"] == 2
+    assert out["google_rss_days"] == 3
+    conn = sqlite3.connect(str(db))
+    rows = dict(conn.execute("SELECT raw_id, raw_artifact FROM raw_events").fetchall())
+    assert rows["g-5d"] == "" and rows["o-20d"] == ""
+    assert rows["g-2d"] == "G_BODY_2D" and rows["o-5d"] == "O_BODY_5D"
+    assert len(rows) == 4  # 行全保留 (dedup 基座)
+    conn.close()
+
+
+def test_e1_shorter_days_override_wins(tmp_path, monkeypatch):
+    db = tmp_path / "es.db"
+    _mk_source_db(db)
+    monkeypatch.setattr(ret, "DB", db)
+    out = ret.clean(days=1)
+    assert out["google_rss_days"] == 1  # min(3, 1)
+    conn = sqlite3.connect(str(db))
+    rows = dict(conn.execute("SELECT raw_id, raw_artifact FROM raw_events").fetchall())
+    assert rows["g-2d"] == "" and rows["o-5d"] == ""  # 全部超 1d 窗
+    conn.close()
+
+
+def test_e1_dry_run_zero_write(tmp_path, monkeypatch):
+    db = tmp_path / "es.db"
+    _mk_source_db(db)
+    monkeypatch.setattr(ret, "DB", db)
+    out = ret.clean(days=14, dry_run=True)
+    assert out["rows_to_null"] == 2 and "nulled" not in out
+    conn = sqlite3.connect(str(db))
+    assert conn.execute(
+        "SELECT raw_artifact FROM raw_events WHERE raw_id='g-5d'").fetchone()[0] == "G_BODY_5D"
+    conn.close()

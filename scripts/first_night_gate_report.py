@@ -47,12 +47,25 @@ def main() -> int:
     issues = 0
 
     trades = conn.execute(
-        "SELECT symbol, direction, realized_pnl, mfe_pct, mae_pct, holding_hours, "
+        "SELECT symbol, direction, realized_pnl, pnl_net, fees_est, mfe_pct, mae_pct, holding_hours, "
         "quantity, exit_reason, metadata_json FROM trade_records "
         "WHERE trade_date=? AND source_type LIKE 'PLAYBOOK%' "
         "AND exit_time IS NOT NULL AND exit_time!=''", (day,)
     ).fetchall()
-    print(f"当日平仓: {len(trades)} 笔, 净PnL {sum(t['realized_pnl'] or 0 for t in trades):+.1f}")
+    # A2 批0 点5 (2026-12-11, DEB-20261211-arch-batch §2.4): 原"净PnL"标签读毛额 (标签说谎型)。
+    # 修显示层为 net_basis 合同口径: pnl_net 优先, 否则毛+费均已知才回算, 双缺不冒净。
+    # 判据1/4 的 realized_pnl 用法属门判据, 冻结不动。
+    def _net(t):
+        if t["pnl_net"] is not None:
+            return float(t["pnl_net"])
+        if t["realized_pnl"] is not None and t["fees_est"] is not None:
+            return float(t["realized_pnl"]) - float(t["fees_est"])
+        return None
+    _nets = [_net(t) for t in trades]
+    _known = [v for v in _nets if v is not None]
+    _unknown_n = len(_nets) - len(_known)
+    _net_note = f" (另{_unknown_n}笔净额不可算未计入)" if _unknown_n else ""
+    print(f"当日平仓: {len(trades)} 笔, 净PnL {sum(_known):+.1f}{_net_note}")
 
     # ── 判据1: 停滞退出行为 ──
     stall = [t for t in trades if t["exit_reason"] == "MFE_STALL_EXIT"]

@@ -36,6 +36,11 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 DB = REPO / "data" / "event_stream.db"
 RETENTION_DAYS = 14          # 用户裁「推荐方案」= 14 天窗
+# A3-E1 (2026-12-11, DEB-20261211-arch-batch §3.1, 用户授权按建议执行):
+# GOOGLE_NEWS_RSS 整份响应体均 ~503KB/行, 占窗内体积 89%; 正文零活跃消费方
+# (六面+第七面审计见 DEB §9), UE clue 只读 canonical_events 且 lookback 24h < 3d。
+# 行全保留 (dedup 基座), 仅正文短窗; --days 更短时取短。
+SOURCE_RETENTION_DAYS = {"GOOGLE_NEWS_RSS": 3}
 VACUUM_BUSY_RETRIES = 5      # 与 */5min 摄取错峰: busy 重试 5×5s, 不成则本轮放弃留痕
 
 
@@ -46,20 +51,28 @@ def _connect(rw: bool = True) -> sqlite3.Connection:
 
 
 def clean(days: int = RETENTION_DAYS, dry_run: bool = False) -> dict:
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    now = datetime.now(timezone.utc)
+    cutoff = (now - timedelta(days=days)).isoformat()
     # 生产 schema raw_artifact TEXT NOT NULL ⇒ 只能置空串; LENGTH>0 同时跳过空串/None
     has_body = "fetched_at < ? AND LENGTH(raw_artifact) > 0"
+    g_days = min(SOURCE_RETENTION_DAYS.get("GOOGLE_NEWS_RSS", days), days)
+    g_cutoff = (now - timedelta(days=g_days)).isoformat()
+    where = (f"(({has_body} AND source_id != 'GOOGLE_NEWS_RSS') "
+             f"OR (fetched_at < ? AND LENGTH(raw_artifact) > 0 "
+             f"AND source_id = 'GOOGLE_NEWS_RSS'))")
+    params = (cutoff, g_cutoff)
     with _connect() as conn:
         stats = conn.execute(
             f"SELECT COUNT(*), COALESCE(SUM(LENGTH(raw_artifact)),0) FROM raw_events "
-            f"WHERE {has_body}", (cutoff,)).fetchone()
+            f"WHERE {where}", params).fetchone()
         n_hit, bytes_hit = int(stats[0]), int(stats[1])
         out = {"cutoff": cutoff, "days": days, "rows_to_null": n_hit,
-               "bytes_to_free": bytes_hit, "dry_run": dry_run}
+               "bytes_to_free": bytes_hit, "dry_run": dry_run,
+               "google_rss_cutoff": g_cutoff, "google_rss_days": g_days}
         if dry_run or n_hit == 0:
             return out
         conn.execute(
-            f"UPDATE raw_events SET raw_artifact='' WHERE {has_body}", (cutoff,))
+            f"UPDATE raw_events SET raw_artifact='' WHERE {where}", params)
         conn.commit()
         out["nulled"] = n_hit
         return out

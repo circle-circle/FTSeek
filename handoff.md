@@ -71,6 +71,13 @@
 
 ---
 
+## 2026-12-11 · 【用户「按建议检查合理性执行优化落地」】A2 点5 净标签修复＋点2 核验降级批1＋A3-E1 收窗实跑（七面审计过）＋H-A1-1 探针 TRUE＋A3-2 关闭
+
+- **结论**：**A2 点5** first_night_gate_report "净PnL"标签从毛额改 net_basis 合同口径（判据1/4 门用法冻结未动；6 日双跑差额==当日费用合计、非 header 逐字相同；3 测试绿；kimi 可提交）。**A2 点2** exit_scorecard 核验：默认 30d 窗零差但长窗剔污染行（1025→987）⇒ 按 H-A2-1 门**降级批1 未实施**（须双口径并列＋用户裁）。**A3-E1** retention 增 GOOGLE_NEWS_RSS 3d 正文窗：七面零引用审计过（正文活跃消费方=0，UE clue 只读 canonical 且 24h<3d）→实跑 **888 行/436MB 正文清空、16155 行全保留、canonical 51862 不动**；周日 VACUUM 还盘；已清正文不可恢复（授权下执行）。**H-A1-1=TRUE**（glm 探针：v1 memory.high backport 真节流非 OOM，764s 停滞/oom_kill 0；交易 service 设帽须留余量，P5 另裁）。**A3-2 Option 0 关闭**（checkpoint 收益≈0＋假依赖，设计推荐）。**A1-P0 去重表落档 §8**：H-A1-3 为假（陈旧点含 agent_bridge 双单例）、us.json 仅一份、lessons 非独有——A1 方向（迁出 vs 并入）仍待用户裁，本轮零 A1 代码。
+- **凭据**：`scripts/first_night_gate_report.py`＋`tests/test_first_night_net_label.py`（新3例）＋`scripts/event_stream_retention.py`＋`tests/test_event_stream_retention.py`（增3例共6绿）＋DEB-20261211 §7.2/7.3/8/9（416行）＋本条；零 app/ 改动、零重启、零 config/cron/env 变更（retention 既有 cron 行不动）；他人 WIP 未碰。
+- **验证**：`PYTHONPATH=. ./venv/bin/python -m pytest tests/test_first_night_net_label.py tests/test_event_stream_retention.py tests/test_perf_where.py -q`＝13 passed；E1 dry-run→实跑凭据 DEB §9.2；审计七面表 §9.1；探针 §9.3（MainPID 444050 不变）。
+- **未验证/待裁**：A2 点3/4（app/ 重启批）在途；A2 批1（exit_scorecard 双口径）待裁；A1 方向＋P1 扩面＋P5 内存帽待裁；D2/D3 仪器激活待裁；E2 写侧压缩另批。**E1 已清正文不可恢复**；回滚＝改回单一 14d 窗（止未来清理）。**最后更新：2026-12-11。**
+
 ## 2026-12-11 · 【用户「除了S2，其他的我授权执行」】A1–A3 架构设计落档（四处普查前提实测勘误）＋A2 批0 点1 okr_status 零差接线已实施
 
 - **结论**：qwen 设计批实测**推翻普查四前提**（GC 6005ms 属 Prewarm 非复盘／cgroup v1 内存键装饰性／event_stream 保留已在册且 729MB 为窗内稳态·89% 是 RSS 写侧放大／exit_staging 实测 4.1s·97.9% 死行·checkpoint 撤回），勘误已回写 survey DEB §5.3，**以 DEB-20261211-arch-batch §0 实测为准**。A2 批0 点1 已实施：db_utils 仅新增 `perf_where(conn,alias)` era+A9 组合入口＋okr_status 5 查询 WHERE 接线（q5 tr 限定）；**零差门**＝SQL 级冻结窗 5/5 逐值零差＋全脚本双跑 JSON 除时间戳全等（rc 均 0），生产 okr_latest/okr_history 双跑后复原零留痕；8 测试绿；kimi 审查可提交。**无需重启**（新增函数运行中服务不调用；okr_status 独立进程下次运行生效）。

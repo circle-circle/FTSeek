@@ -286,3 +286,131 @@ P1：`git checkout app/core/memory_manager.py`＋重启＋冒烟。P2：删 Herm
 - 测试：tests/test_perf_where.py 4 例（组合/fail-open/alias 限定/合成零差+排除生效）＋test_era_caliber.py 4 例＝8 绿。
 - 生效方式：db_utils 新增函数运行中服务不调用⇒零行为变更无需重启；okr_status 独立进程下次运行即生效。回滚＝git checkout 两文件。
 - 未做：点 2/5（exit_scorecard/first_night_gate_report）与点 3/4（app/ 须重启批）按 §2.4 排序另批；批1/批2 有差迁移须双口径并列＋用户裁。
+
+### 7.2 A2 批0 点2 exit_scorecard · 核验后降级批1（2026-12-11，未实施）
+- 实测（mode=ro，谓词正确 placement 于 ORDER BY 前）：默认 30 天窗 189→189 行**逐值零差**；但 `--since 2026-06-01` 1025→987、`2026-07-01` 993→987、`2026-07-11` 954→948（era 前 6 行＋A9 测试批被剔）。
+- 按 H-A2-1 门「有差⇒降级批1」：**不静默迁移**；批1 实施须双口径并列输出＋ADJUDICATED-CRITERIA 同步＋用户裁。exit_scorecard.py 零改动。
+- 验证过程勘误：首轮对拍曾把谓词误拼到 ORDER BY 之后（SQLite 解析为布尔排序表达式）致 170 行假序差，multiset 相等暴露后纠正——与点1 的 GROUP BY 假差异同型，**对拍拼接必须谓词在 WHERE 内**。
+
+### 7.3 A2 批0 点5 first_night_gate_report · 已实施（2026-12-11）
+- 改动：仅显示层——"净PnL" header 从毛额改 net_basis 合同口径（pnl_net 优先/毛+费均已知才回算/双缺不冒净＋"另N笔净额不可算未计入"注记）；SELECT 增 pnl_net/fees_est。**判据1 水下容差、判据4 TIME_EXIT 桶（>-100 门）的 realized_pnl 用法冻结未动**。
+- 验证：6 交易日双跑 header 差额==当日 fees_est 合计（±0.15 舍入内全 match）；非 header 输出逐字相同；tests/test_first_night_net_label.py 3 例（净口径/双缺不冒净/门冻结/差额=费用）绿。
+- 生效：独立脚本下次运行即生效，零重启。回滚＝git checkout 该文件。
+
+---
+
+## 8. P0 职责去重表（2026-12-11 亲核实测；§1.2 前置项，用户已授权按建议执行）
+
+- 边界：本节仅只读核查（jobs.json/代码/日志/产物文件，sqlite 未连接写）＋追加本节。**零代码/config/cron/Hermes job 改动，零重启，零 DB 写，零推送，零行情 API**。方向建议只建议不实施（§8.4）。
+- 方法：逐 job 读 `/root/.hermes/cron/jobs.json` 的 prompt/script 字段 → 追 carrier 与子脚本实际调用链 → 对产物/推送/写库逐一定位 file:line；进程内链按 §1.1 逐行复核；当日实跑凭据取 `logs/ftseek_us.log`（12-11 05:30:17→05:32:25 CST 复盘窗）。
+
+### 8.0 两条新勘误（推翻 §1.2/§1.4 的两个前提，先纠偏再去重）
+
+**勘误 5：`data/memory/us.json` 不存在——全仓只有一个 us.json。**
+- 实测 `ls /opt/ftseek/FTSeek-US/data/memory` → No such file or directory；真实文件＝`/root/.hermes/ftseek/memory/us.json`（33,666B，mtime 2026-12-11 05:32，与当日复盘窗吻合）。
+- `app/core/memory_manager.py:30-35`：`memory_dir` 缺省＝`~/.hermes/ftseek/memory`；全仓 grep `MemoryManager(`/`get_memory_manager(` **零调用方传自定义 memory_dir**（唯一构造点 :281 透传 None）。
+- ⇒ §1.2 表第 3 行的「`data/memory/us.json`」与 §1.4 第 3 条的「另一个 us.json」**是同一个文件**；「两个 us.json 以免改错」的前提不成立。`FTSEEK_MEMORY_FILE`（review_orchestrator.py:44 / memory_injector.py:31）与 MemoryManager 缺省路径指向同一文件。本节去重表按真实路径书写。
+
+**勘误 6：us.json「唯一写方＝orchestrator update_from_attribution」不成立——agent_bridge 是同文件的第二写方族。**
+- `app/llm/agent_bridge.py:300-301`：构造时 `self._memory = self._load_memory()` 读同一 us.json，**同样是永不重载的进程级快照**（单例 :1388 `get_agent_bridge`）。
+- 写路径三条（均经 `_save_memory` :347-355 整份覆写）：
+  1. `add_tagged_lesson`（:898-933）← `app/risk/position_exit_monitor.py:2176`（`_execute_exit` :2083 内，每次平仓调用）——**结构活、实测 dormant**：近 4 日日志「标签记忆已存储」=0、「Close confirmed」=0（当前出场主路径不走 `ExitMonitor._execute_exit`，根因未逐路径核，见 §8.5）。
+  2. `_update_memory`（:771-820）← Hermes 响应 `memory_updates`：EOD 响应消费 `scheduler_triggers.py:454/:440-463`、盘前计划响应 :1079、EOD 响应 :1346——**实测 dormant**：requests 每日堆积（最新 `eod_us_20261211_053225.json`），responses 停在 **2026-06-13**；jobs.json 全量扫描无任何消费 `ftseek/requests` 的 job，`cron/external-workers/` 为空。
+  3. `update_performance`（:1372-1381）——全仓 grep **零外部调用方**。
+- 另有手工写方：`scripts/migrate_us_memory_current_era.py`（一次性时代迁移，原子写＋备份，非常驻）。
+- ⇒ 迁出后若任一路径复活，agent_bridge 持旧快照整份覆写 ⇒ **与 MemoryManager 同型的丢更新风险**；P1 前置项必须扩面（§8.3 结论）。
+
+### 8.1 四载体实际调用链与产出（jobs.json 字段亲核）
+
+| 载体 | jobs.json 关键字段 | 实际调用链 | 实际写盘/写库 | 推送面 |
+|---|---|---|---|---|
+| `7a40dd7c9e94` 盘后综合复盘 | `no_agent=false`, model=qwen3.7-max, cron `0 5 * * 2-6`, deliver=`feishu:oc_a093…`, toolsets=[terminal,file,delegation], last_status=ok(12-11) | prompt Step1-12 逐脚本：post_market_audit / daily_direction_attribution / daily_alert_summary(--no-feishu) / okr_status＋ShadowTracker / signal_ic / live_reconcile_check / factor_neg_edge_shadow / entry_window_cohort / **daily_violation_scan**＋intraday_loss_breaker_shadow / **review_bundle --print-push** | `okr_latest.json`＋`okr_history.jsonl`（okr_status.py:653/675-676）；`reconcile_live.jsonl`(:165/177)；neg_edge jsonl(:127)；violation 心跳 log；**lessons 表＋lesson_gates**（daily_violation_scan.py:337 INSERT / :366,:383 UPDATE / :402 RETIRED，`source_type='violation_scan'` :28）；`bundle_<date>.json`（Step12 --print-push 也走 run() 落盘，review_bundle.py:139-145/208，16:07 ET 快照） | **整份报告推 feishu**（agent 最终回复）＋Step12 原样转贴判决书白话（prompt 明示「判决书唯一推送面」） |
+| `3a6c83bbd84c` DA 复盘+记忆 | `no_agent=true`, script=`deep_analysis_review_carrier.py`, cron `0 5 * * 2-6`, last_status=ok(12-11) | carrier（ops/hermes/deep_analysis_review_carrier.py:51-56）→ skill scripts：feedback_loop.py → **strategy_memory.db**（`data/strategy_memory.db`，strategy_memory.py:28；pattern/symbol 全量重建 :198-284＋lesson_log append :488）；deadfetus_collector / dc_calibration_collector / deadfetus_adjudicator（jsonl/json 记账） | strategy_memory.db 三表；deadfetus/dc_calibration 样本 jsonl。**不写 lessons 表、不写 us.json、不写 config**（`_write_exit_param_override` 2026-07-11 已退役，feedback_loop.py:398/489） | 成功 **[SILENT]**（2026-07-28 推送去重裁决）；仅失败/裁决触发时输出 |
+| **进程内 check_daily_review** | —（scheduler_triggers.py:472，hour≥16 ET，文件幂等 :498-513） | :514-516 generate_daily_review＋_push_review_text → :530 orchestrator.run_daily(push_report=False)（辩论 3×2＋Arbiter；:1753 _extract_lessons→:1915 INSERT；:1772 update_from_attribution→us.json；:1780 issue_extractor）→ :534-537 llm_issues 注入 review → :577 run_review_loop（IssueDetector＋ActionExecutor＋ExperienceAccumulator :1116-1117→:363 INSERT）→ :614 validate_lessons（:331 UPDATE） | `daily_review_<date>.json`＋Obsidian 双写（daily_review.py:1734-1790）；**lessons 表**（orchestrator/experience/auto 行＋验证更新）；**us.json**（memory_manager.py:83-92 save）；config（ActionExecutor→ConfigWriter，当日未触发） | 日报（hub，dedup_key=`review:日报:<title>`，:1096-1117）；**次日提示 :596 与教训验证 :622 走 notifier.send_text 直连**（存量路径，非 hub；当日实测经钉钉通道发出） |
+| `e86cd69ed2be` 复盘判决书 | `no_agent=true`, script=`review_bundle_carrier.py`, cron `35 6 * * 2-6`, last_status=ok(12-10) | carrier（ops/hermes/review_bundle_carrier.py:70）→ review_bundle.py --date ET当日 --vault；DB 只读（`mode=ro` :199-201） | `bundle_<date>.json`/`bundle_latest.json`/meta＋vault `REVIEW_<date>.md`（review_bundle.py:139-159）；零产物 rc4 护栏（carrier:97-101） | **默认不推**（REVIEW_BUNDLE_PUSH 关；2026-09-22 用户令）；rc0 严格静默 |
+
+当日进程内实跑凭据（logs/ftseek_us.log）：05:30:17 开始→05:32:24 结束（**127s**，与 §1.1 的 117/136s 同量级）；「教训提取: 7 候选, 7 写入」「ExperienceAcc 提取=1 持久化=1」「改进闭环完成: **0 问题, 0 修复**」「教训验证: 有效=7, 更新=7」；us.json last_updated=05:32:24.700。
+
+### 8.2 五项逐产出去重表（P0 核心产出）
+
+| # | 产出 | 判定 | 证据与「是否同物」 |
+|---|---|---|---|
+| 1 | **日报文本推送** | **职责重叠，非同一物**（与 `7a40dd7c9e94`） | 进程内＝DailyReviewGenerator 评分/6维日报（scheduler_triggers.py:514-516，hub 路径）＋次日提示(:589-596)/教训验证(:621-626)两条 notifier 直连小推；Hermes 7a40＝审计脚本＋LLM 综合报告（05:00 CST）＋Step12 判决书白话转贴。**数据源/生成方式/内容均不同，不是同物重复**，但同一盘后注意力面每日收 ≥2 份长报告＝事实上的双日报。3a6c 成功静默、e86c 默认不推 ⇒ 无第三份。Step12 与 e86c 的 bundle 是**同物两时刻**（16:07 快照 vs 18:35 复算，prompt 已明示以 18:35 为准） |
+| 2 | **lessons 表写入** | **非独有——今日已是双写方**（与 `7a40dd7c9e94` Step11 同表不同行） | 进程内写：review_orchestrator.py:1915（source_type=review_orchestrator）＋experience_accumulator.py:363＋lesson_injector.py:445 INSERT/:331 验证 UPDATE/:474 归档；Hermes 写：daily_violation_scan.py:337/366/383/402（source_type='violation_scan' 生命周期行＋lesson_gates）。**同表互补行，语义不重复**；时刻错峰（05:00 vs 05:30 CST）但无锁，WAL+busy_timeout 已具备（§1.4）。注意：3a6c 的 lesson_log 在 **strategy_memory.db**（另一 DB 另一表，喂 DA signal_gate.get_strategy_hint :106），与 lessons 表**不同物** |
+| 3 | **us.json 更新**（真实路径 `~/.hermes/ftseek/memory/us.json`，勘误 5） | **独有（仅进程内）**，但进程内写方不唯一（勘误 6） | 活写方＝orchestrator:1772→memory_manager.save（当日实测）；dormant 写方＝agent_bridge 三路径（position_exit_monitor:2176 / EOD 响应消费 / update_performance 零调用）。**四个 Hermes 载体均不写此文件**（feedback_loop 写 strategy_memory.db，不同物；7a40 九脚本 grep 零 us.json 写） |
+| 4 | **llm_issues 注入** | **独有（仅进程内）** | orchestrator.py:1780 issue_extractor.extract → scheduler_triggers.py:534-537 注入 review dict → review_loop IssueDetector/ActionExecutor 消费。Hermes 7a40 报告的「行动项≤3条 P0/P1/P2」只是**给人看的文本建议**，无注入、无执行、不落 llm_issues 结构 ⇒ 不同物 |
+| 5 | **ActionExecutor 配置写** | **独有（仅进程内）** | review_loop.py:369-505（SAFETY_BOUNDS :379-382 含 MAX_POSITION_PER_SYMBOL；ConfigWriter.update_param :487）。7a40 全部九脚本＋3a6c 四脚本 grep **零 unified_config 写**（violation_scan 只写 lessons/lesson_gates；neg_edge/breaker 均 record-only）。风险提示：7a40 是 **agent 模式带 file/terminal 工具**，「不自动改参」仅靠 prompt 纪律约束，非结构隔离 |
+
+### 8.3 H-A1-3 核查：迁出后陈旧点是否唯一
+
+**get_memory_manager/memory_file 全部消费方（grep 全仓 *.py）**：
+- `get_memory_manager`：review_orchestrator.py:1761（写入口）＋llm_pipeline.py:1060-1062（读，盘前计划 prompt，LLMStrategyLoop 活路径）＋tests/test_push_governance_20261018.py:98（monkeypatch）。scripts/ops 零消费。
+- `memory_file`/`FTSEEK_MEMORY_FILE`：memory_manager.py:35、memory_injector.py:31/39/254-257、review_orchestrator.py:44/463/2465、agent_bridge.py:300（MEMORY_DIR 拼接，同路径）。
+
+**us.json 读写方清单（单文件，勘误 5）**：
+
+| 方 | 位点 | 读/写 | 新鲜度 |
+|---|---|---|---|
+| MemoryManager 单例 | memory_manager.py:39 构造读盘；:83 save 整份覆写 | 写（orchestrator:1772 触发）＋读（get_context_for_prompt） | **永不重载**（:278-282 单例）⇒ 迁出后陈旧至重启 |
+| llm_pipeline 盘前计划 | llm_pipeline.py:1060-1062 | 读（经上行单例） | 同上，**活路径 L3** |
+| MemoryInjector（辩论） | memory_injector.py:252-262 现读；**但 inject() 有 300s TTL 缓存**（:37-42 cache_ttl=300，:59-62 命中即返） | 读（debate_planner.py:109-110 消费） | 陈旧 **≤5min 有界**——§1.4 第 3 条「读侧每次现读」只在 _load_us_memory 函数层成立，inject 层有缓存，须落档 |
+| orchestrator 自身 | :463 _build_memory_context / :2465 _verify_memory_evidence | 读 | 每次现 open，跨进程安全 |
+| agent_bridge 单例 | :301 构造快照；_format_memory_for_prompt :822 / search_lessons :935 读快照；_save_memory :347 整份覆写 | 读＋写（三路径，§8.0 勘误 6） | **永不重载**；scheduler_triggers.py:431 的 search_lessons 返回值被丢弃（battle_plan={} 注释「断线」）＝死读 |
+| 迁移脚本 | scripts/migrate_us_memory_current_era.py | 写（手工一次性） | 原子写＋备份 |
+
+**LessonInjector 缓存核查**：`load_active_lessons`（lesson_injector.py:101-131）**每次现查 SQL，无进程内缓存**；generate_trade_constraints(:190)/battle_plan 注入(:140)/get_next_day_hints(:505) 均经它；signal_pipeline.py:284 每轮扫描刷新 `_lesson_constraints`；pre_trade_check.py:525（交易门）每次现查 ⇒ **lessons 面跨进程安全**（WAL 前提已在 §1.4）。
+
+**结论：H-A1-3 按原陈述为假——陈旧点不唯一。** ①MemoryManager 单例（设计已识别）；②**agent_bridge 单例快照（同文件第二写方族，设计未识别）**——今日 dormant 但结构活，出场路径或 EOD 消费一旦复活即持旧覆写；③MemoryInjector 300s TTL（有界，可接受但须写明）。**P1 前置项须扩面**：`_reload_if_changed()` 同时覆盖 MemoryManager 与 agent_bridge（或先经六面审计＋用户裁退役 agent_bridge 三写路径），未扩面前不得进 P3。另：§1.4 第 3 条「两个 us.json」表述按勘误 5 更正为单文件。
+
+### 8.4 方向建议（只建议不实施，供用户裁「迁出 vs 并入」）
+
+**建议＝迁出独立 worker（§1.3 方案 A），且 P1 扩面至 agent_bridge。** 理由：
+1. **五项产出中三项独有且构成闭环**（llm_issues 注入→ActionExecutor→教训验证回写 lessons）：并入 Hermes 须把该闭环改写为 prompt 步骤＝逻辑变更，违反 §1.3「逻辑逐字不改」与 P2 影子等价门；迁出可原样搬迁、确定性腿可逐字段 diff。
+2. **安全半径**：并入对象 7a40 是 agent 模式（file/terminal 工具），把配置自动写权放进 LLM agent＝半径扩大；no_agent worker 跑冻结代码＋SAFETY_BOUNDS 不变，半径更小（§1.9 分级维持）。
+3. **并入不减载体只增 prompt 复杂度**：Hermes 侧已有自己的独有产出（strategy_memory.db 喂 DA、violation 生命周期、bundle 证据面），与进程内闭环不同物；「退役并入」实际只能并掉日报推送一项，其余三项仍须新载体承载 ⇒ 第 5 载体问题换个形态存在。
+4. **lessons 双写今日已存在**（§8.2#2），迁出不新增写面，只把进程内写方挪进 worker，WAL+busy_timeout 前提不变。
+
+**方案 B（退役并入）的成立条件**（若用户仍倾向小半径）：须先另裁退役 ActionExecutor 自动写（§1.1 明确排除在本设计外）＋接受日报评分产物消失或脚本化并入 7a40 报告——行为变更面反而更大，不建议作为 A1 首选。**双日报治理可独立拆出**：如把日报评分段脚本化并入 7a40 报告（推送面归一），worker 只留闭环——属独立推送治理议题，不与 A1 同批（一次一变量）。
+
+### 8.5 未验证项（本节未闭环，实施方须补）
+
+1. push hub feishu webhook（`FEISHU_WEBHOOK_URL_US`）与 Hermes deliver `oc_a093…` 是否同群未核（未读 env）⇒「双日报落在同一注意力面」按配置面推断，未实弹验证。
+2. `add_tagged_lesson` 近 4 日零触发的根因：推断出场走 playbook exit_engine 而非 `ExitMonitor._execute_exit`（「Close confirmed」=0 佐证），未逐路径核出场计数；**不得据此直接判该写路径死代码**（退役须六面审计）。
+3. EOD requests 消费机制是否完全退役：jobs.json 无消费 job＋responses 停 6/13＋external-workers 空，但 Hermes 主 agent 是否有其它消费面未查。
+4. us.json `known_issues` 字段（orchestrator:463 读）未见写方，疑 legacy，未追。
+5. ActionExecutor 历史触发率仅核当日（0 问题 0 修复）与 §1.1 近两次；未逐日回扫 config 变更审计表。
+6. 7a40 Step12（16:07 ET）与 e86c（18:35 ET）同日落两份 bundle 的覆盖顺序未实跑验证（prompt 已声明以 18:35 为准，属已知设计）。
+
+## 9. A3-E1 实施凭据＋H-A1-1 探针结果＋A3-2 关闭（2026-12-11，用户「按建议检查合理性执行优化落地」）
+
+### 9.1 六面＋第七面零引用审计（raw_artifact 正文收窗前置，skill six-surface-zero-ref）
+
+字面量：`raw_artifact` / `raw_events` / `event_stream.db`（含路径形）。
+
+| 面 | 命令 | 命中 | 分类 |
+|---|---|---|---|
+| 1 仓内 | `grep -rn "raw_artifact" app/ scripts/ tests/ ops/ --include=*.py --include=*.sh`；非 py 面 yaml/json/sh/md | 写方5源(sec_provider:166/federal_register:141/finnhub_news:98/google_news_rss:138/sec_edgar_atom:77)＋定义(models:32/store:39,145)＋清理(retention:51-62)＋备份strip(db_backup.sh:35)＋计数(store:282/report:39)＋tests | **正文活跃消费方=0**；唯一 SELECT raw_artifact 是 retention 自身 LENGTH 计数；ue_clue_adapter 走 get_recent_canonical_events（只读 canonical，lookback 24h<3d 窗） |
+| 2 crontab | `crontab -l`＋/etc/crontab＋/etc/cron.d/* | :370 retention/:375 vacuum/:381 ingest | 清理方/写方，非正文读方 |
+| 3 systemd | `systemctl cat ftseek-us`＋grep /etc/systemd/system | 0 | 零 |
+| 4 Hermes | jobs.json 43 job 全量 JSON 扫描 | 0 | 零（文件可读，144772B） |
+| 5 git hooks | grep .git/hooks 非 sample | 0 | 零 |
+| 6 动态字符串 | `_load_script_module/import_module` 派发点追＋config yaml event_stream 键 | clue 配置(:2677-2681) | canonical 读方配置，非正文 |
+| 7 判据/注册表 | shadow_registry＋ADJUDICATED-CRITERIA grep | 0 | 零（raw_events 行非任何判据分母） |
+
+结论：七面零活跃正文消费方；行是 raw_id dedup 基座全保留。审计通过后才实施。
+
+### 9.2 E1 实施与实跑凭据
+- 改动：`scripts/event_stream_retention.py` 增 `SOURCE_RETENTION_DAYS={"GOOGLE_NEWS_RSS":3}`；clean() 双窗 WHERE（非 GOOGLE 原 14d∧GOOGLE 3d，--days 更短取短）；输出增 google_rss_cutoff/days 两键（消费面仅日志）。tests 增 3 例（分源窗/短 override/dry-run），全套 6 绿。
+- 实跑（2026-12-11 06:34 CST）：dry-run 887 行/436,272,572B → 实跑 **888 行/436,302,574B**（间隔 1 行新摄取）；**raw_events 16155 行全保留、canonical_events 51862 不动、GOOGLE 3d 窗内 269 行正文保留**；rc=0。文件 733MB 页进 freelist，周日 02:50 VACUUM 还盘（既有 cron 不动）。
+- 回滚＝改回单一 14d（删 SOURCE_RETENTION_DAYS 特例）；**已清正文不可恢复**（审计证零消费方＋备份侧本就 strip，用户授权下执行）。
+
+### 9.3 H-A1-1 探针＝TRUE（glm-verifier 实证）
+- v1 确认（无 cgroup.controllers）；临时 cgroup ftseek_probe_476241 memory.high=64M，256MB 分配进程迁入：**oom_kill=0（节流非杀）**、Anolis backport 计数 memory.direct_reclaim_memcg_latency 总停滞 764,016ms（≥1s 事件 441 次）、RSS 封顶 ~76MB vs 无帽 280MB、无帽 1.11s vs 带帽 801s 仅完成 74MB。
+- 判定：backport 真执行 ⇒ §1.6 v1 直写载体可行；**但节流极端剧烈**——交易 service 设 memory.high=600M 须留足余量并观测（P5 审批时连同 H-A1-2/H-A3-3 并发窗观测一并裁）。
+- 清理确认：探针 cgroup/进程/临时文件全清，MainPID 444050 前后不变，service active，生产零触碰。
+
+### 9.4 A3-2 关闭（Option 0）
+按设计推荐与用户授权采 **Option 0 不动**：exit_staging 结算实测 4.1s/31.4MB，checkpoint 收益≈0 且引入"已平仓不可变"假依赖（29 个 UPDATE trade_records 位点）；97.9% 死行写侧已修、注册表裁「只留审计不删除」。本节即关闭凭据，Option 1 不再排期（如将来要收 129MB 另立批）。
+
+### 9.5 A1-P0 结论引用
+§8（general-purpose agent 落档）：H-A1-3 为假——陈旧点非唯一（MemoryManager＋agent_bridge 双单例＋memory_injector 300s TTL）；data/memory/us.json 不存在（仅 ~/.hermes 一份）；lessons 非进程内独有。**A1 迁出实施前 P1 须扩面 agent_bridge，且方向（迁出 vs 并入）仍待用户裁**——本轮不实施 A1 代码。
