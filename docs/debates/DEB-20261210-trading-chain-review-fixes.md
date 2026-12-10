@@ -60,4 +60,10 @@ updated: 2026-12-10
 - 11:40:39 CST `systemctl restart ftseek-us` → MainPID **336158**、NRestarts=0；`startup_smoke_check.py --wait 90` **8/8 PASS**；启动后 journal err=0，max trade_id 仍 2014，三仓数量不变、在途出场 0。
 - 10:29 CST 的非本批中间态重启不作为本批验收凭据；最终部署以 11:40 这次为准。
 - **未验证**：下一次日 K 自然 tick 的 quota 成功/节流与 bootstrap；今晚 regime 供给门自然写入；真实 partial HELD、外部平仓交错和共享报价超龄的自然事件；任何经济改善。上述均以隔离反例验证，不制造真实事故。
-- 回滚按文件/批次还原；任何 app 代码回滚或上线均须 `systemctl restart ftseek-us` 并跑启动冒烟。无 REAL 授权；未 commit/push。
+- 回滚按文件/批次还原；任何 app 代码回滚或上线均须 `systemctl restart ftseek-us` 并跑启动冒烟。无 REAL 授权。
+
+## 5. 提交记录
+
+- 用户完成 qwen4-max 价目更新后明确要求执行 commit。
+- 主提交 **`6bb6aafe9`**：`[RFC-225] [DEB-20261210] 全链安全与数据新鲜度修复，补全qwen4-max成本价目`；43 文件，含本轮代码、测试与治理记录；未 push。
+- Obsidian 自动生成笔记与三个历史研究探针未混入提交。

@@ -68,10 +68,10 @@
 
 ---
 
-## 2026-12-10 · 【用户「按照建议执行修复优化和调整」】全链复核发现项已修复并部署；自然窗待验，未 commit
+## 2026-12-10 · 【用户「按照建议执行修复优化和调整」】全链复核发现项已修复并部署；自然窗待验，已提交 `6bb6aafe9`
 
 - **结论**：修复 optional partial 盘前零成交阻断必要全平、外部平仓 actual-qty/事务/CAS/late-partial 恢复、日 K quota 节流/bootstrap/stale-cache 误报、共享报价有效龄、regime 3s 有界性、诊断 ET 日/SIM env、风险简报动态 10% 与 canary 次日盘前排除。E3/E5、RFC-226、REAL 权限均未开；现有 SIM 10% 裁决未改。
-- **凭据**：`docs/debates/DEB-20261210-trading-chain-review-fixes.md`；HEAD `18fad802c`，本批未 commit/push；新增 `tests/playbook/test_partial_optional_exit_release.py`；三份 intraday 载体 sha256=`a3ea0070…c782`。11:40 CST 最终重启 MainPID **336158**（10:29 中间态重启不作验收）。
+- **凭据**：`docs/debates/DEB-20261210-trading-chain-review-fixes.md`；基点 HEAD `18fad802c`，本批提交 **`6bb6aafe9`**（未 push）；新增 `tests/playbook/test_partial_optional_exit_release.py`；三份 intraday 载体 sha256=`a3ea0070…c782`。11:40 CST 最终重启 MainPID **336158**（10:29 中间态重启不作验收）。
 - **验证**：日 K **150P**、退出/账务 **108P**、入场/regime/报表 **250P**、相邻 **176P**、W456 **16P**；终审残留收口后退出+W456 **125P**、跨链集成 **123P**；py_compile/undefined-names/focused diff-check 过；启动冒烟 **8/8**、journal err0、GOOG7/AAPL7/PDD29 与 max trade2014 不变、在途0。pipeline size 3842>3700 为既存红，本批净增0。
 - **未验证**：下一次日 K 自然 tick 的 quota 恢复/bootstrap/pacing、今晚 regime 自然写入、真实故障交错与共享报价超龄、经济改善；未跑全仓 pytest。不得把部署/测试绿写成盈利或 REAL 毕业证据。回滚见 DEB §4。**最后更新：2026-12-10。**
 
