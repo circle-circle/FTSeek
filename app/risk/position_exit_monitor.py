@@ -2539,6 +2539,7 @@ class ExitMonitor:
             )
 
             if ret == 0 and data is not None and len(data) >= 15:
+                data_raw = data  # D1 额度止血 (2026-12-11, 用户授权): 原第二次同参请求复用首次数据
                 data = data.copy()
                 data['prev_close'] = data['close'].shift(1)
                 data['tr1'] = data['high'] - data['low']
@@ -2549,12 +2550,10 @@ class ExitMonitor:
 
                 # Volatility Floor
                 try:
-                    ret2, data200, _ = self._quote_ctx.request_history_kline(
-                        symbol, ktype=KLType.K_DAY, max_count=320,
-                        start=_start_a, end=_end_a
-                    )
-                    if ret2 == 0 and data200 is not None and len(data200) > 2:
-                        data200 = data200.copy()
+                    # 原为同参第二次 request_history_kline (每持仓每轮烧 2 槽);
+                    # 同参同窗返回等价, 复用首次原始数据逐值等价且免半截 bar 时点漂移
+                    if data_raw is not None and len(data_raw) > 2:
+                        data200 = data_raw.copy()
                         data200['prev_close'] = data200['close'].shift(1)
                         data200['tr'] = data200[['high', 'low', 'prev_close']].apply(
                             lambda r: max(r['high'] - r['low'],

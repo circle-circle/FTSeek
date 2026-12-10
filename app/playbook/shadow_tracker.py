@@ -125,14 +125,19 @@ US_MARKET_HOLIDAYS_2026 = {
 
 
 def is_trading_day(d: date = None) -> bool:
-    """检查是否为交易日 (排除周末和美国公共假日)"""
+    """检查是否为交易日 — 委托 SSOT 日历 (2026-12-11 T1 年界收口, DEB-20261210-netcap-speedup §5.4)。
+
+    原实现只查 US_MARKET_HOLIDAYS_2026: 2027-01-01 (周五, 元旦休市) 会被误判交易日。
+    现委托 holiday_calendar.is_us_holiday (周末→SSOT热缓存→硬编码2026-2028, 不发网络);
+    覆盖年份外 fail-closed 抛错, 不得猜测 (调用方须显式处理, 禁静默吞)。
+    US_MARKET_HOLIDAYS_2026 常量保留: pilot_policy/影子脚本/netcap AST 的既定本地入口。
+    """
     if d is None:
         d = datetime.now(_ET).date()
-    if d.weekday() >= 5:  # 周六=5, 周日=6
-        return False
-    if d.isoformat() in US_MARKET_HOLIDAYS_2026:
-        return False
-    return True
+    if d.year not in (2026, 2027, 2028):
+        raise ValueError(f"本地日历只覆盖 2026-2028; {d.isoformat()} 须先续编, 不得猜测")
+    from app.utils.holiday_calendar import get_holiday_calendar
+    return not get_holiday_calendar().is_us_holiday(d)
 
 
 class ShadowTracker:

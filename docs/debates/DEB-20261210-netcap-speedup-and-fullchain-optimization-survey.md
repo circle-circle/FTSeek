@@ -119,3 +119,27 @@ P1 EntryContextBatch／P2 指令状态遥测／RFC-226 冷票分流／provider �
 
 ### 9.3 本批改动面
 `scripts/breakeven_shadow_settle.py`＋`tests/test_breakeven_settle_cache_parity.py`（新）＋`scripts/deb20261210_net_reading_census.json`（新）＋本 DEB §8/§9＋handoff 条目。零 app/、零 config/cron/env、零重启、零推送、零交易 DB 写、零行情 API。他人 WIP 未碰。
+
+## 10. T1＋D1 生产批 · 已实施（2026-12-11 用户「除了S2，其他的我授权执行」）
+
+批准范围：除 S2 外全部普查项授权；执行仍按治理分批（等价性直落/影子先行/设计另批），一次一变量。本节为第一批 app/ 改动（T1 record-only 测量侧＋D1 零行为变更去重），其余项见 §11 排期。
+
+### 10.1 T1 交易日历年界收口（app/playbook/shadow_tracker.py）
+- `is_trading_day` 委托 SSOT `holiday_calendar.is_us_holiday`（周末→热缓存只读→硬编码 2026–2028，**不发网络**）；年界外 raise ValueError fail-closed（不得猜测）。**2027-01-01 误判交易日缺陷消除**。
+- `US_MARKET_HOLIDAYS_2026` 常量原样保留（pilot_policy/影子脚本/netcap AST 既定入口，消费方零改动）。
+- 范围核查：symbol_daily_loss_guard/pdt_guard 已走 SSOT（weekday 兜底仅 SSOT 整体不可用极态）；pilot_policy 已有 2027/2028 续编＋覆盖外 None 兜底——**真缺口仅 shadow_tracker 一处**。
+- 验证：tests/test_shadow_tracker_calendar_ssot.py 7 例（**冷缓存降级层** 2026 全年 365 日逐日与旧逻辑全等/2027 元旦/勘误日/2028/fail-closed/常量保留/周末）＋既有 test_shadow_tracker.py＋netcap 7 例合跑 **63 passed**；活体：pilot_policy 本地日历 {2026:10,2027:10,2028:9} 不变、netcap 输出 md5 锚点不变。
+- 语义注记（kimi 审查修正措辞）：**不得宣称全年无条件等价**——SSOT 热缓存含临时休市/修订时判定与旧 2026 死表分叉（旧=True 新=False），属**更权威的行为变更**（SSOT 既定语义，用户授权方向）；冷缓存降级层全等已逐日钉死。2029+ 抛错为死线设计（届时须续编，调用方 feishu_push/daily_tracking 无吞错包装，错误可见）。
+
+### 10.2 D1 ExitMonitor 同参双拉去重（app/risk/position_exit_monitor.py）
+- `_calc_atr_from_kline` 第二次同参 `request_history_kline(K_DAY,320)` 只为 median TR 底限 → 复用首次原始帧 `data_raw`，**API 2→1**（每持仓每轮省 1 历史额度槽；额度 300/300 已尽背景下直接止血）。median 计算代码逐字未动。
+- **不切换数据源**：旁路走 router 共享缓存的切换须复权等价验证（QFQ vs 原始价），另批影子，本批只去重。
+- 语义注记（kimi 审查修正措辞）：**不得宣称绝对零行为变更**——同参同窗下逐值等价成立，但原"第二次请求独立失败→跳过 floor"路径随请求本身消除（该失败模式不复存在，floor 在首次成功时必算）；方向＝更稳定，已声明。
+- 验证：tests/test_exit_monitor_atr_dedup.py 5 例（call_count=1、与独立参考实现逐值相等、floor 生效、rows<15/ret!=0/无 ctx 失败路径）＋exit 相关 4 文件 55 例回归绿；kimi 复跑 tests/risk 411P/3F，**三败均既存非本 diff 引入**（待归因另报）。
+- 附带收益：消除两次请求间半截 bar 时点漂移（原第二帧可能更新）。
+
+### 10.3 部署与边界
+- 重启前核：open_positions 3 笔 SIM（AAPL7/PDD29/MPC10）、order_tracking 无在途出场单（仅 6 月 stale 行）；app/ 无他人未提交 WIP（并行 hotfix ac05dfc32/1f918e9ed 仅 scripts/settle_extended_hours.py，不重叠）。
+- **已部署**：2026-12-11 00:30 CST（ET 11:30 盘中）`systemctl restart ftseek-us`→MainPID **439220**、启动冒烟 **8/8**（startup_smoke_check.py --wait 90）、journal 0 Traceback/CRITICAL、3 笔 SIM 持仓重启后不变；kimi 提交前审查 verdict＝可重启上线（措辞修正已采纳见 §10.1/10.2）。
+- 回滚＝git checkout 两 app 文件＋重启＋冒烟（T1/D1 各自独立可回滚）。
+- 未验证：重启后自然窗（ExitMonitor 5min 轮 ATR 取值与额度消耗、feishu 推送照常）；D1 省槽量遥测待自然 tick；kimi 报 tests/risk 3 既存失败归因另报。

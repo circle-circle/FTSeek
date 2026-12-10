@@ -71,6 +71,13 @@
 
 ---
 
+## 2026-12-11 · 【用户「除了S2，其他的我授权执行」】第一批 app/ 落地：T1 日历年界收口＋D1 ExitMonitor 双拉去重（已重启生效）
+
+- **结论**：授权范围＝除 S2 外全部普查项，执行仍按治理分批（等价直落/影子先行/设计另批）。本批＝T1＋D1：**T1** shadow_tracker.is_trading_day 委托 SSOT 日历（2027-01-01 元旦误判交易日缺陷消除；年界外 fail-closed 抛错；US_MARKET_HOLIDAYS_2026 常量保留、pilot_policy/影子脚本/netcap AST 消费方零改动）；**D1** ExitMonitor 同参双拉日K去重（API 2→1，每持仓每轮省 1 历史额度槽，额度 300/300 已尽下直接止血；median 计算逐字未动；**数据源不切换**，router 复权等价另批影子）。kimi 措辞修正已采纳：T1 全等仅冷缓存降级层成立（热缓存临时休市＝更权威的行为变更）；D1 非绝对零行为变更（第二次独立失败路径随请求消除）。
+- **凭据**：`app/playbook/shadow_tracker.py`＋`app/risk/position_exit_monitor.py`＋2 新测试文件（7+5 例）＋DEB-20261210-netcap-speedup §10＋本条；**重启 2026-12-11 00:30 CST（ET 11:30 盘中）MainPID 439220、冒烟 8/8、journal 0 Traceback/CRITICAL、3 笔 SIM 持仓 AAPL7/MPC10/PDD29 不变**；重启前核：在途出场单 0、app/ 无他人 WIP（并行 hotfix 仅 scripts/settle_extended_hours.py 不重叠）；他人 handoff/obsidian/未跟踪 WIP 未碰。
+- **验证**：`PYTHONPATH=. ./venv/bin/python -m pytest tests/test_shadow_tracker_calendar_ssot.py tests/test_shadow_tracker.py tests/test_portfolio_net_capacity.py tests/test_exit_monitor_atr_dedup.py tests/risk/test_exit_observability_and_state_hygiene.py tests/risk/test_exit_geometry_p1_contracts.py tests/risk/test_grace_hard_stop_contract.py tests/test_batch_f_contracts.py -q`（63+5+55 绿）；kimi 独立复跑 rc0＋棘轮不破；kimi 报 tests/risk 411P/3F 三败既存非本批（归因另报）；netcap md5 锚点不变。
+- **未验证**：D1 省槽量遥测与 ATR 取值自然窗（ExitMonitor 5min 轮）；feishu 推送自然 tick；T1 热缓存分叉自然事件；**其余授权项未实施**——D4 工程项/D2/D3 影子仪器/A1–A3 设计按序推进（DEB §5 清单＋§10.3 边界）。回滚＝git checkout 两 app 文件＋重启＋冒烟（T1/D1 各自独立）。**最后更新：2026-12-11。**
+
 ## 2026-12-10 · 【用户「如果确实无误执行优化落地」】S1 be_half 结算器 ~8x 提速已实施已验证（零 diff 门）＋S3 口径清单交付＋S2 不动声明
 
 - **结论**：批准范围沿用 P0 先例仅 scripts/tests-only（D3/D4/D5 app/ 项不覆盖仍另批）。`scripts/breakeven_shadow_settle.py` 解析缓存＋按日索引＋match_trade 分组：**447–568s→57–64s（~8x，glm 高载独立轮 912→62.3s）**，stdout 逐字节一致、artifact 除时间戳全等、parse_failures 0/0、判据/翻正门逐字未动；**27 测试绿**（21 契约＋6 双版对拍，基线钉死 SHA e33965aad）。kimi 首轮 REFUTED 两处（非字符串 ts 短路语义/不可哈希 symbol）已修复＋对拍钉死，复审 CONFIRMED；glm 4 项声明全 PASS＋哨兵夹具逐字一致。**内存代价 126→702MB**（45 票全史缓存，宇宙有界）：06:38 并发自然窗观测待验，构成压力则回滚/LRU 另批。S3 清单 `scripts/deb20261210_net_reading_census.json`：244 聚合点/134 文件，分叉风险 50；勘误"仅 2 处 SSOT"→消费方 ≥15。S2 测试懒加载本批不动（conftest 写闸顺序契约风险大于收益）。
