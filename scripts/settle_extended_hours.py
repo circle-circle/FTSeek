@@ -37,6 +37,10 @@ ROOT = Path(__file__).resolve().parent.parent
 os.chdir(str(ROOT))
 sys.path.insert(0, str(ROOT))
 
+# 历史K线错误分类的唯一真源 (2026-12-09 DEB 建立): quota / transient / other。
+# 本脚本只消费它, 不另写一份 marker 表 —— 两处判据必然漂移。
+from app.data.kline_error_policy import classify_kline_error
+
 try:
     from dotenv import load_dotenv
     load_dotenv(ROOT / ".env.us")
@@ -130,6 +134,18 @@ class _KlineUnavailable(Exception):
     """历史K线接口不可用(限频/连接). 该行保持未结算, 下次重跑补 — 绝不静默当"无数据"."""
 
 
+class _QuotaExhausted(Exception):
+    """7日历史K线额度已尽 (账户级, 不是单标的限频).
+
+    与 _KlineUnavailable 分开的原因: 限频重试有意义, 额度耗尽重试纯空转 ——
+    实测每次重试仍要 0.6s 限频间隔 + 3/6/9s 退避 (≈18s/标的), 673 标的的一轮会在
+    cron `timeout 300` 处被静默杀掉, 结果是「跑了一整轮、零产出、额度照样被吃掉」
+    (2026-12-10 归因: settle_ext_short_nearmiss 12-08 06:10 一轮 419 次请求、
+    吃掉 258/300 额度后被 timeout 杀, 账本自 10-29 起再没动过)。
+    故额度错误一律 fail-fast 抛本异常, 由调用方中止本轮。
+    """
+
+
 _KLINE_MIN_INTERVAL = float(os.getenv("SETTLE_KLINE_MIN_INTERVAL", "0.6"))
 _KLINE_RETRIES = int(os.getenv("SETTLE_KLINE_RETRIES", "3"))
 _last_kline_ts = [0.0]
@@ -156,10 +172,16 @@ def _kline_call(ctx, code, ktype, start, end, max_count):
         try:
             ret, kl, _msg = ctx.request_history_kline(
                 code, ktype=ktype, start=start, end=end, max_count=max_count)
-        except Exception:
-            ret, kl = -1, None
+        except Exception as _call_ex:
+            ret, kl, _msg = -1, None, str(_call_ex)
         if ret == RET_OK and kl is not None:
             return kl
+        # 额度不足 ≠ 瞬时限频: 错误原文可能落在第三位 msg, 也可能落在第二位 kl(字符串形态),
+        # 两处都看, 再交给 SSOT 分类器 (app.data.kline_error_policy, 与 provider/refresh 同一判据)。
+        _err_text = (_msg if isinstance(_msg, str) and _msg
+                     else (kl if isinstance(kl, str) else ""))
+        if classify_kline_error(_err_text) == "quota":
+            raise _QuotaExhausted("%s %s: %s" % (code, start, _err_text or "额度不足"))
         time.sleep(3 * (attempt + 1))
     raise _KlineUnavailable(f"{code} {start}")
 
@@ -382,6 +404,8 @@ def main():
     settled_rows = []
     n_new = 0
     n_api_unavailable = 0
+    n_quota_blocked = 0
+    quota_error_raw = None
     n_out_of_window = 0
     try:
         for r in rows:
@@ -396,6 +420,13 @@ def main():
                 continue
             try:
                 s = settle_row(r, ctx)
+            except _QuotaExhausted as _quota_ex:
+                # 账户级 7 日额度已尽: 逐行继续只会 0.6s/标的空转 (今日实测 288 次请求全被拒、
+                # 90 行白跑 27 分钟), 且会把整轮拖到 cron timeout 被静默杀死 ⇒ 立即中止本轮,
+                # 剩余行下一个自然周期再补。计数与原文落报告, 不静默。
+                n_quota_blocked += 1
+                quota_error_raw = str(_quota_ex)
+                break
             except _KlineUnavailable:
                 # K线接口不可用: 该行保持未结算 ⇒ 下轮重跑自动补. 计数进报告, 不静默.
                 n_api_unavailable += 1
@@ -444,6 +475,9 @@ def main():
         "historical_out_of_window_excluded": historical_out_of_window,
         # 接口不可用而未结算的行数 (>0 说明台账本轮有缺口, 下轮重跑自动补)
         "api_unavailable": n_api_unavailable,
+        # 7 日历史额度耗尽而中止本轮 (quota_error_raw 带账户原文; 0=本轮未撞墙)
+        "quota_blocked": n_quota_blocked,
+        "quota_error_raw": quota_error_raw,
         "ledger": ledger,
         # 持仓级并列读数 (RFC-162, 只印不判): n 是独立(源,日,标的)数, 不是分钟行数
         "ledger_by_position": ledger_pos,
@@ -486,6 +520,8 @@ def main():
         print(f"[settle] 新结算 {n_new} 行, API不可用跳过 {n_api_unavailable} 行(下轮重跑补), "
               f"窗外跳过 {n_out_of_window} 行, 历史窗外排除 {historical_out_of_window} 行, "
               f"累计 {len(all_settled)}, 台账 → {REPORT}")
+        if n_quota_blocked:
+            print(f"[settle] ⚠ 7日历史K线额度耗尽 ⇒ 本轮已中止, 剩余行下轮补: {quota_error_raw}")
         # RFC-162: 行级 vs 持仓级并列印一行, 防"行数看着达标"被当成样本够
         _b21r = report["b21_exec_settled_n"]
         _b21p = report["b21_exec_settled_pos_n"]

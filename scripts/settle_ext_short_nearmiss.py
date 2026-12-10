@@ -23,9 +23,21 @@
 用法:
   python scripts/settle_ext_short_nearmiss.py            # 结算所有未结算日
   python scripts/settle_ext_short_nearmiss.py --self-check   # Gate6 三态: TOO_EARLY/DEAD/LIVE
-挂载: crontab `10 6 * * 2-6` (北京; ET 前一日收盘+盘后结束后, 05:35 bar 保障与 05:47
-      replay 之后) — 见 docs/CONTROL-LOOP-LEDGER.md `crontab-ext-short-nearmiss-settle`。
-回滚: 删 cron 行 + `EXT_ENTRY_SHORT_NEARMISS_BAND` (executor 两行 env) ⇒ 记录与结算双停;
+挂载: **2026-12-10 起已从 crontab 摘除 (见下)**。原为 crontab `10 6 * * 2-6` (北京; ET 前一日
+      收盘+盘后结束后) — 台账行 docs/CONTROL-LOOP-LEDGER.md `crontab-ext-short-nearmiss-settle`。
+
+停用原因 (2026-12-10 归因, 证据 = OpenD 额度明细 request_time + SDK 协议日志 PID + 本脚本日志 PID 三处对齐):
+  ① 自 2026-10-29 起本脚本**零产出**: 未结算记录 773 条 / 673 唯一标的, 每轮逐条回落富途日K,
+     0.6s 限频 + 失败 3/6/9s 退避 ⇒ 必然撞 cron `timeout 300` 被杀; 而账本写入在循环之后,
+     被杀即"什么都没写" ⇒ 次日从头再来。10-30 起的轮转日志里只剩 OpenD 连接行, 无任何结算行。
+  ② 2026-12-08 06:10 那一轮 (PID 1357694) 因当刻额度尚有余量而跑进 419 次历史K请求,
+     **一次消耗 258 个唯一标的的 7 日额度** (占账户 300 的 86%) ⇒ 12-09 22:10 额度见底,
+     12-10 起生产链 (DA/LLMStrategyLoop) 76 只标的日K降级。
+  ③ 即使修好进度落盘, 它的样本池 (681 标的) 与 300/7日 的账户额度结构性不兼容 ——
+     复活前必须先解决"只取必要标的 + 走零额度路径 (get_cur_kline) + 落盘缓存"。
+本批已做的止血: 额度耗尽改为 fail-fast 中止本轮 (不再 18s/标的空转), 已算出的行照常落盘。
+
+回滚: 把 cron 行加回 + `EXT_ENTRY_SHORT_NEARMISS_BAND` (executor 两行 env) ⇒ 记录与结算双启;
       已落 jsonl/JSON 留档不删 (已产生样本不销毁)。
 """
 import argparse
@@ -142,7 +154,12 @@ def _settle_row(row):
             # 连不上 OpenD ≠ 没有 bar: 分开记, 否则"接口挂了"会被读成"这只票没数据"
             return {"settled": False, "reason": "ctx_unavailable"}
         try:
-            from scripts.settle_extended_hours import _day_bars
+            from scripts.settle_extended_hours import _day_bars, _QuotaExhausted
+        except ImportError:   # 模块搬走时不要变成"无数据", 分类仍按 api_unavailable 记
+            _day_bars, _QuotaExhausted = None, ()   # type: ignore[assignment]
+        try:
+            if _day_bars is None:
+                raise RuntimeError("settle_extended_hours._day_bars 不可导入")
             start = day if session != "afterhours" else (
                 d0 + timedelta(days=1)).strftime("%Y-%m-%d")
             bars = _day_bars(ctx, symbol, start, 6)
@@ -151,6 +168,9 @@ def _settle_row(row):
             if bars:
                 high, low, close = bars[0]["high"], bars[0]["low"], bars[0]["close"]
                 src = "futu_daily:" + bars[0]["date"]
+        except _QuotaExhausted as _quota_exc:   # 7日额度已尽: 与限频分开, 由 main 中止本轮
+            return {"settled": False, "reason": "quota_exhausted",
+                    "detail": str(_quota_exc)}
         except Exception as exc:   # 接口不可用 ≠ 无数据: 保持未结算, 下轮补
             return {"settled": False, "reason": "api_unavailable",
                     "detail": "%s: %s" % (type(exc).__name__, exc)}
@@ -228,7 +248,10 @@ def main():
 
     settled_ids = _already_settled()
     new_rows, skipped = [], 0
+    quota_abort = None
     for path in files:
+        if quota_abort:
+            break
         et_date = path.stem
         if et_date >= today:      # 当日未收盘, 不结
             continue
@@ -243,6 +266,12 @@ def main():
                 skipped += 1
                 continue
             res = _settle_row(row)
+            if res.get("reason") == "quota_exhausted":
+                # 账户级 7 日额度已尽: 走完剩下几百个标的只是 0.6s/标的空转, 整轮会在 cron
+                # `timeout 300` 处被静默杀掉 —— 连已算出的行一起丢 (10-29 起就是这样冻结的)。
+                # ⇒ 立即停手, 已算出的行照常落盘, 其余下轮补。
+                quota_abort = str(res.get("detail") or "quota_exhausted")
+                break
             rec = {"et_date": et_date, "session": row.get("session"),
                    "symbol": row.get("symbol"), "px": row.get("px"),
                    "chg_pct": row.get("chg_pct"), "ticks": row.get("ticks"),
@@ -274,6 +303,9 @@ def main():
                                   "why": why, "already_settled_skipped": skipped},
                                  ensure_ascii=False, indent=1))
     pend = sum(1 for r in new_rows if not r.get("settled"))
+    if quota_abort:
+        print("[settle-short-nearmiss] ⚠ 中止: 7日历史K线额度耗尽 ⇒ 本轮未走完全部记录 "
+              "(已完成 %d 行已落盘, 其余下轮补): %s" % (len(new_rows), quota_abort))
     print("[settle-short-nearmiss] %s 新增=%d (未结算 %d) 累计已结算 n=%d FADE=%s "
           "mean_mfe=%s mean_mae=%s edge=%s 裁决=%s"
           % (today, len(new_rows), pend, st.get("n", 0),
