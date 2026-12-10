@@ -284,3 +284,67 @@ def test_day_bars_fallback_returns_none_when_subscribe_fails(monkeypatch):
     except SEH._QuotaExhausted:
         pass
     assert ctx.calls["get"] == 0
+
+
+# ── 6. 零额度 5m 路径 (MFE/MAE 用) ─────────────────────────────────────────
+class _CurFiveMinCtx:
+    """日/5m 历史接口一律报额度耗尽; 5m 零额度路径返回给定 (date, minute) 行。"""
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.calls = {"hist": 0, "sub": 0, "get": 0}
+
+    def request_history_kline(self, *a, **kw):
+        self.calls["hist"] += 1
+        return -1, QUOTA_TEXT, None
+
+    def subscribe(self, codes, types):
+        self.calls["sub"] += 1
+        return 0, None
+
+    def unsubscribe(self, codes, types):
+        return -1, "订阅时间过短"
+
+    def get_cur_kline(self, code, n, ktype):
+        self.calls["get"] += 1
+        return 0, pd.DataFrame([{"time_key": ts, "open": o, "high": h,
+                                "low": l, "close": c} for ts, o, h, l, c in self.rows])
+
+
+def _reset_intraday(monkeypatch):
+    monkeypatch.setattr(SEH, "_intraday_cache", {})
+    monkeypatch.setattr(SEH, "_last_kline_ts", [time.time()])
+    monkeypatch.setattr(SEH.time, "sleep", lambda s: None)
+
+
+def test_intraday_falls_back_to_cur_kline_5m(monkeypatch):
+    """额度耗尽 ⇒ 5m 走零额度路径, 只取目标日那几根 (不得混入其它交易日)。"""
+    _reset_intraday(monkeypatch)
+    ctx = _CurFiveMinCtx([
+        ("2026-12-08 15:55:00", 10, 10.5, 9.9, 10.2),
+        ("2026-12-09 09:35:00", 10.2, 10.8, 10.0, 10.6),
+        ("2026-12-09 15:55:00", 10.6, 11.0, 10.4, 10.9),
+        ("2026-12-10 09:35:00", 11.0, 11.1, 10.7, 10.8),
+    ])
+    highs, lows, closes = SEH._intraday_path(ctx, "US.X", "2026-12-09")
+    assert (highs, lows, closes) == ([10.8, 11.0], [10.0, 10.4], [10.6, 10.9])
+    assert ctx.calls["sub"] == 1 and ctx.calls["get"] == 1
+
+
+def test_intraday_out_of_depth_raises_quota(monkeypatch):
+    """目标日不在零额度窗口内 ⇒ 抛额度错误 (下轮补), 不得当成该日无 5m 数据。"""
+    _reset_intraday(monkeypatch)
+    ctx = _CurFiveMinCtx([("2026-12-09 09:35:00", 10.2, 10.8, 10.0, 10.6)])
+    try:
+        SEH._intraday_path(ctx, "US.X", "2026-11-02")
+        assert False, "深度不够必须抛 _QuotaExhausted"
+    except SEH._QuotaExhausted:
+        pass
+
+
+def test_intraday_in_range_but_empty_is_none(monkeypatch):
+    """日期在窗口内却没有 bar ⇒ 确实无数据 (返回 None), 与额度不可用分开。"""
+    _reset_intraday(monkeypatch)
+    ctx = _CurFiveMinCtx([("2026-12-08 15:55:00", 10, 10.5, 9.9, 10.2),
+                          ("2026-12-10 09:35:00", 11.0, 11.1, 10.7, 10.8)])
+    assert SEH._intraday_path(ctx, "US.X", "2026-12-09") is None

@@ -303,16 +303,54 @@ def _day_bars(ctx, symbol, start, days):
     return bars
 
 
+def _cur_kline_5m_df(ctx, symbol):
+    """零额度 5m 路径: 最近 1000 根 (实测 15 个交易时段, 78 根/时段), 供 MFE/MAE 路径还原。
+
+    返回 DataFrame 或 None。深度不够的判定放在调用方 (按"目标日期是否落在返回范围内"区分
+    「额度不可用·下轮补」与「该日确实无 5m 数据」), 本函数只负责取数。
+    """
+    from futu import KLType, RET_OK, SubType
+    wait = _KLINE_MIN_INTERVAL - (time.time() - _last_kline_ts[0])
+    if wait > 0:
+        time.sleep(wait)
+    _last_kline_ts[0] = time.time()
+    ret, _msg = ctx.subscribe([symbol], [SubType.K_5M])
+    if ret != RET_OK:
+        return None
+    try:
+        ret, kl = ctx.get_cur_kline(symbol, 1000, KLType.K_5M)
+    finally:
+        try:
+            ctx.unsubscribe([symbol], [SubType.K_5M])
+        except Exception:
+            pass
+    if ret != RET_OK or kl is None or len(kl) == 0:
+        return None
+    return kl
+
+
 def _intraday_path(ctx, symbol, date_str):
     """当日 5m K 线, 用于 MFE/MAE 路径还原. 返回 (highs, lows, closes) 或 None(确实无数据).
 
     记忆化同 (标的,日期). 接口不可用会抛 _KlineUnavailable (区别于"确实没有5m数据")。
+
+    2026-12-10: 历史额度耗尽时改走零额度路径 (`_cur_kline_5m_df`, 实测 1000 根 = 15 个时段)。
+    深度不够 ⇒ 抛 `_QuotaExhausted` (保持"下轮补"语义); 日期在返回范围内却零 bar ⇒ None(真无数据)。
     """
     key = (symbol, date_str)
     if key in _intraday_cache:
         return _intraday_cache[key]
     from futu import KLType
-    kl = _kline_call(ctx, symbol, KLType.K_5M, date_str, date_str, 200)
+    try:
+        kl = _kline_call(ctx, symbol, KLType.K_5M, date_str, date_str, 200)
+    except _QuotaExhausted:
+        kl = _cur_kline_5m_df(ctx, symbol)
+        if kl is None:
+            raise
+        days = {str(x)[:10] for x in kl["time_key"].tolist()}
+        if days and not (min(days) <= date_str <= max(days)):
+            raise            # 目标日不在零额度窗口内 ⇒ 额度不可用, 下轮补 (不得当"无数据")
+        kl = kl[[str(x)[:10] == date_str for x in kl["time_key"].tolist()]]
     if len(kl) == 0:
         _intraday_cache[key] = None
         return None
