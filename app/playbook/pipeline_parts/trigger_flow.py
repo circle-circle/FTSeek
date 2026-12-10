@@ -1,9 +1,15 @@
 """盘中触发流 (阶段10迁自 app/playbook/pipeline.py)。"""
 from __future__ import annotations
 
+import time
 from typing import Any, Callable, Dict, Optional
 
 from app.playbook.entry_data_fetch import EntryDataUnavailable, fetch_entry_data
+
+# Shared full-context in-memory key: monotonic timestamp at fetch completion.
+# Downstream (reprice/TCA) adds (now - this) to the exchange quote age so a reused
+# snapshot cannot understate RFC-185 age by the trigger-gate elapsed time.
+ENTRY_TRIGGER_FULL_MONO_KEY = "_entry_trigger_full_monotonic"
 
 
 def check_intraday_trigger(
@@ -46,6 +52,8 @@ def check_intraday_trigger(
     修复: BUY触发=突破当日高点; SHORT触发=跌破当日低点. 不依赖MA20方向.
     成交量确认保留 (防止低流动性假突破).
     """
+    # 单次触发调用只发布本轮 full context；任何早退/quote fallback 都不得复用旧轮快照。
+    inst.pop("_entry_trigger_full_context", None)
     entry_price = inst.get("entry_price")
     if not entry_price or entry_price <= 0:
         return False
@@ -323,6 +331,12 @@ def check_intraday_trigger(
             ctx = fetch_entry_data(
                 scheduler, "trigger_context", data_router, "get_full_market_context", symbol)
         if ctx and isinstance(ctx, dict):
+            # Stamp at full-context retrieval, before the trigger gates run. The
+            # reprice consumer adds the elapsed time to the exchange quote age.
+            ctx[ENTRY_TRIGGER_FULL_MONO_KEY] = time.monotonic()
+            # router/provider may return a reused dict object; a new trigger round
+            # must re-arm elapsed-age accounting (else prior round's marker skips it).
+            ctx.pop("_entry_trigger_elapsed_age_applied", None)
             current_price = float(ctx.get("price", 0) or 0)
             day_high = float(ctx.get("day_high", 0) or ctx.get("high_price", 0) or 0)
             day_low = float(ctx.get("day_low", 0) or ctx.get("low_price", 0) or 0)
@@ -346,6 +360,11 @@ def check_intraday_trigger(
 
     if not current_price or current_price <= 0:
         return False
+
+    # P1 同轮复用：trigger 的 full 是本轮 knife/reprice/TCA 的同一份生产快照。
+    # 仅内存传递，不落指令DB；quote fallback 不冒充 full，后续仍走原有界重取。
+    if isinstance(ctx, dict) and float(ctx.get("price", 0) or 0) > 0:
+        inst["_entry_trigger_full_context"] = ctx
 
     # 如果没有日内高低点 (开盘第一根K线), 用 entry_price 作为基准
     if day_high is None or day_high <= 0:

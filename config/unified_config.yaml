@@ -685,6 +685,20 @@ llm:
       model_name: qwen3.7-max
       provider: dashscope
       timeout: 300
+    # 2026-12-10 用户提供官方定价页: help.aliyun.com/zh/model-studio/qwen4-max
+    #   qwen4-max 输入 10 元 / 输出 30 元（每百万 Token）。
+    #   本仓 cost_* 单位 = USD/千 Token；沿用本模型价目区声明性 USD/CNY=6.7156：
+    #     输入 10÷1000÷6.7156=0.001489；输出 30÷1000÷6.7156=0.004467。
+    #   仅供真实模型名 qwen4-max 的成本归集/直连兼容；不改 llm.features 路由，
+    #   不动共享 qwen(qwen3.7-max) 实体，避免跨 feature 隐式换模型。
+    qwen4-max:
+      api_key_env: DASHSCOPE_API_KEY
+      base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+      cost_in: 0.001489
+      cost_out: 0.004467
+      model_name: qwen4-max
+      provider: dashscope
+      timeout: 300
   # 2026-08-27 (SSOT收敛·A类清理): 删除本块 model/api_key/api_key_env/base_url/
   #   provider/thinking_level/timeout_seconds 7 死键 — LLMStrategyEngine 的真实 LLM
   #   调用走 call_llm("llm_strategy_engine") → llm.features 路由 (qwen→deepseek),
@@ -2217,7 +2231,12 @@ risk:
   account:
     max_daily_drawdown: 0.03
     sim:
-      max_peak_drawdown: 0.05
+      # 2026-12-09 用户裁「要放宽到10%」: SIM 峰值回撤停新线 0.05→0.10 (知情放宽, FOMC 夜)。
+      #   同时驱动 sim_entry_budget 包络 (equity−(1−th)×peak) 与 ACB 停新/LIQUIDATE 线;
+      #   峰值不重置, 日亏三档/四锁/退出参数不动。热载生效无需重启。
+      #   落档: docs/debates/DEB-20261209-sim-peak-drawdown-relax-5to10.md
+      #   回滚: 改回 0.05 (热载)。
+      max_peak_drawdown: 0.10
     # max_total_drawdown 已删除 (2026-08-24 全仓清理): 总回撤门 8/23 随死门删除
     # (DEB-20260823, ffafea48), 此键仅剩日志输出消费 = 死链. 总回撤防护现由
     # capital_safety 水位承担.

@@ -26,7 +26,7 @@ _spec.loader.exec_module(rep)
 
 def _mk_ckpt(day_dir: Path, symbol: str, tok_in: int, tok_out: int,
              cached: int = 0, finish: str = "stop", with_debate: bool = True,
-             raw: bool = False):
+             raw: bool = False, model: str = "qwen3.7-max"):
     day_dir.mkdir(parents=True, exist_ok=True)
     name = f"{symbol}.raw.json" if raw else f"{symbol}.json"
     doc = {}
@@ -35,7 +35,7 @@ def _mk_ckpt(day_dir: Path, symbol: str, tok_in: int, tok_out: int,
             "_usage": {"prompt_tokens": tok_in, "completion_tokens": tok_out,
                         "prompt_tokens_details": {"cached_tokens": cached}},
             "_finish_reason": finish,
-            "_model_reported": "qwen3.7-max",
+            "_model_reported": model,
         }
         if with_debate:
             doc["_llm_output"]["_debate"] = {"challenger_verdict": "AGREE"}
@@ -93,6 +93,34 @@ def _gw_day(cost=0.1, calls=2):
                                        "tok_out": 1000, "cost": cost, "trunc": 0}}}
 
 
+def test_qwen4_max_uses_user_supplied_official_price(tmp_data):
+    """qwen4-max 官方价 10/30 CNY每百万 → 0.001489/0.004467 USD每千。"""
+    costs = rep._llm_model_costs()
+    assert costs["qwen4-max"] == (pytest.approx(0.001489), pytest.approx(0.004467))
+    day = tmp_data / "da_checkpoint" / "2026-12-09"
+    _mk_ckpt(day, "US.Q4", 25000, 24000, model="qwen4-max", with_debate=False)
+    out = rep._query_da_direct("2026-12-09")
+    assert out["cost"] == pytest.approx(25.0 * 0.001489 + 24.0 * 0.004467)
+    assert out["unpriced_models"] == [] and out["unpriced_calls"] == 0
+    msg = rep._build_message(_gw_day(), _gw_day(cost=0.05), None, out, None)
+    assert "成本口径不完整" not in msg and "已知成本下限" not in msg
+
+
+def test_unknown_da_model_is_explicitly_unpriced_not_free(tmp_data):
+    day = tmp_data / "da_checkpoint" / "2026-12-08"
+    _mk_ckpt(day, "US.Q4", 25000, 24000, model="qwen-unknown-future", with_debate=False)
+    out = rep._query_da_direct("2026-12-08")
+    assert out["calls"] == 1 and out["cost"] == 0.0
+    assert out["unpriced_models"] == ["qwen-unknown-future"]
+    assert out["unpriced_calls"] == 1
+    assert out["unpriced_tokens"] == 49000
+
+    msg = rep._build_message(_gw_day(), _gw_day(cost=0.05), None, out, None)
+    assert "成本口径不完整" in msg
+    assert "qwen-unknown-future" in msg and "已知成本下限" in msg
+    assert "环比不可比" in msg
+
+
 def test_build_message_includes_da_section_and_full_cost():
     da = {"calls": 26, "ok": 26, "tok_in": 220000, "tok_out": 46000, "cached": 27000,
           "cost": 2.97, "trunc": 0, "challenger_calls": 26}
@@ -121,5 +149,7 @@ def test_build_message_no_calls_no_da_unchanged():
 
 def test_model_costs_contains_da_model():
     costs = rep._llm_model_costs()
-    assert "qwen3.7-max" in costs  # DA 生产模型必须可定价, 否则成本又归零失明
+    assert "qwen3.7-max" in costs  # 旧 DA 生产模型仍可定价
     assert costs["qwen3.7-max"][0] > 0
+    assert "qwen4-max" in costs  # 新 DA 生产模型不得再落入 UNPRICED
+    assert costs["qwen4-max"][0] > 0 and costs["qwen4-max"][1] > 0

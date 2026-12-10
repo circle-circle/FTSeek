@@ -2151,11 +2151,13 @@ class FutuLV3Provider:
             # [RFC-171] ret=-1 = OpenD 账户级频控 (与分钟K/其它进程共享配额, 应用侧
             #   60/30s 窗口只是近似 ⇒ 应用侧放行也可能被 OpenD 拒)。单次退避重试,
             #   避免一次抖动就把日K永久推到 TwelveData (口径不同 + 更慢)。
+            quota_logged = False  # ret==0 但空 data 的失败分支也要有定义
             if ret != 0:
                 # 第三返回值是 page_req_key，不是错误正文；错误字符串在 data。
                 # 兼容旧fake/其他适配器才回落第三值，避免生产日志永远 msg=None。
                 error_text = data if isinstance(data, str) else _err
-                if classify_kline_error(error_text) == "quota":
+                quota_logged = classify_kline_error(error_text) == "quota"
+                if quota_logged:
                     logger.warning(
                         f"[FutuLV3·DailyK] {symbol} 历史K线额度耗尽，取消退避重试，"
                         f"走缓存/Router备用源: {error_text}"
@@ -2241,9 +2243,14 @@ class FutuLV3Provider:
             else:
                 # 2026-08-27: 透出 OpenD retMsg；实际错误字符串在第二返回值 data，
                 # 第三值是 page_req_key（旧日志 msg=None 的错位根因）。
-                logger.warning(
-                    f"[FutuLV3·DailyK] {symbol} 日K线获取失败: ret={ret} "
-                    f"msg={data if isinstance(data, str) else _err}")
+                # 2026-12-10: quota 已在上方发过唯一一条 WARNING；此处不重复（12-09
+                #   实测每票两条，45min 内 76+76 条）。非 quota 仍保留 WARNING。
+                _fail_msg = (f"[FutuLV3·DailyK] {symbol} 日K线获取失败: ret={ret} "
+                             f"msg={data if isinstance(data, str) else _err}")
+                if quota_logged:
+                    logger.debug(_fail_msg)
+                else:
+                    logger.warning(_fail_msg)
                 # [DEB-20261202 C3] 从未成功标的累计 strikes → 达阈值冷却 (镜像 get_kline
                 #   2026-10-29)。曾成功标的失败不在此计数: 日K路径不触发 force_reconnect
                 #   (避免重连风暴), 断线判据仍由分钟K路径独掌; 这里只冷却数据面缺口。

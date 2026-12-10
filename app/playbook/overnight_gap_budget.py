@@ -7,9 +7,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import statistics
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
@@ -22,6 +24,9 @@ ENV_FLAG = "OVERNIGHT_GAP_BUDGET_SIM_CANARY"
 RULE_VERSION = SIM_GAP_CANARY_RULE_VERSION
 REASON = "OVERNIGHT_GAP_BUDGET_TRIM"
 BUDGET_FRACTION = 0.0015
+OPTIONAL_PARTIAL_RELEASE_MIN_TO_CLOSE = 13
+OPTIONAL_PARTIAL_RELEASE_MIN_AGE_S = 30.0
+logger = logging.getLogger(__name__)
 TRIM_MINUTES_TO_CLOSE_MAX = 20
 TRIM_MINUTES_TO_CLOSE_MIN = 10
 DEFAULT_KLINE = Path(__file__).resolve().parents[2] / "data" / "cache" / "daily_kline_v1.json"
@@ -262,7 +267,7 @@ def book_partial_reduction(conn, *, owner: Dict[str, Any], decision: Dict[str, A
     try:
         row = conn.execute(
             "SELECT metadata_json,direction,entry_price,entry_time,quantity,source_type,symbol,"
-            "exit_time,exit_price,futu_order_id,trade_date FROM trade_records WHERE id=?",
+            "exit_time,exit_price,futu_order_id,trade_date,realized_pnl FROM trade_records WHERE id=?",
             (owner["trade_id"],),
         ).fetchone()
         if row is None:
@@ -277,8 +282,6 @@ def book_partial_reduction(conn, *, owner: Dict[str, Any], decision: Dict[str, A
         if any(str(e.get("intent_id")) == str(intent_id) for e in events):
             conn.rollback()
             return False
-        if row[7] or row[8] not in (None, 0, 0.0):
-            raise ValueError("partial reduction trade is not open")
         owner_qty = float(owner["quantity"])
         trim_qty = float(qty)
         if trim_qty != float(owner["reduce_quantity"]) or not 0 < trim_qty < owner_qty:
@@ -293,10 +296,6 @@ def book_partial_reduction(conn, *, owner: Dict[str, Any], decision: Dict[str, A
         )
         if not immutable_match:
             raise ValueError("partial reduction immutable owner mismatch")
-        # position_sync 的已知竞态只先写 open_positions；trade_records 若已 remaining
-        # 而 intent 事件不存在，则可能是元数据丢失，不能猜测并重加 gross/fees。
-        if not math.isclose(float(row[4]), owner_qty, abs_tol=1e-9):
-            raise ValueError("partial reduction trade quantity conflict")
         plan = (decision.get("metadata") or {}).get("overnight_gap_budget_canary") or {}
         direction = str(row[1]).upper()
         entry = float(row[2])
@@ -353,11 +352,47 @@ def book_partial_reduction(conn, *, owner: Dict[str, Any], decision: Dict[str, A
             "completed_totals": totals,
         })
         meta["overnight_gap_budget_canary"] = state
+        meta_json = json.dumps(meta, ensure_ascii=False, default=str)
+        is_closed = bool(row[7]) or row[8] not in (None, 0, 0.0)
+        if is_closed:
+            # 外部平仓先于 partial ACK 落账：成交已经发生，不能再等宿主仓“变 open”。
+            # 仅当 closed 行数量恰为 owner_qty-trim（即外部只平了 remaining）且
+            # 身份/数量全部吻合时，才把该已成交 partial 合并回 closed trade；
+            # 保持 fees/net 原值（外部路径无完整费用证据），不伪造。
+            if not row[7] or row[8] in (None, 0, 0.0):
+                raise ValueError("partial reduction closed trade evidence incomplete")
+            if not math.isclose(float(row[4]), remaining, abs_tol=1e-9):
+                raise ValueError("partial reduction closed trade quantity conflict")
+            try:
+                prior_gross = float(row[11])
+                prior_exit = float(row[8])
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError("partial reduction closed trade pnl missing")
+            if (not math.isfinite(prior_gross) or not math.isfinite(prior_exit)
+                    or prior_exit <= 0):
+                raise ValueError("partial reduction closed trade pnl invalid")
+            combined_gross = prior_gross + gross
+            combined_exit = (prior_exit * remaining + float(price) * float(qty)) / owner_qty
+            combined_pct = combined_gross / (entry * owner_qty)
+            changed = conn.execute(
+                "UPDATE trade_records SET quantity=?,exit_price=?,realized_pnl=?,"
+                "pnl_pct=?,metadata_json=? WHERE id=? AND quantity=? AND exit_price=? "
+                "AND exit_time=? AND COALESCE(exit_price,0)>0 AND COALESCE(exit_time,'')!=''",
+                (owner_qty, combined_exit, combined_gross, combined_pct, meta_json,
+                 owner["trade_id"], row[4], row[8], row[7]),
+            ).rowcount
+            if changed != 1:
+                raise ValueError("partial reduction closed trade CAS failed")
+            conn.commit()
+            return True
+        # position_sync 的已知竞态只先写 open_positions；trade_records 若已 remaining
+        # 而 intent 事件不存在，则可能是元数据丢失，不能猜测并重加 gross/fees。
+        if not math.isclose(float(row[4]), owner_qty, abs_tol=1e-9):
+            raise ValueError("partial reduction trade quantity conflict")
         changed = conn.execute(
             "UPDATE trade_records SET quantity=?,metadata_json=? WHERE id=? AND quantity=? "
             "AND (exit_time IS NULL OR exit_time='') AND (exit_price IS NULL OR exit_price=0)",
-            (remaining, json.dumps(meta, ensure_ascii=False, default=str),
-             owner["trade_id"], row[4]),
+            (remaining, meta_json, owner["trade_id"], row[4]),
         ).rowcount
         if changed != 1:
             raise ValueError("partial reduction trade CAS failed")
@@ -448,3 +483,70 @@ def request_trim(*, dual, db_path: str, row: Dict[str, Any], meta: Dict[str, Any
         row["symbol"], plan["trim_qty"], row["direction"], target_env="sim",
         session="RTH", exit_owner=owner, exit_decision=decision)
     return result
+
+
+def release_optional_partial_on_preclose(dual, intent, result, *, now_epoch=None,
+                                         now_et=None) -> bool:
+    """收盘前释放「自己、明确零成交」的可选 partial intent，恢复普通退出规则。
+
+    只处理 RFC-225 partial（owner.exit_scope=partial ∧ reason=OVERNIGHT_GAP_BUDGET_TRIM）。
+    成功回执、成交/未知成交、年龄不足、不在收盘前 13 分钟内、活跃腿/成交未落账
+    均由本函数或 ``release_exit_intent`` 的既有守卫 fail-closed，绝不绕过。
+    返回 True 表示已归档删除，调用方应从 blocked_exits 移除该标的。
+    """
+    owner = intent.get("owner") if isinstance(intent.get("owner"), dict) else {}
+    decision = intent.get("decision") if isinstance(intent.get("decision"), dict) else {}
+    if (owner.get("exit_scope") != "partial"
+            or decision.get("reason") != REASON):
+        return False
+    if result.get("success"):
+        return False
+    dealt = result.get("dealt_qty")
+    if (isinstance(dealt, bool) or not isinstance(dealt, (int, float))
+            or not math.isfinite(float(dealt)) or float(dealt) != 0.0):
+        return False
+    now_epoch = time.time() if now_epoch is None else float(now_epoch)
+    try:
+        age_s = now_epoch - float(intent.get("created_at"))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if age_s < OPTIONAL_PARTIAL_RELEASE_MIN_AGE_S:
+        return False
+    if now_et is None:
+        from app.utils.timezone import now_et as _now_et
+        now_et = _now_et()
+    try:
+        from app.utils.holiday_calendar import get_us_close_minutes_et
+        close_minutes = get_us_close_minutes_et(now_et.date())
+    except Exception:
+        close_minutes = 16 * 60
+    minutes_to_close = close_minutes - (now_et.hour * 60 + now_et.minute)
+    if not 0 <= minutes_to_close <= OPTIONAL_PARTIAL_RELEASE_MIN_TO_CLOSE:
+        return False
+    evidence = {
+        "dealt_qty": dealt, "exit_state": result.get("exit_state"),
+        "partial_reduce_quantity": owner.get("reduce_quantity"),
+        "minutes_to_close": minutes_to_close,
+    }
+    try:
+        archive_path, refuse = dual.release_exit_intent(
+            intent["intent_id"], reason="optional_partial_preclose_takeover",
+            evidence=evidence, kind="optional_partial_preclose_release")
+    except Exception as exc:
+        logger.warning(
+            "[playbook] 收盘前释放可选减仓 intent 异常 symbol=%s intent=%s "
+            "(保持 fail-closed): %s", intent.get("symbol"), intent.get("intent_id"),
+            exc, exc_info=True)
+        return False
+    if archive_path is not None:
+        logger.warning(
+            "[playbook] 收盘前释放未成交可选减仓 intent symbol=%s env=%s intent=%s "
+            "archive=%s — 恢复普通退出规则 (SL/BE/trailing/PRE_CLOSE_EXIT) 评估",
+            intent.get("symbol"), intent.get("target_env"), intent.get("intent_id"),
+            archive_path)
+        return True
+    logger.warning(
+        "[playbook] 收盘前释放可选减仓 intent 被拒 symbol=%s intent=%s refuse=%s "
+        "— 保持 fail-closed (不绕过活跃腿/成交守卫)",
+        intent.get("symbol"), intent.get("intent_id"), refuse)
+    return False

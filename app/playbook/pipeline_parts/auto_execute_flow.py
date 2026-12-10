@@ -4,10 +4,12 @@ from __future__ import annotations
 import json
 import math
 import re
+import time
 
 # 2026-11-03 冻结长轮次: 主线程进度心跳 (与出场快循环心跳分离, 见 progress_beat)
 from app.observability.progress_beat import progress_ping  # noqa: E402
 from app.playbook.price_ledger import build_price_ledger, calculate_risk_reward
+from app.playbook.pipeline_parts.trigger_flow import ENTRY_TRIGGER_FULL_MONO_KEY
 from app.playbook.entry_data_fetch import (
     EntryDataUnavailable, fetch_entry_broker_positions, fetch_entry_data,
 )
@@ -53,6 +55,36 @@ def execution_admission_evaluate(inst: Dict[str, Any],
         payload["raw_instruction"] = raw
     from app.playbook.admission import evaluate as _adm_eval
     return _adm_eval(payload)
+
+
+def _apply_shared_ctx_elapsed_age(ctx: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """给同轮复用的 trigger full ctx 补上「取数→使用」elapsed (in-place)。
+
+    RFC-185 的 `lv3_quote_age_ms` 是取数时交易所报价龄, 不含 trigger gates 与
+    调用方之间的墙钟时间。复用同一对象时若不补 elapsed, 有效龄会被低估。
+    - 只加 elapsed, 不猜缺失值: 原 age 缺失/非法 ⇒ 原样返回 (仍走 fail-open 语义);
+    - in-place 修改同一对象, TCA 后续读取到的是同一份有效龄;
+    - 标记防止同一轮重复累加。
+    """
+    if not isinstance(ctx, dict) or ctx.get("_entry_trigger_elapsed_age_applied"):
+        return ctx
+    mono = ctx.get(ENTRY_TRIGGER_FULL_MONO_KEY)
+    raw_age = ctx.get("lv3_quote_age_ms")
+    if raw_age is None:
+        raw_age = ctx.get("quote_age_ms")
+    if mono is None or raw_age is None:
+        return ctx
+    try:
+        mono_f = float(mono)
+        base_f = float(raw_age)
+    except (TypeError, ValueError, OverflowError):
+        return ctx
+    if not (math.isfinite(mono_f) and math.isfinite(base_f)) or base_f < 0:
+        return ctx
+    elapsed_ms = max(0.0, (time.monotonic() - mono_f) * 1000.0)
+    ctx["lv3_quote_age_ms"] = int(round(base_f + elapsed_ms))
+    ctx["_entry_trigger_elapsed_age_applied"] = True
+    return ctx
 
 
 def _reprice_quote_age_gate(
@@ -877,9 +909,12 @@ def run_playbook_auto_execute(
                 inst["_knife_audit"] = _kg_audit
                 try:
                     _dr_kg = getattr(scheduler, "data_router", None) or getattr(scheduler, "market_data", None)
-                    _ctx_kg = (fetch_entry_data(
-                        scheduler, "knife_context", _dr_kg, "get_full_market_context", inst["symbol"])
-                        if _dr_kg is not None else None)
+                    _shared_full = inst.get("_entry_trigger_full_context")
+                    _ctx_kg = (_shared_full if isinstance(_shared_full, dict) else
+                               fetch_entry_data(
+                                   scheduler, "knife_context", _dr_kg,
+                                   "get_full_market_context", inst["symbol"])
+                               if _dr_kg is not None else None)
                     if _ctx_kg:
                         _px_kg = float(_ctx_kg.get("price") or 0)
                         _pc_kg = float(_ctx_kg.get("prev_close") or 0)
@@ -959,8 +994,12 @@ def run_playbook_auto_execute(
                        else (getattr(scheduler, "data_router", None)
                              or getattr(scheduler, "market_data", None)))
                 if _dr:
-                    _ctx = fetch_entry_data(
-                        scheduler, "reprice_context", _dr, "get_full_market_context", inst["symbol"])
+                    _shared_full = inst.get("_entry_trigger_full_context")
+                    _ctx = (_apply_shared_ctx_elapsed_age(_shared_full)
+                            if isinstance(_shared_full, dict) else
+                            fetch_entry_data(
+                                scheduler, "reprice_context", _dr,
+                                "get_full_market_context", inst["symbol"]))
                     # ── [RFC-185 2026-11-06] 报价陈旧度门 ──
                     #   这里取到的 ctx 就是下面算 entry/SL/TP/size 的那一跳; 它过旧
                     #   ⇒ 止损距离按旧价定, 实际风险偏离桶值 (TCA 实测 >30s 档

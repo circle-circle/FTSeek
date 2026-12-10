@@ -138,6 +138,48 @@ def run_playbook_generate(
                                 f"{_sup['have']}/{_sup['want']} 候选 ⇒ 视作生成完成, "
                                 f"跳过全量生成 (RFC-196)"
                             )
+                            # [F2-② DEB-20261209 §19.6→§20 2026-12-10] 供给门跳过时仍写每日
+                            #   regime 快照 (修尺子/测量恢复, 不改生成/下单/退出行为):
+                            #   11-09 起本分支不写 regime_log ⇒ D1 假阳性 + 每日环境测量丢失。
+                            #   - fetch_entry_market_regime(timeout_s=3): 有界 worker 内
+                            #     assess(publish_cache=False), 不发布进程级缓存 (同
+                            #     entry_data_fetch L98 先例); 超时放弃本轮快照, 不晚发布;
+                            #   - save_regime_log UPSERT by date 幂等, 与正常生成路径同 schema;
+                            #   - 独立 try/except: 快照失败只告警, 绝不改变跳过决策 (防异常落入
+                            #     外层"按未完成处理, 继续生成"而白跑 300-400s 长步)。
+                            try:
+                                # 有界入口: 3s 超时后放弃本轮快照 (worker 不晚发布),
+                                # 与 entry_data_fetch 的 publish_cache=False 纪律同源;
+                                # 失败只告警, 绝不落入外层"按未完成继续生成"的长步。
+                                from app.playbook.entry_data_fetch import fetch_entry_market_regime
+                                _skip_ctx = fetch_entry_market_regime(scheduler, timeout_s=3.0)
+                                _skip_f5 = ""
+                                if getattr(_skip_ctx, "score_shadow", None) is not None:
+                                    _skip_f5 = (f", F5影子: pre={_skip_ctx.spy_pre_price:.2f} "
+                                                f"score'={_skip_ctx.score_shadow} "
+                                                f"regime'={_skip_ctx.regime_shadow}")
+                                db.save_regime_log({
+                                    "date": today,
+                                    "regime": _skip_ctx.regime.value,
+                                    "vix": _skip_ctx.vix,
+                                    "spy_price": _skip_ctx.spy_price,
+                                    "spy_ma20": _skip_ctx.spy_ma20,
+                                    "spy_ma50": _skip_ctx.spy_ma50,
+                                    "score": _skip_ctx.score,
+                                    "notes": (f"top_n={_skip_ctx.top_n}, "
+                                              f"pos_mult={_skip_ctx.position_multiplier}"
+                                              f"{_skip_f5}, source=da_supply_skip"),
+                                })
+                                logger.info(
+                                    f"[playbook] {today} 供给门跳过分支 regime 快照已写 "
+                                    f"(F2-②): regime={_skip_ctx.regime.value} "
+                                    f"score={_skip_ctx.score}"
+                                )
+                            except Exception as _skip_regime_e:
+                                logger.warning(
+                                    f"[playbook] {today} 供给门跳过分支 regime 快照失败 "
+                                    f"(跳过决策不变, F2-②): {_skip_regime_e}", exc_info=True
+                                )
                             scheduler._playbook_generated_date = today
                             mark_generate_done(today, source="da_supply")
                             return None

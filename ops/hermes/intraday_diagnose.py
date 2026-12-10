@@ -69,7 +69,7 @@ STUCK_INTENT_S = 300    # intent 非 BOOKED 超 5min = 卡单
 # 执行侧证据源 (E2 归因用; 2026-12-09)
 EXEC_AUDIT_PATH = '/opt/ftseek/FTSeek-US/data/shadow/exec_gate_audit.jsonl'
 SIM_DD_CONFIG_PATH = '/opt/ftseek/FTSeek-US/config/unified_config.yaml'
-EXEC_EVIDENCE_WINDOW_S = 12 * 3600   # 日志时间戳是 CST: 12h 窗覆盖本 ET 交易日, 排除上一交易日 RTH
+CST_TZ = timezone(timedelta(hours=8))  # 日志时间戳为 CST (Asia/Shanghai, 无 DST)
 
 # 8/27 时钟统一: 硬编码 -4 → zoneinfo 真实 ET (DST 自适); 极端环境落固定偏移兜底
 try:
@@ -143,6 +143,7 @@ def _exec_evidence(today_str):
     attempts[sym]: 今日 `exec_gate_audit.jsonl` 中 action=skipped_fail 的行数
                    = 已走到"下单"这一步却被拒/失败 (说明价格门已放行)。
     budget[sym]:   日志中 `[SIM_ENTRY_BUDGET]` 行数 = 拒因是账户风险预算不足。
+                   日志时间戳按 CST 解释, 转 ET 后只保留 today_str 当日 (不跨日)。
     纯只读: 不写 DB、不改任何判定。
     """
     attempts, budget_audit = {}, {}
@@ -184,6 +185,12 @@ def _exec_evidence(today_str):
                 except ValueError:
                     n_bad_ts += 1
                     continue
+                # 日志是 CST 墙钟: 先按 CST 解释, 转 ET 后只保留本 ET 交易日。
+                # 不用「最新命中 - 12h」锚 — 该锚在 ET 早盘会把上一交易日 CST
+                # 晚间行算进今天 (12h 窗与 ET 日界不重合)。
+                et_day = ts.replace(tzinfo=CST_TZ).astimezone(et).date().isoformat()
+                if et_day != today_str:
+                    continue
                 m = re.search(r'US\.[A-Za-z0-9.]+', ln)
                 if m:
                     hits.append((ts, m.group(0).rstrip('.')))
@@ -194,12 +201,8 @@ def _exec_evidence(today_str):
     if n_bad_ts:
         print(f"[warn] 预算拒扫描: {n_bad_ts} 行时间戳不可解析 (已跳过)", file=sys.stderr)
     budget = {}
-    if hits:
-        # 时间基准取日志自身最新时间戳 —— 不依赖宿主时区 (日志是 CST)
-        cutoff = max(h[0] for h in hits) - timedelta(seconds=EXEC_EVIDENCE_WINDOW_S)
-        for ts, sym in hits:
-            if ts >= cutoff:
-                budget[sym] = budget.get(sym, 0) + 1
+    for _ts, sym in hits:
+        budget[sym] = budget.get(sym, 0) + 1
     # 两源取最大值而非覆盖: 日志每 CST 03:16 轮转后 12h 窗会丢掉本交易日上午的
     # 拒行 (审计行仍全在) ⇒ 取 max 才能既保住轮转前的完整计数, 又接住轮转后的新增。
     # 审计行 skip_why 只有 2026-12-09 之后的行才带, 故不能单靠任一方。
@@ -340,7 +343,7 @@ if db is not None:
         # 预算已满时给一次余额读数, 避免只报现象不给算术 (当日一次)
         if budget_blocked and state.get('budget_line_date') != today:
             cap = db.execute("SELECT current_equity, drawdown_pct FROM capital_state "
-                             "ORDER BY rowid DESC LIMIT 1").fetchone()
+                             "WHERE trade_env=1 ORDER BY id DESC LIMIT 1").fetchone()
             if cap and cap['current_equity'] and cap['drawdown_pct'] is not None:
                 eq = float(cap['current_equity'])
                 dd = float(cap['drawdown_pct'])

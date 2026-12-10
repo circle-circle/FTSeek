@@ -50,6 +50,29 @@ def test_state_roundtrip_and_corrupt_fails_open(tmp_path):
     assert _read_last_success(path) is None
 
 
+def test_cadence_skip_does_not_load_ingest_stack(monkeypatch, capsys):
+    """空跑只读状态并退出；不得初始化EventStore/IngestService。"""
+    import builtins
+    import sys
+    from scripts import event_stream_ingest as ingest
+
+    now = _dt(10, 0)
+    monkeypatch.setattr(ingest, "_now_et", lambda: now)
+    monkeypatch.setattr(ingest, "_is_us_trading_day", lambda day: True)
+    monkeypatch.setattr(ingest, "_read_last_success", lambda: now)
+    real_import = builtins.__import__
+
+    def guarded_import(name, *args, **kwargs):
+        if name in {"app.event_stream.ingest_service", "app.event_stream.store"}:
+            raise AssertionError(f"cadence skip loaded {name}")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+    monkeypatch.setattr(sys, "argv", ["event_stream_ingest.py", "--cadence"])
+    assert ingest.main() == 0
+    assert "cadence_skip" in capsys.readouterr().err
+
+
 def test_is_us_trading_day_uses_no_network_holiday_check(monkeypatch):
     class Calendar:
         def __init__(self, holiday):

@@ -79,7 +79,8 @@ def test_trading_day_gate_by_stdout():
 
 # ══════════════════════ B. 功能级沙盒实跑 ══════════════════════
 
-def _sandbox(tmp_path: Path, svc: str = "active") -> Path:
+def _sandbox(tmp_path: Path, svc: str = "active",
+             now_et_override: str | None = None) -> Path:
     """常量替换出沙盒副本: 不触生产 DB/state, 时钟与周末门测试无关化."""
     src = SRC
     repl = {
@@ -97,6 +98,10 @@ def _sandbox(tmp_path: Path, svc: str = "active") -> Path:
     for old, new in repl.items():
         assert old in src, f"沙盒替换锚点丢失: {old} — 生产脚本结构变了, 同步更新本测试"
         src = src.replace(old, new)
+    if now_et_override:
+        old = "now_et = datetime.now(et)"
+        assert old in src, "沙盒 now_et 锚点丢失"
+        src = src.replace(old, f"now_et = {now_et_override}")
     p = tmp_path / "carrier.py"
     p.write_text(src, encoding="utf-8")
     (tmp_path / "ftseek_us.log").write_text("", encoding="utf-8")
@@ -118,6 +123,7 @@ def _mk_main_db(tmp_path: Path, today: str):
         triggered INTEGER DEFAULT 0, executed INTEGER DEFAULT 0,
         skip_reason TEXT, execution_state TEXT);
     CREATE TABLE capital_state (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, trade_env INTEGER,
         current_equity REAL, drawdown_pct REAL, water_level TEXT,
         is_locked INTEGER DEFAULT 0, lock_reason TEXT);
     CREATE TABLE trade_records (
@@ -128,7 +134,9 @@ def _mk_main_db(tmp_path: Path, today: str):
                "(date,symbol,direction,confidence,entry_price,stop_loss,take_profit,"
                "position_size,decision_id,triggered,executed) VALUES (?,?,?,?,?,?,?,?,?,0,0)",
                (today, "US.TEST1", "BUY", 70, 100.0, 95.0, 110.0, 10, "DA-x"))
-    db.execute("INSERT INTO capital_state VALUES (100000, -0.001, 'green', 0, NULL)")
+    db.execute("INSERT INTO capital_state "
+               "(trade_env,current_equity,drawdown_pct,water_level,is_locked,lock_reason) "
+               "VALUES (1,100000,-0.001,'green',0,NULL)")
     db.commit()
     db.close()
 
@@ -221,6 +229,42 @@ def test_e2_attributes_budget_defer_over_db_label(sbx):
     assert "💰 SIM 入场风险预算剩余" in r.stdout, "预算余额行缺失"
     # 括号内的参数是首轮命中值 (前缀去重后不再更新), 不得当当前值印出
     assert "cap=2" not in r.stdout, f"陈旧参数值被当成当前值印出: {r.stdout!r}"
+
+
+def test_e2_budget_uses_et_today_and_sim_capital_row(tmp_path):
+    """预算拒日志按 CST→ET 日期过滤 (不按最新命中 12h 锚); 预算读 SIM capital 行."""
+    fixed = "datetime(2026, 12, 9, 9, 5, tzinfo=et)"
+    _mk_main_db(tmp_path, "2026-12-09")
+    _mk_exit_db(tmp_path)
+    carrier = _sandbox(tmp_path, now_et_override=fixed)
+    _run(carrier)  # seed state
+    db = sqlite3.connect(tmp_path / "ftseek_us.db")
+    db.execute("UPDATE playbook_instructions SET triggered=1, "
+               "skip_reason='chase_cap_enforced(...)' WHERE symbol='US.TEST1'")
+    # REAL 行 id 更大: 预算查询必须仍取 trade_env=1 的 SIM 行 ($100,000)
+    db.execute("INSERT INTO capital_state "
+               "(trade_env,current_equity,drawdown_pct,water_level,is_locked,lock_reason) "
+               "VALUES (0,111111,-0.20,'green',0,NULL)")
+    db.commit(); db.close()
+    with (tmp_path / "ftseek_us.log").open("a", encoding="utf-8") as f:
+        # ET 09:04 12-09 (today)
+        f.write("2026-12-09 22:04:00,000 [X] [a.b] WARNING: [SIM_ENTRY_BUDGET] US.TEST1\n")
+        # ET 21:05 12-08 (yesterday), 但距 today 行仅 12h — 旧 12h 锚会误计
+        f.write("2026-12-09 10:05:00,000 [X] [a.b] WARNING: [SIM_ENTRY_BUDGET] US.TEST1\n")
+    sp = tmp_path / "state.json"
+    st = json.loads(sp.read_text())
+    st["trig_pending_first_seen"] = {"US.TEST1": time.time() - 660}
+    sp.write_text(json.dumps(st))
+    r = _run(carrier)
+    assert "下单被拒 1 次" in r.stdout, f"跨 ET 日的 CST 日志被计入: {r.stdout!r}"
+    assert "权益 $100,000" in r.stdout, f"预算未读 trade_env=1 SIM 行: {r.stdout!r}"
+    assert "$111,111" not in r.stdout
+
+
+def test_budget_source_has_no_12h_anchor_and_scopes_trade_env():
+    assert "EXEC_EVIDENCE_WINDOW_S" not in SRC
+    assert "astimezone(et).date().isoformat()" in SRC
+    assert "WHERE trade_env=1 ORDER BY id DESC LIMIT 1" in SRC
 
 
 def test_e2_budget_from_audit_when_log_rotated(sbx):
@@ -322,7 +366,9 @@ def test_e3_water_level_change(sbx):
     carrier, tmp_path, today = sbx
     _run(carrier)
     db = sqlite3.connect(tmp_path / "ftseek_us.db")
-    db.execute("INSERT INTO capital_state VALUES (97000, -0.03, 'yellow', 0, NULL)")
+    db.execute("INSERT INTO capital_state "
+               "(trade_env,current_equity,drawdown_pct,water_level,is_locked,lock_reason) "
+               "VALUES (1,97000,-0.03,'yellow',0,NULL)")
     db.commit(); db.close()
     r2 = _run(carrier)
     assert "🟡 水位变化: green → yellow" in r2.stdout

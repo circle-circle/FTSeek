@@ -758,6 +758,103 @@ def test_successful_empty_positions_keeps_existing_trigger_none_behavior(env):
     assert env.writes == []
 
 
+def test_real_trigger_full_context_is_reused_by_knife_reprice_and_tca(env):
+    """同一指令同一轮只取一次 full；下游收到同一对象而非新报价。"""
+    payload = {"symbol": "US.AAPL", "price": 101.0, "prev_close": 100.0,
+               "day_high": 100.5, "day_low": 99.0, "vwap_intraday": 100.8,
+               "atr": 3.0, "atr_percent": 2.97, "lv3_bid": 100.9, "lv3_ask": 101.1,
+               "quote_ts": "2026-11-20T10:00:00-05:00"}
+    env.router.get_full_market_context.return_value = payload
+    env.row["triggered"] = 0
+    env.cfg["premarket_invalidation_hard_gate"] = True
+    env.cfg["entry_time_cutoff_enabled"] = False
+    trigger_kwargs = env.trigger_kwargs()
+    trigger_kwargs["_symbol_streak_banned"] = lambda *args: False
+    trigger_kwargs["_calc_intraday_vol_ratio"] = lambda *args, **kwargs: None
+    trigger_kwargs["_check_liquidity_gate"] = lambda *args, **kwargs: (True, "")
+    trigger_kwargs["_calc_vwap_slope"] = lambda *args: None
+    trigger_kwargs["_capital_flow_divergence"] = lambda *args: None
+    real_trigger = lambda sched, inst: env.trigger.check_intraday_trigger(
+        sched, inst, **trigger_kwargs)
+    result = env.run_auto(reprice=True, overrides={"_check_intraday_trigger": real_trigger})
+    assert result["executed"] == 1, result
+    env.router.get_full_market_context.assert_called_once_with("US.AAPL")
+    env.router.get_quote.assert_not_called()
+    assert env.row["triggered"] == 1
+    assert isinstance(payload[env.trigger.ENTRY_TRIGGER_FULL_MONO_KEY], float), (
+        "trigger full context 未记录 monotonic 取数点")
+    assert env.tca.build_attempt_row.call_args.kwargs["ctx"] is payload
+    env.service.execute_instruction.assert_called_once()
+
+
+def test_shared_trigger_context_elapsed_age_blocks_overage(env):
+    """复用快照的有效龄 = 交易所龄 + 取数→reprice elapsed; 29s+2s ⇒ 过龄不起价。"""
+    env.cfg.update(entry_time_cutoff_enabled=False, premarket_invalidation_hard_gate=False,
+                   reprice_quote_age_gate_enabled=True, reprice_quote_age_max_ms=30000)
+    base = {"price": 101.0, "prev_close": 100.0, "day_high": 102.0, "day_low": 99.0,
+            "atr": 3.0, "atr_percent": 2.97, "lv3_bid": 100.9, "lv3_ask": 101.1,
+            "lv3_quote_age_ms": 29000}
+
+    def trigger(_sched, inst):
+        ctx = dict(base)
+        ctx[env.trigger.ENTRY_TRIGGER_FULL_MONO_KEY] = time.monotonic() - 2.0
+        inst["_entry_trigger_full_context"] = ctx
+        return True
+
+    env.load("app.risk.data_health_guard", "app/risk/data_health_guard.py")
+    result = env.run_auto(reprice=True, overrides={"_check_intraday_trigger": trigger})
+    assert result["executed"] == 0 and result["skipped"] == 1
+    assert any("stale_quote_gate" in (w.get("skip_reason") or "") for w in env.writes), (
+        f"有效龄未叠加 elapsed, 29s+2s 未被拦截: {env.writes!r}")
+
+
+def test_trigger_reused_dict_rearms_elapsed_age(env):
+    """router 复用同一 dict 时, 新触发轮必须清掉上一轮的 elapsed 标记。"""
+    shared = {"price": 101.0, "prev_close": 100.0, "day_high": 100.5, "day_low": 99.0,
+              "vwap_intraday": 100.8, "atr": 3.0, "atr_percent": 2.97,
+              "lv3_bid": 100.9, "lv3_ask": 101.1}
+    env.router.get_full_market_context.return_value = shared
+    env.cfg.update(entry_time_cutoff_enabled=False, entry_open_blackout_enabled=False,
+                   falsification_gates_enabled=False,
+                   entry_trigger_light_context_shadow_enabled=False)
+    kwargs = env.trigger_kwargs()
+    kwargs.update(_fetch_l1_micro=lambda *a, **k: None,
+                  _calc_intraday_vol_ratio=lambda *a, **k: None,
+                  _check_liquidity_gate=lambda *a, **k: (True, ""),
+                  _check_borrow_pool_gate=lambda *a, **k: (True, ""),
+                  _symbol_streak_banned=lambda *a, **k: False,
+                  _calc_vwap_slope=lambda *a, **k: None,
+                  _capital_flow_divergence=lambda *a, **k: None)
+    assert env.trigger.check_intraday_trigger(env.scheduler, env.row, **kwargs) is True
+    first = shared[env.trigger.ENTRY_TRIGGER_FULL_MONO_KEY]
+    shared["_entry_trigger_elapsed_age_applied"] = True
+    time.sleep(0.01)
+    assert env.trigger.check_intraday_trigger(env.scheduler, env.row, **kwargs) is True
+    assert "_entry_trigger_elapsed_age_applied" not in shared, (
+        "新轮次沿用上一轮 marker ⇒ reprice 会跳过 elapsed 累加")
+    assert shared[env.trigger.ENTRY_TRIGGER_FULL_MONO_KEY] > first
+
+
+def test_missing_trigger_full_context_preserves_bounded_reprice_fetch(env):
+    """mock/fallback触发没有full时不得凭空复用，reprice仍走原有界入口。"""
+    payload = {"price": 101.0, "prev_close": 100.0, "atr": 3.0,
+               "quote_ts": "2026-11-20T10:00:00-05:00"}
+    env.router.get_full_market_context.return_value = payload
+    result = env.run_auto(reprice=True)
+    assert result["executed"] == 1
+    env.router.get_full_market_context.assert_called_once_with("US.AAPL")
+    assert "_entry_trigger_full_context" not in env.row
+
+
+def test_trigger_early_return_drops_stale_round_context(env):
+    inst = {"entry_price": None, "symbol": "US.AAPL",
+            "_entry_trigger_full_context": {"price": 999.0}}
+    assert env.trigger.check_intraday_trigger(
+        env.scheduler, inst, **env.trigger_kwargs()) is False
+    assert "_entry_trigger_full_context" not in inst
+    env.router.get_full_market_context.assert_not_called()
+
+
 def test_blackout_shadow_uses_same_bounded_flight_without_late_publication(env):
     env.row["triggered"] = 0
     block = env.blocked({"price": 100})
@@ -1140,6 +1237,8 @@ def test_c2_shadow_uses_one_pair_worker_and_full_remains_production_input(env):
                   _check_liquidity_gate=lambda *a, **k: (True, "ok"),
                   _check_borrow_pool_gate=lambda *a, **k: (True, "ok"),
                   _symbol_streak_banned=lambda *a, **k: False)
+    env.load("app.playbook.trigger_context_equivalence",
+             "app/playbook/trigger_context_equivalence.py")
     triggered = env.trigger.check_intraday_trigger(env.scheduler, env.row, **kwargs)
     assert triggered is True
     pair.assert_called_once_with("US.AAPL")

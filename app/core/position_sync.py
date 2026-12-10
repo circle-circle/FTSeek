@@ -8,11 +8,13 @@ US Position Sync Module (FTSeek-US)
 
 import json
 import logging
+import math
 import threading
 import time
 import sqlite3
 import os
 import re
+from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Dict, Mapping, Optional
@@ -435,95 +437,219 @@ def _fetch_entry_vix_for_backfill() -> Optional[float]:
         return None
 
 
+_EXTERNAL_CLOSE_LEGACY_QTY = object()
+
+
+@contextmanager
+def _external_close_write_tx(conn):
+    """Serialize external-close metadata read → combine → UPDATE.
+
+    BEGIN IMMEDIATE prevents a concurrent partial booking from committing between
+    our metadata snapshot and the trade_records update.  If the caller already
+    owns a transaction, use a savepoint so its commit/rollback semantics are
+    preserved (never commit a caller-owned transaction from inside).
+    """
+    if conn.in_transaction:
+        conn.execute("SAVEPOINT external_close_upsert")
+        try:
+            yield
+        except BaseException:
+            conn.execute("ROLLBACK TO SAVEPOINT external_close_upsert")
+            conn.execute("RELEASE SAVEPOINT external_close_upsert")
+            raise
+        else:
+            conn.execute("RELEASE SAVEPOINT external_close_upsert")
+    else:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            conn.rollback()
+            raise
+        else:
+            conn.commit()
+
+
 def upsert_external_close_trade_record(
     conn, *, symbol, direction, entry_time, entry_price, exit_price, quantity,
     realized_pnl, pnl_pct, trade_mode, created_at, trace_id=None, signal_id=None,
-    futu_order_id=None, close_order_id=None,
+    futu_order_id=None, close_order_id=None, actual_quantity=_EXTERNAL_CLOSE_LEGACY_QTY,
 ):
-    closed_rows = conn.execute(
-        EXTERNAL_CLOSE_DUP_SQL,
-        (symbol, direction),
-    ).fetchall()
+    """Book an external close, combining already-booked canary partial legs.
+
+    ``quantity`` remains the legacy memory-size fallback.  When the trade has
+    partial-canary events, ``actual_quantity`` (the broker deal quantity of the
+    remaining leg) is mandatory: a stale PositionStore size would otherwise be
+    added to the partial quantity and double-count trimmed shares.
+    """
     close_order_id_value = str(close_order_id or "") or None
     current_entry_epoch = _entry_time_epoch(entry_time)
 
-    for row in closed_rows:
-        trade_id, closed_entry_time, closed_quantity, closed_order_id = row
-        if (
-            close_order_id_value is not None
-            and str(closed_order_id or "") == close_order_id_value
-        ):
+    with _external_close_write_tx(conn):
+        closed_rows = conn.execute(
+            EXTERNAL_CLOSE_DUP_SQL,
+            (symbol, direction),
+        ).fetchall()
+
+        for row in closed_rows:
+            trade_id, closed_entry_time, closed_quantity, closed_order_id = row
+            if (
+                close_order_id_value is not None
+                and str(closed_order_id or "") == close_order_id_value
+            ):
+                return {"action": "duplicate_skip", "trade_id": trade_id}
+
+            closed_entry_epoch = _entry_time_epoch(closed_entry_time)
+            if current_entry_epoch is None or closed_entry_epoch is None:
+                continue
+            if abs(current_entry_epoch - closed_entry_epoch) > 1:
+                continue
+            # 同一 entry_time + symbol + direction 已足以识别同一仓的外部平仓。
+            # 不比较 quantity：partial 合并后 closed.quantity 是 original，而重复事件
+            # 携带的是 remaining，数量比较会让无 order_id 的重放漏过 dup 守卫。
             return {"action": "duplicate_skip", "trade_id": trade_id}
 
-        closed_entry_epoch = _entry_time_epoch(closed_entry_time)
-        if current_entry_epoch is None or closed_entry_epoch is None:
-            continue
-        if abs(current_entry_epoch - closed_entry_epoch) > 1:
-            continue
-        if closed_quantity is not None and quantity is not None:
-            try:
-                if int(closed_quantity) != int(quantity):
-                    continue
-            except (TypeError, ValueError):
-                logger.warning(
-                    f"[外部平仓去重] {symbol} quantity 不可比较 "
-                    f"(closed={closed_quantity!r}, new={quantity!r}), 跳过该候选",
-                    exc_info=True,
-                )
-                continue
-        return {"action": "duplicate_skip", "trade_id": trade_id}
+        open_trade = conn.execute(
+            "SELECT id FROM trade_records WHERE symbol=? AND direction=? "
+            "AND (COALESCE(exit_price, 0)=0 OR COALESCE(exit_time, '')='') "
+            "ORDER BY id DESC LIMIT 1",
+            (symbol, direction),
+        ).fetchone()
+        if open_trade:
+            # RFC-225: 外部平仓只观察到 remaining；若此前有 canary 减仓，恢复原交易
+            # 数量并合并 gross/加权 exit。外部路径没有完整费用证据，fees/net 不伪造。
+            _cols = {r[1] for r in conn.execute("PRAGMA table_info(trade_records)")}
+            if "metadata_json" in _cols:
+                _meta_row = conn.execute(
+                    "SELECT metadata_json,entry_price,quantity FROM trade_records WHERE id=?",
+                    (open_trade[0],)).fetchone()
+                try:
+                    _meta = json.loads(_meta_row[0] or "{}")
+                except (TypeError, ValueError):
+                    _meta = {}
+                if not isinstance(_meta, dict):
+                    _meta = {}
+                _partial_state = _meta.get("overnight_gap_budget_canary") or {}
+                _has_partial = bool(_partial_state.get("events"))
+                if _has_partial:
+                    if actual_quantity is _EXTERNAL_CLOSE_LEGACY_QTY:
+                        # 旧调用方未区分 actual/fallback：其 quantity 本来即剩余腿数量。
+                        _remaining_qty_source = quantity
+                    else:
+                        _remaining_qty_source = actual_quantity
+                    try:
+                        _remaining_qty = float(_remaining_qty_source)
+                    except (TypeError, ValueError, OverflowError):
+                        _remaining_qty = None
+                    if (_remaining_qty is None or not math.isfinite(_remaining_qty)
+                            or _remaining_qty <= 0):
+                        # 不能把 stale memory size 与 partial 相加；留给人工/下一轮
+                        # 用真实成交数量重试，绝不写错账。
+                        logger.error(
+                            "[外部平仓] %s 已有 partial 事件但缺少券商实际平仓数量 "
+                            "(actual_quantity=%r)；拒绝合并 (fail-closed)", symbol,
+                            actual_quantity)
+                        conn.execute(
+                            "UPDATE trade_records SET exit_reason="
+                            "'external_close_reconcile_blocked' WHERE id=? AND "
+                            "(COALESCE(exit_price,0)=0 OR COALESCE(exit_time,'')='')",
+                            (open_trade[0],))
+                        return {"action": "blocked_missing_exit_qty",
+                                "trade_id": open_trade[0]}
+                    from app.playbook.overnight_gap_budget import combine_close_values
+                    _combined = combine_close_values(
+                        _meta, _remaining_qty, float(exit_price), float(realized_pnl), None,
+                        entry_price=float(_meta_row[1]), direction=direction,
+                        trade_date=str(entry_time)[:10], current_fee_breakdown=None)
+                    if _combined is None:
+                        logger.error(
+                            "[外部平仓] %s partial 元数据不完整 (缺 completed_totals)；"
+                            "拒绝用 memory quantity 覆盖 (fail-closed)", symbol)
+                        conn.execute(
+                            "UPDATE trade_records SET exit_reason="
+                            "'external_close_reconcile_blocked' WHERE id=? AND "
+                            "(COALESCE(exit_price,0)=0 OR COALESCE(exit_time,'')='')",
+                            (open_trade[0],))
+                        return {"action": "blocked_partial_metadata_incomplete",
+                                "trade_id": open_trade[0]}
+                    quantity = _combined["original_qty"]
+                    exit_price = _combined["exit_price"]
+                    realized_pnl = _combined["gross"]
+                    pnl_pct = realized_pnl / (float(_meta_row[1]) * quantity)
+            _observed_qty = _meta_row[2] if "metadata_json" in _cols else None
+            _params = [exit_price, created_at, quantity, realized_pnl, pnl_pct,
+                       close_order_id, trace_id, signal_id, futu_order_id,
+                       open_trade[0]]
+            _sql = (
+                "UPDATE trade_records SET exit_price=?, exit_time=?, quantity=?, "
+                "realized_pnl=?, pnl_pct=?, exit_reason='external_close', "
+                "close_futu_order_id=?, trace_id=COALESCE(trace_id, ?), "
+                "signal_id=COALESCE(signal_id, ?), futu_order_id=COALESCE(futu_order_id, ?) "
+                "WHERE id=? AND (COALESCE(exit_price, 0)=0 OR COALESCE(exit_time, '')='')"
+            )
+            if _observed_qty is not None:
+                # 在写事务内再做一次 CAS：即便调用方已持 deferred 事务，也拒绝
+                # 覆盖读快照后被 partial booking 改过的行。
+                _sql += " AND quantity=?"
+                _params.append(_observed_qty)
+            _changed = conn.execute(_sql, tuple(_params)).rowcount
+            if _changed != 1:
+                raise ValueError("external_close_open_trade_changed")
+            return {"action": "updated_open_trade", "trade_id": open_trade[0]}
 
-    open_trade = conn.execute(
-        "SELECT id FROM trade_records WHERE symbol=? AND direction=? "
-        "AND (COALESCE(exit_price, 0)=0 OR COALESCE(exit_time, '')='') "
-        "ORDER BY id DESC LIMIT 1",
-        (symbol, direction),
-    ).fetchone()
-    if open_trade:
-        # RFC-225: 外部平仓只观察到 remaining；若此前有 canary 减仓，恢复原交易
-        # 数量并合并 gross/加权 exit。外部路径没有完整费用证据，fees/net 不伪造。
-        _cols = {r[1] for r in conn.execute("PRAGMA table_info(trade_records)")}
-        if "metadata_json" in _cols:
-            _meta_row = conn.execute(
-                "SELECT metadata_json,entry_price FROM trade_records WHERE id=?",
-                (open_trade[0],)).fetchone()
-            try:
-                _meta = json.loads(_meta_row[0] or "{}")
-            except (TypeError, ValueError):
-                _meta = {}
-            from app.playbook.overnight_gap_budget import combine_close_values
-            _combined = combine_close_values(
-                _meta, float(quantity), float(exit_price), float(realized_pnl), None,
-                entry_price=float(_meta_row[1]), direction=direction,
-                trade_date=str(entry_time)[:10], current_fee_breakdown=None)
-            if _combined is not None:
-                quantity = _combined["original_qty"]
-                exit_price = _combined["exit_price"]
-                realized_pnl = _combined["gross"]
-                pnl_pct = realized_pnl / (float(_meta_row[1]) * quantity)
-        conn.execute(
-            "UPDATE trade_records SET exit_price=?, exit_time=?, quantity=?, "
-            "realized_pnl=?, pnl_pct=?, exit_reason='external_close', "
-            "close_futu_order_id=?, trace_id=COALESCE(trace_id, ?), "
-            "signal_id=COALESCE(signal_id, ?), futu_order_id=COALESCE(futu_order_id, ?) "
-            "WHERE id=? AND (COALESCE(exit_price, 0)=0 OR COALESCE(exit_time, '')='')",
-            (exit_price, created_at, quantity, realized_pnl, pnl_pct,
-             close_order_id, trace_id, signal_id, futu_order_id, open_trade[0]),
+        cursor = conn.execute(
+            "INSERT INTO trade_records "
+            "(trade_date, symbol, direction, entry_time, exit_time, entry_price, exit_price, "
+            "quantity, realized_pnl, pnl_pct, exit_reason, source_type, mode, trade_mode, created_at, "
+            "trace_id, signal_id, futu_order_id, close_futu_order_id, config_version) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'v2')",
+            (created_at[:10], symbol, direction, entry_time, created_at, entry_price,
+             exit_price, quantity, realized_pnl, pnl_pct, "external_close",
+             "POSITION_SYNC", "manual", trade_mode, created_at, trace_id, signal_id,
+             futu_order_id, close_order_id),
         )
-        return {"action": "updated_open_trade", "trade_id": open_trade[0]}
+        return {"action": "inserted", "trade_id": cursor.lastrowid}
 
-    cursor = conn.execute(
-        "INSERT INTO trade_records "
-        "(trade_date, symbol, direction, entry_time, exit_time, entry_price, exit_price, "
-        "quantity, realized_pnl, pnl_pct, exit_reason, source_type, mode, trade_mode, created_at, "
-        "trace_id, signal_id, futu_order_id, close_futu_order_id, config_version) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'v2')",
-        (created_at[:10], symbol, direction, entry_time, created_at, entry_price,
-         exit_price, quantity, realized_pnl, pnl_pct, "external_close",
-         "POSITION_SYNC", "manual", trade_mode, created_at, trace_id, signal_id,
-         futu_order_id, close_order_id),
-    )
-    return {"action": "inserted", "trade_id": cursor.lastrowid}
+
+def merge_trade_attribution(db_path, trade_id, attribution) -> bool:
+    """Merge only the ``attribution`` key into existing trade metadata.
+
+    The external-close paths now persist canary partial events in metadata_json;
+    a blind ``SET metadata_json=?`` would erase them.  Read-merge-write under
+    BEGIN IMMEDIATE with an exact-value CAS; attribution is non-critical, so a
+    concurrent metadata change simply skips this pass instead of overwriting.
+    """
+    if trade_id is None or not isinstance(attribution, dict):
+        return False
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT metadata_json FROM trade_records WHERE id=?",
+                           (trade_id,)).fetchone()
+        if row is None:
+            conn.rollback()
+            return False
+        raw = row[0] or ""
+        try:
+            meta = json.loads(raw or "{}")
+        except (TypeError, ValueError):
+            meta = {}
+        if not isinstance(meta, dict):
+            meta = {}
+        meta["attribution"] = attribution
+        changed = conn.execute(
+            "UPDATE trade_records SET metadata_json=? WHERE id=? AND COALESCE(metadata_json,'')=?",
+            (json.dumps(meta, ensure_ascii=False), trade_id, raw)).rowcount
+        if changed != 1:
+            conn.rollback()
+            return False
+        conn.commit()
+        return True
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 def _get_db_path():
     from app.core.db_utils import get_main_db
@@ -2690,17 +2816,28 @@ class USPositionSync:
                     # ── 外部平仓: 用实际成交价创建正确的 trade record + 通知 ──
                     _entry = existing_pos.avg_entry_price
                     _size = existing_pos.size
+                    # RFC-225: 外部平仓的真实数量以券商成交为准；memory size 在
+                    # canary partial 后最多滞后一个 30s 同步周期，直接用它会把
+                    # trim 股数重复计入 PnL/remaining 腿。
+                    _actual_qty = None
+                    try:
+                        _actual_candidate = float(_exit_qty)
+                        if math.isfinite(_actual_candidate) and _actual_candidate > 0:
+                            _actual_qty = _actual_candidate
+                    except (TypeError, ValueError, OverflowError):
+                        _actual_qty = None
+                    _book_qty = _actual_qty if _actual_qty is not None else float(_size)
                     _dir_name = existing_pos.direction.name if hasattr(existing_pos.direction, 'name') else str(existing_pos.direction)
                     if _dir_name == 'LONG':
-                        _pnl = (_exit_price - _entry) * _size
+                        _pnl = (_exit_price - _entry) * _book_qty
                         _pnl_pct = (_exit_price - _entry) / _entry if _entry > 0 else 0
                     else:
-                        _pnl = (_entry - _exit_price) * _size
+                        _pnl = (_entry - _exit_price) * _book_qty
                         _pnl_pct = (_entry - _exit_price) / _entry if _entry > 0 else 0
-                    
+
                     logger.info(
                         f"📤 [US Sync] 外部平仓检测: {symbol} "
-                        f"(入${_entry:.2f} → 出${_exit_price:.2f}, {_size}股, "
+                        f"(入${_entry:.2f} → 出${_exit_price:.2f}, {_book_qty:g}股, "
                         f"PnL=${_pnl:.2f}/{_pnl_pct*100:.1f}%)"
                     )
                     
@@ -2717,6 +2854,9 @@ class USPositionSync:
                     _trade_id = None   # 同防 NameError (2026-10-02 复查补): 写入失败走 except 后,
                                        # 下方 release evidence 仍引用 _trade_id ⇒ 未初始化会炸穿
                                        # release 调用 (fail-open 变 fail-closed) + 跳过通知
+                    _conn = None
+                    _book_blocked = False
+                    _action = "write_failed"
                     try:
                         import sqlite3 as _sqlite3
                         _db_path = _get_db_path()
@@ -2733,7 +2873,8 @@ class USPositionSync:
                             entry_time=_entry_time_str,
                             entry_price=_entry,
                             exit_price=_exit_price,
-                            quantity=int(_size),
+                            quantity=_book_qty,
+                            actual_quantity=_actual_qty,
                             realized_pnl=round(_pnl, 2),
                             pnl_pct=round(_pnl_pct, 4),
                             trade_mode=_trade_mode_label,
@@ -2745,39 +2886,52 @@ class USPositionSync:
                         )
                         _conn.commit()
                         _conn.close()
-                        _trade_id = _book_result["trade_id"]
-                        _dup_skip = _book_result["action"] == "duplicate_skip"
+                        _conn = None
+                        _action = _book_result.get("action")
+                        _trade_id = _book_result.get("trade_id")
+                        _dup_skip = _action == "duplicate_skip"
+                        _book_blocked = _action in (
+                            "blocked_missing_exit_qty", "blocked_partial_metadata_incomplete")
+                        if _book_blocked:
+                            logger.error(
+                                "[US Sync] 外部平仓账务 fail-closed %s: action=%s "
+                                "(trade_id=%s); 未伪造数量/PnL，需人工核对券商实际平仓数量",
+                                symbol, _action, _trade_id)
 
                         # ── 归因分析: 为外部平仓生成5维度归因 (查重命中时跳过) ──
-                        if not _dup_skip:
+                        if not _dup_skip and not _book_blocked:
                             try:
                                 from app.analysis.trade_attribution import attribute_from_db
-                                import json as _attribution_json
                                 _trade_row = {
                                     "symbol": symbol,
                                     "direction": _dir_name,
                                     "entry_price": _entry,
                                     "exit_price": _exit_price,
-                                    "quantity": int(_size),
+                                    "quantity": _book_qty,
                                     "entry_time": _entry_time_str,
                                     "exit_time": _et_now.isoformat(),
                                 }
                                 _attr_result = attribute_from_db(_trade_row)
                                 if _attr_result is not None:
-                                    _meta = {"attribution": _attr_result.to_dict()}
-                                    _meta_json = _attribution_json.dumps(_meta, ensure_ascii=False)
-                                    _conn2 = _sqlite3.connect(_db_path)
-                                    _conn2.execute(
-                                        "UPDATE trade_records SET metadata_json=? WHERE id=?",
-                                        (_meta_json, _trade_id),
-                                    )
-                                    _conn2.commit()
-                                    _conn2.close()
+                                    # 只合并 attribution 键；外部平仓合并的 canary
+                                    # events 必须保留 (原实现整字段覆盖会删掉)。
+                                    merge_trade_attribution(
+                                        _db_path, _trade_id, _attr_result.to_dict())
                                     logger.info(f"📊 [US Sync] 归因已生成: {symbol} {_attr_result.summary}")
                             except Exception as _attr_e:
                                 logger.warning(f"[US Sync] 归因生成失败 {symbol}: {_attr_e}")
                     except Exception as _e:
-                        logger.warning(f"[US Sync] trade_record 写入失败 {symbol}: {_e}")
+                        if _conn is not None:
+                            try:
+                                _conn.rollback()
+                            except Exception as _rb_err:
+                                logger.warning(f"[US Sync] 外部平仓 rollback 失败 {symbol}: {_rb_err}", exc_info=True)
+                            try:
+                                _conn.close()
+                            except Exception as _cl_err:
+                                logger.warning(f"[US Sync] 外部平仓连接关闭失败 {symbol}: {_cl_err}", exc_info=True)
+                        logger.warning(f"[US Sync] trade_record 写入失败 {symbol}: {_e}", exc_info=True)
+                        _book_blocked = True
                     
                     # 从 open_positions DB 移除
                     try:
@@ -2801,12 +2955,13 @@ class USPositionSync:
                             "exit_price": _exit_price,
                             "exit_qty": _exit_qty,
                             "close_order_id": str(_deal_info.get("order_id") or ""),
-                            "trade_id": _trade_id if not _dup_skip else None,
+                            "trade_id": (_trade_id if not (_dup_skip or _book_blocked) else None),
                             "duplicate_skip": bool(_dup_skip),
+                            "blocked_action": _action if _book_blocked else None,
                         })
 
                     # 发送正确的飞书通知 (有真实 PnL) — 查重命中时跳过(executor 已通知过)
-                    if not _dup_skip:
+                    if not _dup_skip and not _book_blocked:
                         try:
                             from app.notifier.feishu import notify_exit
                             notify_exit(
@@ -2814,7 +2969,7 @@ class USPositionSync:
                                 direction="SELL" if _dir_name == "LONG" else "BUY",
                                 entry_price=_entry,
                                 exit_price=_exit_price,
-                                quantity=int(_size),
+                                quantity=_book_qty,
                                 pnl=round(_pnl, 2),
                                 pnl_pct=round(_pnl_pct * 100, 2),
                                 exit_reason="external_close",

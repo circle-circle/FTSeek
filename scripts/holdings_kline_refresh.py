@@ -43,9 +43,10 @@ import argparse
 import json
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -61,13 +62,19 @@ ENV_FLAG = "HOLDINGS_KLINE_REFRESH"
 DEFAULT_TRADE_DB = ROOT / "data" / "ftseek_us.db"
 DEFAULT_KLINE = ROOT / "data" / "cache" / "daily_kline_v1.json"
 DEFAULT_OUTPUT_DIR = ROOT / "data" / "shadow" / "holdings_kline_refresh"
+# 2026-12-10: provider cache 刷新 cohort 扩到活池 POSITION+MANUAL (不只当前持仓)。
+#   D5 required cohort 对 MANUAL 非持仓票要求 provider cache 新鲜, 但原先无调度写入
+#   (12-09 实测 BIDU replay 12-09 而 cache 12-07)。pool_path=None 时**不扩围**,
+#   便于 hermetic 测试; 生产 cron 由 main 传入默认路径 (只读, 不触交易库/不下单)。
+DEFAULT_ACTIVE_POOL = ROOT / "data" / "daily_active_pool.json"
 
 FETCH_COUNT = 60  # 与 router _COUNT_FLOOR 对齐: 一次取够, 多消费者共享
 
 INTERPRETATION_GUARD = (
-    "数据服务 (非影子实验, 无样本门): 只把当前 SIM 持仓的日K缓存刷到最新已收盘 session, "
-    "消除 B4/简报的 coverage_gap 兜底。不产生任何交易授权, 不改任何生产行为; "
-    "缓存写盘全部经 FutuLV3Provider 既有 flock 合并路径 (RFC-171), 本脚本不新写盘。"
+    "数据服务 (非影子实验, 无样本门): 只把当前 SIM 持仓 + 活池 POSITION/MANUAL 的日K"
+    "缓存刷到最新已收盘 session, 消除 B4/简报的 coverage_gap 兜底。不产生任何交易授权, "
+    "不改任何生产行为; 缓存写盘全部经 FutuLV3Provider 既有 flock 合并路径 (RFC-171), "
+    "本脚本不新写盘。"
 )
 
 
@@ -138,30 +145,105 @@ def _open_symbols(trade_db: Path) -> List[str]:
     return list(seen.keys())
 
 
+def _active_pool_symbols(pool_path: Optional[Path]) -> Tuple[List[str], Optional[str]]:
+    """活池 POSITION(rank0)+MANUAL(rank1) 标的; None=不扩围。纯 JSON 只读。
+
+    显式传 None (测试/函数直调默认) ⇒ 返回空, 不读真实池。生产 main 传默认路径。
+    池不可读 ⇒ 返回空 + 错误串 (不阻断持仓刷新; 由 active_pool_error 可见)。
+    """
+    if pool_path is None:
+        return [], None
+    try:
+        from app.data.daily_bar_cohort import active_bar_cohort
+        cohort = active_bar_cohort(Path(pool_path))
+    except Exception as exc:
+        return [], f"active_pool_unreadable:{exc}"
+    return sorted(s for s, rank in cohort.items() if rank <= 1), None
+
+
+def _latest_expected_session(now: Optional[datetime] = None) -> str:
+    """最近一个**完整**日K会话 (ET)。cron 16:35 ET 跑 ⇒ 当天；盘中/假日回退上一交易日。
+
+    只读本地硬编码假日表 (holiday_calendar.is_us_holiday 不发网络), 不碰 OpenD。
+    """
+    now = now or datetime.now(ZoneInfo("America/New_York"))
+    d = now.date()
+
+    def _non_trading(dd: date) -> bool:
+        try:
+            from app.utils.holiday_calendar import get_holiday_calendar
+            return get_holiday_calendar().is_us_holiday(dd)
+        except Exception:
+            return dd.weekday() >= 5
+
+    # 与 refresh/watchdog 同相位: 收盘 (16:00) 后才把当天视为完整会话。
+    if now.hour < 16 or _non_trading(d):
+        d -= timedelta(days=1)
+        for _ in range(10):
+            if not _non_trading(d):
+                break
+            d -= timedelta(days=1)
+    return d.isoformat()
+
+
+def _cache_evidence(before: Dict[str, Any], after: Dict[str, Any],
+                    expected: str) -> Tuple[bool, str]:
+    """回读证据: advanced(新 bar/fetched_at) | already_current(已是期望会话) | stale。
+
+    quota 回退的 stale cache 两个字段都不前进且 bar < 期望会话 → stale_cache_fallback;
+    已由其它进程刷到期望会话的 cache 不算 stale (provider 缓存命中不落盘是正常路径)。
+    """
+    b_bar = (before or {}).get("last_bar")
+    a_bar = (after or {}).get("last_bar")
+    b_ts = (before or {}).get("fetched_at")
+    a_ts = (after or {}).get("fetched_at")
+    if a_bar and (not b_bar or a_bar > b_bar):
+        return True, "advanced_last_bar"
+    if a_ts and (not b_ts or a_ts > b_ts):
+        return True, "advanced_fetched_at"
+    if a_bar and a_bar >= expected:
+        return True, "already_current"
+    return False, "no_new_evidence"
+
+
 def refresh_holdings_kline(
     trade_db: Path = DEFAULT_TRADE_DB,
     kline_path: Path = DEFAULT_KLINE,
     *,
     dry: bool = False,
+    pool_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """主流程: 读持仓 → (非 dry) 逐标的刷新 → force flush → 回读验证。返回报告 dict。"""
+    """主流程: 读持仓(+可选活池 POSITION/MANUAL) → 逐标的刷新 → force flush →
+    回读验证 (last_bar/fetched_at 有新增证据才计 fetched) → 报告。
+
+    pool_path=None (函数直调默认) ⇒ 不读真实池, 便于 hermetic 测试;
+    生产 main 显式传 DEFAULT_ACTIVE_POOL。
+    """
     generated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    symbols = _open_symbols(trade_db)
+    holdings = _open_symbols(trade_db)
+    pool_syms, pool_err = _active_pool_symbols(pool_path)
+    symbols = list(dict.fromkeys([*holdings, *pool_syms]))
     before = _cache_state(kline_path, symbols)
     report: Dict[str, Any] = {
         "schema": SCHEMA,
         "generated_at": generated_at,
         "dry": bool(dry),
         "symbols": symbols,
+        "symbols_holdings": holdings,
+        "symbols_active_pool": pool_syms,
+        "active_pool_error": pool_err,
         "symbols_total": len(symbols),
         "cache_before": before,
         "cache_after": before if dry else {},
         "fetched": [],
+        "stale_cache_fallback": [],
         "fetch_failed": [],
         "flushed": False,
         "production_write": False,
         "orders_placed": 0,
-        "errors": [],
+        # 池不可读 ⇒ MANUAL 未被纳入 provider cache 刷新, 不能静默 OK:
+        #   与 fetch_failed/force_flush 一样进 errors → PARTIAL/ERROR。
+        "errors": [pool_err] if pool_err else [],
         "interpretation_guard": INTERPRETATION_GUARD,
     }
     if dry or not symbols:
@@ -176,16 +258,16 @@ def refresh_holdings_kline(
         report["status"] = "ERROR"
         return report
 
+    routed: Dict[str, Any] = {}
     try:
         for sym in symbols:
             try:
                 bars = router.get_daily_bars(sym, count=FETCH_COUNT)
                 if bars:
-                    report["fetched"].append({
-                        "symbol": sym,
-                        "n_bars": len(bars),
-                        "last_bar": str(bars[-1].get("time", ""))[:10],
-                    })
+                    routed[sym] = {
+                        "router_n_bars": len(bars),
+                        "router_last_bar": str(bars[-1].get("time", ""))[:10],
+                    }
                 else:
                     report["fetch_failed"].append({"symbol": sym, "reason": "no_bars"})
             except Exception as exc:  # 单票失败隔离, 其余继续
@@ -209,7 +291,27 @@ def refresh_holdings_kline(
             pass
 
     report["cache_after"] = _cache_state(kline_path, symbols)
-    if report["fetch_failed"] or report["errors"]:
+    expected = _latest_expected_session()
+    for sym, info in routed.items():
+        b = report["cache_before"].get(sym) or {}
+        a = report["cache_after"].get(sym) or {}
+        ok, evidence = _cache_evidence(b, a, expected)
+        item = {
+            "symbol": sym,
+            "n_bars": a.get("n_bars", 0),
+            "last_bar": a.get("last_bar"),
+            "router_last_bar": info["router_last_bar"],
+            "evidence": evidence,
+        }
+        if ok:
+            report["fetched"].append(item)
+        else:
+            # 2026-12-10: provider quota 失败会回退**旧缓存**且不落盘; 以前直接
+            #   `if bars: fetched` 把它记成成功 (12-10 实测 PDD 末 bar 12-07 仍报
+            #   fetched=3/OK)。回读无新增证据 ⇒ 单列 stale_cache_fallback, 不再 OK。
+            report["stale_cache_fallback"].append(item)
+
+    if report["fetch_failed"] or report["errors"] or report["stale_cache_fallback"]:
         report["status"] = "PARTIAL" if report["fetched"] else "ERROR"
     else:
         report["status"] = "OK"
@@ -222,6 +324,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--trade-db", type=Path, default=DEFAULT_TRADE_DB)
     ap.add_argument("--kline", type=Path, default=DEFAULT_KLINE)
     ap.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
+    ap.add_argument("--active-pool", type=Path, default=DEFAULT_ACTIVE_POOL,
+                    help="活池路径 (POSITION+MANUAL 纳入 provider cache 刷新); "
+                         "测试可指临时/不存在路径")
     args = ap.parse_args(argv)
 
     if not shadow_runtime.env_flag(ENV_FLAG):
@@ -229,7 +334,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     _load_env_file()
-    report = refresh_holdings_kline(args.trade_db, args.kline, dry=args.dry)
+    report = refresh_holdings_kline(args.trade_db, args.kline, dry=args.dry,
+                                    pool_path=args.active_pool)
 
     if not args.dry:
         args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -240,7 +346,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         "status": report["status"],
         "dry": report["dry"],
         "symbols_total": report["symbols_total"],
+        "symbols_holdings": len(report["symbols_holdings"]),
+        "symbols_active_pool": len(report["symbols_active_pool"]),
+        "active_pool_error": report["active_pool_error"],
         "fetched": len(report["fetched"]),
+        "stale_cache_fallback": len(report["stale_cache_fallback"]),
         "fetch_failed": len(report["fetch_failed"]),
         "flushed": report["flushed"],
         "errors": report["errors"],

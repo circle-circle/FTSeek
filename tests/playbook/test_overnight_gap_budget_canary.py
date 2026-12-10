@@ -15,6 +15,7 @@ import pandas as pd
 import pytest
 
 from app.execution.dual_broker import DualBrokerAdapter
+from app.core.position_sync import merge_trade_attribution as _merge_attribution
 from app.core.position_sync import upsert_external_close_trade_record as _external_close
 from app.playbook import overnight_gap_budget as og
 from app.playbook.pipeline import _book_playbook_exit_result
@@ -468,6 +469,44 @@ def test_external_close_after_partial_combines_gross_and_quantity(tmp_path):
     conn.close()
 
 
+def test_attribution_merge_preserves_partial_events(tmp_path):
+    conn = _schema(tmp_path / "attribution-merge.db")
+    assert _book_playbook_exit_result(_dual(), _partial_request(conn), conn=conn) == 0
+    row = _row(conn)
+    db_path = conn.execute("PRAGMA database_list").fetchone()[2]
+    result = _external_close(
+        conn, symbol="US.TEST", direction="LONG", entry_time=row["entry_time"],
+        entry_price=100.0, exit_price=95.0, quantity=10, actual_quantity=6,
+        realized_pnl=-30.0, pnl_pct=-0.05, trade_mode="simulate",
+        created_at="2026-12-10T10:00:00-05:00")
+    assert result["action"] == "updated_open_trade"
+    assert _merge_attribution(db_path, 1, {"summary": "test"}) is True
+    final = _row(conn)
+    meta = json.loads(final["metadata_json"])
+    assert meta["attribution"] == {"summary": "test"}
+    assert len(meta["overnight_gap_budget_canary"]["events"]) == 1
+    assert final["quantity"] == 10 and final["realized_pnl"] == -70
+    conn.close()
+
+
+def test_external_close_replay_without_order_id_dedupes_after_partial(tmp_path):
+    conn = _schema(tmp_path / "external-replay-no-order.db")
+    assert _book_playbook_exit_result(_dual(), _partial_request(conn), conn=conn) == 0
+    row = _row(conn)
+    kwargs = dict(
+        symbol="US.TEST", direction="LONG", entry_time=row["entry_time"],
+        entry_price=100.0, exit_price=95.0, quantity=6, actual_quantity=6,
+        realized_pnl=-30.0, pnl_pct=-0.05, trade_mode="simulate",
+        created_at="2026-12-10T10:00:00-05:00", close_order_id="X1")
+    assert _external_close(conn, **kwargs)["action"] == "updated_open_trade"
+    kwargs["close_order_id"] = None
+    replay = _external_close(conn, **kwargs)
+    assert replay["action"] == "duplicate_skip"
+    assert conn.execute("SELECT COUNT(*) FROM trade_records").fetchone()[0] == 1
+    assert _row(conn)["quantity"] == 10
+    conn.close()
+
+
 def test_kline_cache_reuses_same_file_version(tmp_path, monkeypatch):
     path = tmp_path / "cache.json"
     _kline(path)
@@ -508,4 +547,95 @@ def test_booked_position_never_trims_again_on_later_day(tmp_path, monkeypatch):
         kline_path=tmp_path / "not-needed.json")
     assert result is None
     dual.close_position.assert_not_called()
+    conn.close()
+
+
+def _close_externally(conn, *, quantity=6, exit_price=95.0, realized=-30.0,
+                      exit_time="2026-12-10T10:00:00-05:00"):
+    conn.execute(
+        "UPDATE trade_records SET quantity=?,exit_price=?,exit_time=?,realized_pnl=?,"
+        "pnl_pct=?,exit_reason='external_close',fees_est=NULL,pnl_net=NULL WHERE id=1",
+        (quantity, exit_price, exit_time, realized, realized / (100.0 * quantity)))
+    conn.execute("DELETE FROM open_positions")
+    conn.commit()
+
+
+def test_external_close_uses_actual_qty_not_stale_memory(tmp_path):
+    conn = _schema(tmp_path / "actual-qty.db")
+    assert _book_playbook_exit_result(_dual(), _partial_request(conn), conn=conn) == 0
+    row = _row(conn)
+    # 调用方仍可能带着 stale memory quantity=10；actual_quantity=6 才是剩余腿。
+    result = _external_close(
+        conn, symbol="US.TEST", direction="LONG", entry_time=row["entry_time"],
+        entry_price=100.0, exit_price=95.0, quantity=10, actual_quantity=6,
+        realized_pnl=-30.0, pnl_pct=-0.05, trade_mode="simulate",
+        created_at="2026-12-10T10:00:00-05:00")
+    assert result["action"] == "updated_open_trade"
+    final = _row(conn)
+    assert final["quantity"] == 10
+    assert final["exit_price"] == pytest.approx(93.0)
+    assert final["realized_pnl"] == pytest.approx(-70.0)
+    assert final["pnl_pct"] == pytest.approx(-0.07)
+    conn.close()
+
+
+def test_external_close_partial_missing_actual_qty_fails_closed(tmp_path):
+    conn = _schema(tmp_path / "missing-actual.db")
+    assert _book_playbook_exit_result(_dual(), _partial_request(conn), conn=conn) == 0
+    row = _row(conn)
+    result = _external_close(
+        conn, symbol="US.TEST", direction="LONG", entry_time=row["entry_time"],
+        entry_price=100.0, exit_price=95.0, quantity=10, actual_quantity=None,
+        realized_pnl=-30.0, pnl_pct=-0.05, trade_mode="simulate",
+        created_at="2026-12-10T10:00:00-05:00")
+    assert result["action"] == "blocked_missing_exit_qty"
+    unchanged = _row(conn)
+    assert unchanged["quantity"] == 6 and unchanged["exit_time"] is None
+    assert unchanged["exit_reason"] == "external_close_reconcile_blocked"
+    conn.close()
+
+
+def test_external_close_uses_savepoint_inside_caller_transaction(tmp_path):
+    conn = _schema(tmp_path / "savepoint.db")
+    conn.execute("BEGIN")
+    result = _external_close(
+        conn, symbol="US.TEST", direction="LONG",
+        entry_time="2026-12-08T09:35:00-05:00", entry_price=100.0,
+        exit_price=95.0, quantity=10, realized_pnl=-50.0, pnl_pct=-0.05,
+        trade_mode="simulate", created_at="2026-12-10T10:00:00-05:00")
+    assert result["action"] == "updated_open_trade"
+    conn.rollback()
+    assert _row(conn)["exit_time"] is None  # 内层 savepoint 不得提交调用方事务
+    conn.close()
+
+
+def test_partial_after_external_close_recovers_closed_trade(tmp_path):
+    conn = _schema(tmp_path / "late-partial.db")
+    result = _partial_request(conn)  # owner quantity=10，成交发生在外部平仓之前
+    _close_externally(conn)
+    assert _book_playbook_exit_result(_dual(), result, conn=conn) == 0
+    final = _row(conn)
+    assert final["quantity"] == 10
+    assert final["exit_price"] == pytest.approx(93.0)
+    assert final["realized_pnl"] == pytest.approx(-70.0)
+    assert final["pnl_pct"] == pytest.approx(-0.07)
+    assert final["exit_reason"] == "external_close"
+    assert final["fees_est"] is None and final["pnl_net"] is None  # 不伪造费用/净额
+    state = json.loads(final["metadata_json"])["overnight_gap_budget_canary"]
+    assert state["status"] == "BOOKED" and len(state["events"]) == 1
+    before = json.dumps(final, sort_keys=True, default=str)
+    assert _book_playbook_exit_result(_dual(), result, conn=conn) == 0
+    assert json.dumps(_row(conn), sort_keys=True, default=str) == before
+    conn.close()
+
+
+def test_partial_after_external_close_quantity_mismatch_fails_closed(tmp_path):
+    conn = _schema(tmp_path / "late-partial-bad-qty.db")
+    result = _partial_request(conn)
+    _close_externally(conn, quantity=7)  # 外部平掉的不是 remaining=6
+    with pytest.raises(ValueError, match="closed trade quantity conflict"):
+        _book_playbook_exit_result(_dual(), result, conn=conn)
+    final = _row(conn)
+    assert final["quantity"] == 7 and final["exit_price"] == pytest.approx(95.0)
+    assert json.loads(final["metadata_json"]).get("overnight_gap_budget_canary") is None
     conn.close()

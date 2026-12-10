@@ -493,6 +493,11 @@ class TestGetDailyKlineGate:
         assert out is None and len(calls) == 1
         assert sleeps == []
         assert "300/300" in caplog.text and "取消退避重试" in caplog.text
+        # 2026-12-10: quota 只允许一条 WARNING；通用失败不得重复 WARNING。
+        warns = [r.getMessage() for r in caplog.records
+                 if r.levelno == logging.WARNING and "FutuLV3·DailyK" in r.getMessage()]
+        assert sum("历史K线额度耗尽" in m for m in warns) == 1
+        assert sum("日K线获取失败" in m for m in warns) == 0
 
     def test_daily_retry_reserves_quota_for_each_physical_request(self, provider, monkeypatch):
         """首次与退避重试各对应一次配额预占，不能两次请求只记一次账。"""

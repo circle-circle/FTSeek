@@ -818,6 +818,10 @@ BAR_COVERAGE_PUSH_STATE = DATA / "watchdog_bar_coverage_push.json"
 #   watchdog cron 06:25 CST = 17:25 EST / 18:25 EDT, 均晚于 16:05+75min=17:20 ET。
 _REFRESH_CRON_MINUTES_ET = 16 * 60 + 5
 DAILY_SESSION_GRACE_MINUTES = 75
+# 2026-12-10: 活池自身 timestamp 新鲜度 (required cohort 的 SSOT)。池写入方停摆时
+#   不能只看 entries 是否可解析 —— 冻结的旧 cohort 会让新持仓/计划静默漏检。
+#   36h 容一次日更延迟 (cron 06:25 CST 与池 08:45 CST 重写之间有跨日窗口)。
+ACTIVE_POOL_MAX_AGE_HOURS = 36.0
 
 
 def _expected_daily_session(now: datetime) -> str:
@@ -917,6 +921,29 @@ def _required_cohort(path: Path, now: datetime = None):
         return None, f"active_pool_unreadable:{e}"
 
 
+def _active_pool_timestamp_error(path: Path, now: datetime) -> str | None:
+    """活池 timestamp 陈旧/缺失判定 (纯读)。None=新鲜或池缺失 (缺失由 pool_err 报)。"""
+    try:
+        blob = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except Exception:
+        return "active_pool_timestamp_unreadable"
+    ts = blob.get("timestamp") if isinstance(blob, dict) else None
+    if not ts:
+        return "active_pool_timestamp_missing"
+    try:
+        dt = datetime.fromisoformat(str(ts))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        age_h = (now.astimezone(timezone.utc) - dt).total_seconds() / 3600.0
+    except (TypeError, ValueError):
+        return "active_pool_timestamp_unreadable"
+    if age_h > ACTIVE_POOL_MAX_AGE_HOURS:
+        return f"active_pool_timestamp_stale:{age_h:.0f}h"
+    return None
+
+
 def collect_bar_coverage(now: datetime = None) -> dict:
     """D5 采集 (纯只读)。返回 JSON-able 覆盖报告; status=OK/DEGRADED。
 
@@ -929,6 +956,7 @@ def collect_bar_coverage(now: datetime = None) -> dict:
     cache = _provider_cache_dates(BAR_PROVIDER_CACHE)
     minute = _scan_bar_dir(BAR_MINUTE_DIR)
     required, pool_err = _required_cohort(BAR_ACTIVE_POOL, now=now)
+    pool_ts_err = None if pool_err else _active_pool_timestamp_error(BAR_ACTIVE_POOL, now)
 
     def _fresh(dates, sym):
         d = dates.get(sym)
@@ -976,6 +1004,8 @@ def collect_bar_coverage(now: datetime = None) -> dict:
     detector_errors = []
     if pool_err:
         detector_errors.append(pool_err)
+    if pool_ts_err:
+        detector_errors.append(pool_ts_err)
     if daily["total"] == 0:
         detector_errors.append("replay_daily_dir_empty_or_missing")
     if cache["total"] == 0:
@@ -994,6 +1024,7 @@ def collect_bar_coverage(now: datetime = None) -> dict:
         "required_cohort": required,
         "required_detail": required_detail,
         "required_stale": sorted(required_stale),
+        "active_pool_timestamp_error": pool_ts_err,
         "quota": quota,
         "universe_daily": _cov(daily),
         "provider_cache_coverage": _cov(cache),
@@ -1005,13 +1036,15 @@ def collect_bar_coverage(now: datetime = None) -> dict:
 
 
 def _bar_coverage_signature(cov: dict) -> str:
-    """状态变化指纹: 只含 status / required_stale 集合 / 配额日旗标 / 检测器异常类。
-    覆盖率数字与日期每日漂移, 不入指纹 (否则每日重推 = 告警风暴)。"""
+    """状态变化指纹: 只含 status / 配额日旗标 / 检测器异常类。
+
+    2026-12-10: **不再纳入 required_stale 名单** —— 活池 SCAN/POSITION cohort 每日
+    轮换/过期, 同一 DEGRADED 条件也会每天换签名 → 每日重推。状态变化由 status 承载,
+    名单/覆盖率数字仍写 latest 供排障。"""
     import hashlib
     errs = [re.sub(r"[\d.]+", "#", str(e)) for e in (cov.get("detector_errors") or [])]
     payload = {
         "status": cov.get("status"),
-        "required_stale": sorted(cov.get("required_stale") or []),
         "quota_today": bool((cov.get("quota") or {}).get("today")),
         "detector_errors": sorted(errs),
     }

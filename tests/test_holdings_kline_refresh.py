@@ -81,20 +81,23 @@ def _make_kline(path: Path, entries):
 
 
 class _FakeFutu:
-    def __init__(self):
+    def __init__(self, on_flush=None):
         self.flush_calls = []
+        self.on_flush = on_flush
 
     def _daily_disk_save(self, force=False):
         self.flush_calls.append(force)
+        if self.on_flush:
+            self.on_flush()
 
 
 class _FakeRouter:
-    def __init__(self, bars_by_sym=None, raise_for=(), with_futu=True):
+    def __init__(self, bars_by_sym=None, raise_for=(), with_futu=True, on_flush=None):
         self.bars_by_sym = bars_by_sym or {}
         self.raise_for = set(raise_for)
         self.calls = []
         self.closed = False
-        self.futu = _FakeFutu() if with_futu else None
+        self.futu = _FakeFutu(on_flush) if with_futu else None
 
     def get_daily_bars(self, symbol, count=30):
         self.calls.append((symbol, count))
@@ -168,7 +171,7 @@ def test_refresh_success_force_flushes_and_reads_back(env, monkeypatch):
         orig_flush(force=force)
         _make_kline(env["kline"], {
             "US.AMZN": {"bars": [{"time": "2026-12-07 00:00:00", "close": 255.0}],
-                        "fetched_at": 1796679044.0},
+                        "fetched_at": 1796700001.0},
             "US.ASML": {"bars": [{"time": "2026-12-07 00:00:00", "close": 1350.0}],
                         "fetched_at": 1796700000.0},
         })
@@ -190,6 +193,12 @@ def test_single_symbol_failure_isolated(env, monkeypatch):
     router = _FakeRouter(
         bars_by_sym={"US.AMZN": [{"time": "2026-12-07", "close": 255.0}]},
         raise_for=("US.ASML",),
+        on_flush=lambda: _make_kline(env["kline"], {
+            "US.AMZN": {"bars": [{"time": "2026-12-07 00:00:00", "close": 255.0}],
+                        "fetched_at": 1796700001.0},
+            "US.ASML": {"bars": [{"time": "2026-11-25 00:00:00", "close": 1300.0}],
+                        "fetched_at": 1795784533.0},
+        }),
     )
     monkeypatch.setattr(hkr, "_build_router", lambda: router)
     report = hkr.refresh_holdings_kline(env["trade_db"], env["kline"])
@@ -227,7 +236,10 @@ def test_force_flush_unavailable_degrades_visibly(env, monkeypatch):
     report = hkr.refresh_holdings_kline(env["trade_db"], env["kline"])
     assert report["flushed"] is False
     assert any("force_flush_unavailable" in e for e in report["errors"])
-    assert report["status"] == "PARTIAL"
+    # 无 flush ⇒ 回读无新增证据 ⇒ stale_cache_fallback, 不得计 fetched/OK。
+    assert report["fetched"] == []
+    assert len(report["stale_cache_fallback"]) == 2
+    assert report["status"] == "ERROR"
 
 
 # ── 4. 持仓 SSOT 与去重 ───────────────────────────────────────
@@ -290,13 +302,30 @@ def test_cache_state_missing_symbol(env):
 # ── 6. 产物与 main ────────────────────────────────────────────
 
 def test_main_writes_latest_json_atomically(env, monkeypatch, capsys):
+    state = {"n": 0}
+
+    def _flush():
+        state["n"] += 1
+        _make_kline(env["kline"], {
+            "US.AMZN": {"bars": [{"time": "2026-12-07 00:00:00", "close": 255.0}],
+                        "fetched_at": 1796700000.0 + state["n"]},
+            "US.ASML": {"bars": [{"time": "2026-12-07 00:00:00", "close": 1350.0}],
+                        "fetched_at": 1796700000.0 + state["n"]},
+        })
+
     router = _FakeRouter(bars_by_sym={
         "US.AMZN": [{"time": "2026-12-07", "close": 255.0}],
         "US.ASML": [{"time": "2026-12-07", "close": 1350.0}],
-    })
+    }, on_flush=_flush)
     monkeypatch.setattr(hkr, "_build_router", lambda: router)
+    pool = env["out"].parent / "pool.json"
+    pool.parent.mkdir(parents=True, exist_ok=True)
+    pool.write_text(json.dumps({"timestamp": "2026-12-10T00:00:00+00:00", "entries": [
+        {"code": "US.AMZN", "source": "POSITION", "expires_at": None},
+        {"code": "US.ASML", "source": "POSITION", "expires_at": None},
+    ]}), encoding="utf-8")
     rc = hkr.main(["--trade-db", str(env["trade_db"]), "--kline", str(env["kline"]),
-                   "--output-dir", str(env["out"])])
+                   "--output-dir", str(env["out"]), "--active-pool", str(pool)])
     assert rc == 0
     latest = json.loads((env["out"] / "latest.json").read_text(encoding="utf-8"))
     assert latest["schema"] == hkr.SCHEMA
@@ -305,7 +334,7 @@ def test_main_writes_latest_json_atomically(env, monkeypatch, capsys):
     assert "OK" in capsys.readouterr().out
     # 幂等: 复跑覆盖同一路径, 不产生第二份产物
     rc = hkr.main(["--trade-db", str(env["trade_db"]), "--kline", str(env["kline"]),
-                   "--output-dir", str(env["out"])])
+                   "--output-dir", str(env["out"]), "--active-pool", str(pool)])
     assert rc == 0
     assert sorted(p.name for p in env["out"].iterdir()) == ["latest.json"]
 
@@ -313,7 +342,90 @@ def test_main_writes_latest_json_atomically(env, monkeypatch, capsys):
 def test_main_dry_writes_nothing(env, monkeypatch, capsys):
     monkeypatch.setattr(hkr, "_build_router", lambda: pytest.fail("dry 不得建 router"))
     rc = hkr.main(["--dry", "--trade-db", str(env["trade_db"]), "--kline", str(env["kline"]),
-                   "--output-dir", str(env["out"])])
+                   "--output-dir", str(env["out"]),
+                   "--active-pool", str(env["out"].parent / "missing_pool.json")])
     assert rc == 0
     assert "DRY" in capsys.readouterr().out
     assert not env["out"].exists()
+
+
+def test_unreadable_active_pool_is_not_ok(env, monkeypatch):
+    """POSITION/MANUAL 扩围源坏掉时，即使持仓刷新成功也必须 PARTIAL。"""
+    router = _FakeRouter(
+        bars_by_sym={"US.AMZN": [{"time": "2026-12-07", "close": 255.0}]},
+        on_flush=lambda: _make_kline(env["kline"], {
+            "US.AMZN": {"bars": [{"time": "2026-12-07 00:00:00", "close": 255.0}],
+                        "fetched_at": 1796700001.0}}),
+    )
+    monkeypatch.setattr(hkr, "_build_router", lambda: router)
+    report = hkr.refresh_holdings_kline(
+        env["trade_db"], env["kline"],
+        pool_path=env["out"].parent / "missing_pool.json")
+    assert report["status"] == "PARTIAL"
+    assert any("active_pool_unreadable" in e for e in report["errors"])
+
+
+# ── 7. 回读证据 / stale cache fallback / 活池 cohort (2026-12-10) ──
+
+def test_stale_cache_fallback_is_not_fetched_or_ok(env, monkeypatch):
+    """provider quota 回退旧缓存 (磁盘无新证据) 不得计 fetched/OK (PDD 12-07 复现)。"""
+    _make_trade_db(env["trade_db"], [_open_row(1, "US.AMZN")])
+    router = _FakeRouter(bars_by_sym={
+        "US.AMZN": [{"time": "2026-12-07", "close": 255.0}]})  # 无 flush 更新
+    monkeypatch.setattr(hkr, "_build_router", lambda: router)
+    report = hkr.refresh_holdings_kline(env["trade_db"], env["kline"])
+    assert report["fetched"] == []
+    assert [x["symbol"] for x in report["stale_cache_fallback"]] == ["US.AMZN"]
+    assert report["stale_cache_fallback"][0]["evidence"] == "no_new_evidence"
+    assert report["status"] == "ERROR"
+
+
+def test_fetched_at_advance_counts_as_evidence(env, monkeypatch):
+    """last_bar 未变但 fetched_at 前进 ⇒ 有新增证据, 计 fetched/OK。"""
+    _make_trade_db(env["trade_db"], [_open_row(1, "US.AMZN")])
+    router = _FakeRouter(
+        bars_by_sym={"US.AMZN": [{"time": "2026-12-07", "close": 255.0}]},
+        on_flush=lambda: _make_kline(env["kline"], {
+            "US.AMZN": {"bars": [{"time": "2026-12-07 00:00:00", "close": 255.0}],
+                        "fetched_at": 1796700001.0}}),
+    )
+    monkeypatch.setattr(hkr, "_build_router", lambda: router)
+    report = hkr.refresh_holdings_kline(env["trade_db"], env["kline"])
+    assert report["status"] == "OK"
+    assert report["stale_cache_fallback"] == []
+    assert report["fetched"][0]["evidence"] == "advanced_fetched_at"
+
+
+def test_active_pool_position_manual_refreshed_scan_excluded(env, monkeypatch):
+    """活池 POSITION+MANUAL 纳入 provider cache 刷新; SCAN 不纳入 (隔离临时池)。"""
+    pool = env["out"].parent / "pool.json"
+    pool.parent.mkdir(parents=True, exist_ok=True)
+    pool.write_text(json.dumps({"timestamp": "2026-12-10T00:00:00+00:00", "entries": [
+        {"code": "US.AMZN", "source": "POSITION", "expires_at": None},
+        {"code": "US.NVDA", "source": "MANUAL", "expires_at": None},
+        {"code": "US.SCN1", "source": "SCAN", "expires_at": "2099-01-01T00:00:00+00:00"},
+    ]}), encoding="utf-8")
+    syms = ("US.AMZN", "US.ASML", "US.NVDA")
+    router = _FakeRouter(
+        bars_by_sym={s: [{"time": "2026-12-07", "close": 1.0}] for s in syms},
+        on_flush=lambda: _make_kline(env["kline"], {
+            s: {"bars": [{"time": "2026-12-07 00:00:00", "close": 1.0}],
+                "fetched_at": 1796700001.0} for s in syms}),
+    )
+    monkeypatch.setattr(hkr, "_build_router", lambda: router)
+    report = hkr.refresh_holdings_kline(env["trade_db"], env["kline"], pool_path=pool)
+    assert report["symbols_active_pool"] == ["US.AMZN", "US.NVDA"]  # SCAN 被 rank 过滤
+    assert [c[0] for c in router.calls] == ["US.AMZN", "US.ASML", "US.NVDA"]
+    assert "US.SCN1" not in [c[0] for c in router.calls]
+    assert report["status"] == "OK"
+
+
+def test_active_pool_none_is_isolated(env, monkeypatch):
+    """函数直调默认 pool_path=None ⇒ 不读真实活池 (hermetic)。"""
+    router = _FakeRouter(bars_by_sym={
+        "US.AMZN": [{"time": "2026-12-07", "close": 255.0}]})
+    monkeypatch.setattr(hkr, "_build_router", lambda: router)
+    report = hkr.refresh_holdings_kline(env["trade_db"], env["kline"])
+    assert report["symbols_active_pool"] == []
+    assert report["active_pool_error"] is None
+    assert [c[0] for c in router.calls] == ["US.AMZN", "US.ASML"]

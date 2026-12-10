@@ -153,6 +153,42 @@ def test_flag_unknown_value_fail_closed(tmp_path, monkeypatch, capsys):
     assert not out.exists()
 
 
+def test_dynamic_sim_peak_drawdown_10pct(tmp_path, monkeypatch, capsys):
+    """§2 停新线必须现读 SSOT (10% 放宽后不得仍印 5%)。"""
+    monkeypatch.setattr(br, "sim_peak_drawdown_threshold", lambda: 0.10)
+    assert br.main(_setup(tmp_path, monkeypatch) + ["--dry"]) == 0
+    line = next(l for l in capsys.readouterr().out.splitlines() if "ACB SIM" in l)
+    assert "10%" in line and "5%" not in line, line
+
+
+def test_unknown_sim_peak_drawdown_prints_unknown(tmp_path, monkeypatch, capsys):
+    """阈值读取失败 ⇒ 显示未知, 不回落到硬编码 5%。"""
+    monkeypatch.setattr(br, "sim_peak_drawdown_threshold", lambda: None)
+    assert br.main(_setup(tmp_path, monkeypatch) + ["--dry"]) == 0
+    line = next(l for l in capsys.readouterr().out.splitlines() if "ACB SIM" in l)
+    assert "未知" in line and "5%" not in line, line
+
+
+def test_negative_drawdown_over_10pct_marks_triggered(tmp_path, monkeypatch, capsys):
+    """生产 drawdown_pct 为负数 (-0.12 → -12%); 必须取绝对值判 10% 触线。"""
+    monkeypatch.setattr(br, "sim_peak_drawdown_threshold", lambda: 0.10)
+    argv = _setup(tmp_path, monkeypatch)
+    db = sqlite3.connect(tmp_path / "t.db")
+    db.execute("UPDATE capital_state SET drawdown_pct=-0.12")
+    db.commit(); db.close()
+    assert br.main(argv + ["--dry"]) == 0
+    line = next(l for l in capsys.readouterr().out.splitlines() if "ACB SIM" in l)
+    assert "已触/超过 10%" in line, line
+
+
+def test_sim_peak_drawdown_read_failure_returns_none(monkeypatch):
+    import app.risk.account_circuit_breaker as acb
+    def boom(_env):
+        raise RuntimeError("config unavailable")
+    monkeypatch.setattr(acb, "get_peak_drawdown_threshold", boom)
+    assert br.sim_peak_drawdown_threshold() is None
+
+
 # --- §1 手动 REAL ---
 
 def test_manual_latest_snapshot_hkd_conversion_and_sort(tmp_path):

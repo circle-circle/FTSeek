@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,15 +28,55 @@ TODAY = "2026-11-09"
 
 
 class _FakeDB:
-    def __init__(self, completed=False, rows=None):
+    def __init__(self, completed=False, rows=None, fail_regime_save=False):
         self._completed = completed
         self._rows = rows or []
+        self.regime_rows = []
+        self._fail_regime_save = fail_regime_save
 
     def is_generate_completed(self, date):
         return self._completed
 
     def get_instructions_by_date(self, date):
         return self._rows
+
+    def save_regime_log(self, data):
+        if self._fail_regime_save:
+            raise RuntimeError("regime-save-failed")
+        self.regime_rows.append(dict(data))
+
+
+class _RegimeRecorder:
+    """假 MarketRegimeGate: 记录 assess kwargs, 不联网/不读进程缓存/不 sleep。
+
+    F2-② 后跳过分支会调 MarketRegimeGate().assess(publish_cache=False); 本假类
+    经 _run 注入到所有用例, 守住"不跑真 MarketRegimeGate/不联网"的既有纪律。
+    """
+
+    def __init__(self):
+        self.calls = []
+        self.fail_assess = False
+        self.ctx = SimpleNamespace(
+            regime=SimpleNamespace(value="cautious"),
+            vix=18.5, spy_price=600.0, spy_ma20=590.0, spy_ma50=580.0,
+            score=3, top_n=8, position_multiplier=0.5,
+            score_shadow=None, spy_pre_price=0.0, regime_shadow=None,
+        )
+
+    def factory(self):
+        rec = self
+
+        class _Gate:
+            def __init__(self, *a, **k):
+                pass
+
+            def assess(self, **kwargs):
+                rec.calls.append(kwargs)
+                if rec.fail_assess:
+                    raise RuntimeError("regime-assess-failed")
+                return rec.ctx
+
+        return _Gate
 
 
 class _Heavy:
@@ -65,11 +106,29 @@ def _reset_module_state():
 
 
 def _run(monkeypatch, *, marker=False, supply_state=None, guardrail=False,
-         deadline=920, now_hhmm="09:05", force=False):
+         deadline=920, now_hhmm="09:05", force=False,
+         fail_regime_save=False, fail_regime_assess=False,
+         regime_timeout=False, bounded_calls=None):
     heavy = _Heavy()
+    heavy.db = _FakeDB(completed=marker, fail_regime_save=fail_regime_save)
+    heavy.regime = _RegimeRecorder()
+    heavy.regime.fail_assess = fail_regime_assess
     monkeypatch.setattr(
-        "app.playbook.db.PlaybookDB", lambda *a, **k: _FakeDB(completed=marker)
+        "app.playbook.db.PlaybookDB", lambda *a, **k: heavy.db
     )
+    monkeypatch.setattr(
+        "app.playbook.market_regime.MarketRegimeGate", heavy.regime.factory()
+    )
+
+    def _bounded_regime(_scheduler, timeout_s=None):
+        if bounded_calls is not None:
+            bounded_calls.append(timeout_s)
+        if regime_timeout:
+            raise TimeoutError("regime entry timed out")
+        return heavy.regime.factory()().assess(publish_cache=False)
+
+    monkeypatch.setattr(
+        "app.playbook.entry_data_fetch.fetch_entry_market_regime", _bounded_regime)
     if supply_state is not None:
         monkeypatch.setattr(
             sg, "da_supply_state",
@@ -119,6 +178,79 @@ def test_da_supply_complete_skips_and_writes_source(monkeypatch):
     assert result is None
     assert heavy.started == 0, "供给已完整落库仍跑了全量生成 (RFC-196 未生效)"
     assert heavy.marked == [(TODAY, "da_supply")], "缺 source='da_supply' 标记 (审计留痕)"
+
+
+# ── F2-② (DEB-20261209 §19.6→§20): 供给门跳过仍写每日 regime 快照 (测量恢复) ──
+def test_da_supply_skip_writes_regime_snapshot(monkeypatch):
+    result, heavy = _run(monkeypatch, marker=False, supply_state="complete", guardrail=False)
+    assert result is None
+    assert heavy.started == 0
+    assert heavy.marked == [(TODAY, "da_supply")]
+    assert len(heavy.db.regime_rows) == 1, "供给门跳过日缺每日 regime 快照 (F2-② 未生效)"
+    row = heavy.db.regime_rows[0]
+    assert row["date"] == TODAY
+    assert row["regime"] == "cautious"
+    assert row["score"] == 3
+    assert "source=da_supply_skip" in row["notes"], "快照须带来源标记 (与正常生成行区分)"
+    assert heavy.regime.calls == [{"publish_cache": False}], (
+        "快照必须 publish_cache=False — 不得发布进程级缓存影响 auto_execute/sizing/风控兜底"
+    )
+
+
+def test_regime_snapshot_uses_bounded_entry_timeout_3s(monkeypatch):
+    """快照必须走 fetch_entry_market_regime(有界 3s), 不得直调无界 assess。"""
+    calls = []
+    result, heavy = _run(monkeypatch, supply_state="complete", bounded_calls=calls)
+    assert result is None and heavy.started == 0
+    assert calls == [3.0], "regime 快照未使用 3s 有界入口"
+    assert len(heavy.db.regime_rows) == 1
+
+
+def test_regime_snapshot_timeout_keeps_skip(monkeypatch):
+    """有界入口超时 ⇒ 只告警, 保持 skip, 不落快照/不跑全量生成。"""
+    result, heavy = _run(monkeypatch, supply_state="complete",
+                         regime_timeout=True, bounded_calls=[])
+    assert result is None and heavy.started == 0, "超时后不得落入全量生成长步"
+    assert heavy.marked == [(TODAY, "da_supply")]
+    assert heavy.db.regime_rows == []
+
+
+def test_regime_snapshot_assess_failure_keeps_skip(monkeypatch):
+    """快照 assess 失败 ⇒ 只告警, 绝不落入外层'按未完成处理继续生成'长步。"""
+    result, heavy = _run(monkeypatch, supply_state="complete", fail_regime_assess=True)
+    assert result is None
+    assert heavy.started == 0, "快照失败不得触发全量生成 (跳过决策不变)"
+    assert heavy.marked == [(TODAY, "da_supply")]
+    assert heavy.db.regime_rows == []
+
+
+def test_regime_snapshot_save_failure_keeps_skip(monkeypatch):
+    """快照落库失败 ⇒ 同样不改跳过决策 (测量 best-effort, 行为零变更)。"""
+    result, heavy = _run(monkeypatch, supply_state="complete", fail_regime_save=True)
+    assert result is None
+    assert heavy.started == 0
+    assert heavy.marked == [(TODAY, "da_supply")]
+
+
+def test_marker_present_no_regime_snapshot(monkeypatch):
+    """完成标记已在 (正常生成日已写 regime) ⇒ 幂等短路, 不重复快照。"""
+    result, heavy = _run(monkeypatch, marker=True)
+    assert result is None and heavy.started == 0
+    assert heavy.db.regime_rows == []
+    assert heavy.regime.calls == []
+
+
+def test_guardrail_blocks_skip_no_regime_snapshot(monkeypatch):
+    """组合闸开启 ⇒ 走正常生成 (其 Layer0 自写 regime), 跳过分支快照不执行。"""
+    result, heavy = _run(monkeypatch, supply_state="complete", guardrail=True)
+    assert heavy.started == 1
+    assert heavy.db.regime_rows == []
+
+
+def test_partial_supply_no_regime_snapshot(monkeypatch):
+    result, heavy = _run(monkeypatch, supply_state="partial")
+    assert heavy.started == 1
+    assert heavy.db.regime_rows == []
 
 
 def test_da_supply_partial_still_generates(monkeypatch):

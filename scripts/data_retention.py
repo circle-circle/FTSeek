@@ -29,7 +29,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CACHE_DIR = ROOT / "data" / "replay_cache"
+DA_CHECKPOINT_DIR = ROOT / "data" / "da_checkpoint"
 DEFAULT_DAYS = 30
+DEFAULT_DA_BACKUP_DAYS = 7
 
 
 def collect_stale(cache_dir: Path, days: int, now: float | None = None) -> list[Path]:
@@ -49,6 +51,20 @@ def collect_stale(cache_dir: Path, days: int, now: float | None = None) -> list[
     ]
 
 
+def collect_stale_checkpoint_backups(checkpoint_dir: Path, days: int,
+                                     now: float | None = None) -> list[Path]:
+    """DA原子写滚动副本按龄保留；原始raw/analysis JSON永不纳入。"""
+    if days < 0:
+        raise ValueError(f"days 必须 >= 0, 收到 {days}")
+    if not checkpoint_dir.is_dir():
+        return []
+    cutoff = (now if now is not None else time.time()) - days * 86400.0
+    return [
+        path for path in sorted(checkpoint_dir.glob("**/*.raw.json.bak"))
+        if path.is_file() and path.stat().st_mtime < cutoff
+    ]
+
+
 def _size_bytes(paths: list[Path]) -> int:
     return sum(path.stat().st_size for path in paths)
 
@@ -61,6 +77,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="真删 (缺省仅列出将删文件与字节数)")
     parser.add_argument("--cache-dir", default=str(CACHE_DIR),
                         help="缓存目录 (默认 data/replay_cache; 测试用)")
+    parser.add_argument("--da-checkpoint-backups", action="store_true",
+                        help="同时按龄清理 data/da_checkpoint/**/*.raw.json.bak")
+    parser.add_argument("--checkpoint-dir", default=str(DA_CHECKPOINT_DIR),
+                        help="DA checkpoint 根目录 (测试用)")
+    parser.add_argument("--checkpoint-days", type=int, default=DEFAULT_DA_BACKUP_DAYS,
+                        help=f"DA .raw.json.bak 保留天数 (默认 {DEFAULT_DA_BACKUP_DAYS})")
     args = parser.parse_args(argv)
 
     cache_dir = Path(args.cache_dir)
@@ -87,6 +109,26 @@ def main(argv: list[str] | None = None) -> int:
               f"{f', 扫描后被并发清走 {_n_vanished}' if _n_vanished else ''})")
     elif stale:
         print(f"[{stamp}] dry-run 未删除; 加 --apply 执行")
+
+    if args.da_checkpoint_backups:
+        backups = collect_stale_checkpoint_backups(
+            Path(args.checkpoint_dir), args.checkpoint_days)
+        backup_bytes = _size_bytes(backups)
+        print(f"[{stamp}] da_checkpoint_backup {mode}: dir={args.checkpoint_dir} "
+              f"days={args.checkpoint_days} stale_files={len(backups)} "
+              f"stale_bytes={backup_bytes} pattern=**/*.raw.json.bak")
+        vanished = 0
+        if args.apply:
+            for path in backups:
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    vanished += 1
+            print(f"[{stamp}] DA副本已删除 {len(backups) - vanished} 个 "
+                  f"(计划 {len(backups)} 文件 / {backup_bytes} bytes"
+                  f"{f', 并发消失 {vanished}' if vanished else ''})")
+        elif backups:
+            print(f"[{stamp}] DA副本 dry-run 未删除; 原始raw/analysis JSON不动")
     return 0
 
 

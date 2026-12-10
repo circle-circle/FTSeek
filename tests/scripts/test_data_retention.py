@@ -12,7 +12,9 @@ import time
 
 import pytest
 
-from scripts.data_retention import collect_stale, main
+from scripts.data_retention import (
+    collect_stale, collect_stale_checkpoint_backups, main,
+)
 
 
 def _touch(path, age_days):
@@ -67,3 +69,34 @@ def test_missing_dir_returns_empty(tmp_path):
 def test_negative_days_rejected(tmp_path):
     with pytest.raises(ValueError, match="days 必须 >= 0"):
         collect_stale(tmp_path, days=-1)
+
+
+def test_checkpoint_retention_only_selects_old_raw_backup(tmp_path):
+    day = tmp_path / "2026-12-01"
+    day.mkdir()
+    old_bak = _touch(day / "US.OLD.raw.json.bak", age_days=8)
+    _touch(day / "US.NEW.raw.json.bak", age_days=2)
+    _touch(day / "US.OLD.raw.json", age_days=30)
+    _touch(day / "US.OLD.json", age_days=30)
+    _touch(day / "US.OTHER.json.bak", age_days=30)
+
+    assert collect_stale_checkpoint_backups(tmp_path, days=7) == [old_bak]
+
+
+def test_checkpoint_dry_run_and_apply_preserve_source(tmp_path, capsys):
+    day = tmp_path / "2026-12-01"
+    day.mkdir()
+    old_bak = _touch(day / "US.OLD.raw.json.bak", age_days=8)
+    raw = _touch(day / "US.OLD.raw.json", age_days=30)
+    args = ["--cache-dir", str(tmp_path / "empty"), "--da-checkpoint-backups",
+            "--checkpoint-dir", str(tmp_path)]
+    assert main(args) == 0
+    assert old_bak.exists() and raw.exists()
+    assert "dry-run 未删除" in capsys.readouterr().out
+    assert main(args + ["--apply"]) == 0
+    assert not old_bak.exists() and raw.exists()
+
+
+def test_checkpoint_negative_days_rejected(tmp_path):
+    with pytest.raises(ValueError, match="days 必须 >= 0"):
+        collect_stale_checkpoint_backups(tmp_path, days=-1)

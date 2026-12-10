@@ -1,4 +1,7 @@
 """RFC-225 实臂无回补结算口径。"""
+import json
+import sqlite3
+
 import pytest
 
 from scripts import overnight_gap_budget_canary_report as report
@@ -57,3 +60,183 @@ def test_aggregate_ex_max_and_unknown_excluded():
     assert out["sum_delta_net"] == -8  # 34 - 42
     assert out["winner_miss_n"] == 1
     assert out["sum_delta_net_ex_max_abs_event"] == 34  # 剔 |−42| 最大绝对贡献
+
+
+# ── F1-b（2026-12-10 修尺子）：run() 当日即平排除口径 ──────────────────────────
+
+def _canary_event(date_et="2026-12-09"):
+    return {
+        "date_et": date_et,
+        "plan": {"reference_price": 100.0, "qty_before": 10},
+        "remaining_qty": 6, "qty": 4, "filled_price": 99.0,
+        "fee_breakdown": {"exit": {"total": 2.0}},
+    }
+
+
+def _meta(date_et="2026-12-09"):
+    return json.dumps({"overnight_gap_budget_canary": {"events": [_canary_event(date_et)]}})
+
+
+def _setup(tmp_path, trades, symbols):
+    db = tmp_path / "t.db"
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE trade_records (id INTEGER, symbol TEXT, direction TEXT, "
+        "metadata_json TEXT, exit_reason TEXT, exit_time TEXT, realized_pnl REAL, "
+        "pnl_net REAL, source_type TEXT)")
+    for t in trades:
+        con.execute("INSERT INTO trade_records VALUES (?,?,?,?,?,?,?,?,?)", t)
+    con.commit()
+    con.close()
+    kl = tmp_path / "k.json"
+    kl.write_text(json.dumps({"symbols": symbols}), encoding="utf-8")
+    return db, kl
+
+
+_NEXT_BAR = {"US.MSFT": {"bars": [{"time": "2026-12-10T09:30:00", "open": 90.0}]}}
+
+
+def test_same_day_exit_excluded_even_if_next_bar_exists(tmp_path):
+    # MSFT2007 形态：减仓 ET 日 == 退出 ET 日（PRE_CLOSE_EXIT），从未隔夜。
+    trades = [(2007, "US.MSFT", "SHORT", _meta(), "PRE_CLOSE_EXIT",
+               "2026-12-09T15:52:38-05:00", 70.14, 66.0, "PLAYBOOK_SIM")]
+    db, kl = _setup(tmp_path, trades, _NEXT_BAR)
+    out = report.run(db, kl)
+    assert out["events"] == [] and out["pending"] == []
+    assert out["aggregate"]["events"] == 0
+    assert len(out["intraday_exit_excluded"]) == 1
+    ex = out["intraday_exit_excluded"][0]
+    assert ex["trade_id"] == 2007 and ex["exit_reason"] == "PRE_CLOSE_EXIT"
+    assert ex["reason"] == "same_day_exit_no_overnight_exposure"
+    # F1-a 前置测量: 冗余腿代价描述 (费用与 settle_event 同源 fee_breakdown.exit.total)
+    assert ex["trim_qty"] == 4 and ex["trim_price"] == 99.0 and ex["trim_fee_est"] == 2.0
+    # F1-a FULL 代价 (DEB-20261208 §10.10): SHORT 回补 fill99<ref100 ⇒ 滑点(99-100)*4=-4;
+    # total=滑点+费用=-4+2=-2 (与 settle_event cost 同口径)。
+    assert ex["trim_slippage_usd"] == -4.0 and ex["trim_total_cost_usd"] == -2.0
+
+
+def test_next_day_premarket_exit_is_excluded_with_precise_time(tmp_path):
+    # 12-09 减仓, 12-10 08:00 ET 盘前已退 ⇒ 未持有到 12-10 开盘。
+    trades = [(2001, "US.MSFT", "LONG", _meta(), "PREMARKET_EXIT",
+               "2026-12-10T08:00:00-05:00", 5.0, 3.0, "PLAYBOOK_SIM")]
+    db, kl = _setup(tmp_path, trades, _NEXT_BAR)
+    out = report.run(db, kl)
+    assert out["events"] == [] and out["pending"] == []
+    assert len(out["intraday_exit_excluded"]) == 1
+    ex = out["intraday_exit_excluded"][0]
+    assert ex["reason"] == "next_day_premarket_exit_before_open"
+    assert ex["exit_time"] == "2026-12-10T08:00:00-05:00"
+    assert ex["next_bar_date"] == "2026-12-10"
+
+
+def test_next_day_rth_exit_still_settles(tmp_path):
+    # 12-10 10:00 ET 退出: 已跨过 09:30 开盘, 是合法 RTH 隔夜样本。
+    trades = [(2001, "US.MSFT", "LONG", _meta(), "RTH_EXIT",
+               "2026-12-10T10:00:00-05:00", 5.0, 3.0, "PLAYBOOK_SIM")]
+    db, kl = _setup(tmp_path, trades, _NEXT_BAR)
+    out = report.run(db, kl)
+    assert out["intraday_exit_excluded"] == []
+    assert len(out["events"]) == 1 and out["events"][0]["trade_id"] == 2001
+
+
+def test_next_day_date_only_exit_is_not_guessed(tmp_path):
+    # date-only 无时刻 ⇒ 不判"开盘前", 保持原结算口径 (不排除)。
+    trades = [(2001, "US.MSFT", "LONG", _meta(), "RTH_EXIT",
+               "2026-12-10", 5.0, 3.0, "PLAYBOOK_SIM")]
+    db, kl = _setup(tmp_path, trades, _NEXT_BAR)
+    out = report.run(db, kl)
+    assert out["intraday_exit_excluded"] == []
+    assert len(out["events"]) == 1
+
+
+def test_next_day_exit_still_settles_as_overnight(tmp_path):
+    trades = [(2001, "US.MSFT", "LONG", _meta(), "SL_TRAIL_LOCK",
+               "2026-12-10T10:00:00-05:00", 5.0, 3.0, "PLAYBOOK_SIM")]
+    db, kl = _setup(tmp_path, trades, _NEXT_BAR)
+    out = report.run(db, kl)
+    assert out["intraday_exit_excluded"] == []
+    assert len(out["events"]) == 1 and out["aggregate"]["settled"] == 1
+
+
+def test_open_position_no_next_bar_is_pending_not_excluded(tmp_path):
+    trades = [(2014, "US.PDD", "LONG", _meta(), "", None, None, None, "PLAYBOOK_SIM")]
+    db, kl = _setup(tmp_path, trades, {"US.PDD": {"bars": []}})
+    out = report.run(db, kl)
+    assert out["intraday_exit_excluded"] == [] and out["events"] == []
+    assert out["pending"] == [{"trade_id": 2014, "date_et": "2026-12-09"}]
+
+
+def test_open_position_with_next_bar_settles(tmp_path):
+    trades = [(2014, "US.MSFT", "LONG", _meta(), "", "", None, None, "PLAYBOOK_SIM")]
+    db, kl = _setup(tmp_path, trades, _NEXT_BAR)
+    out = report.run(db, kl)
+    assert out["intraday_exit_excluded"] == []
+    assert len(out["events"]) == 1
+
+
+def test_mixed_cohort_aggregate_counts_only_overnight(tmp_path):
+    trades = [
+        (2007, "US.MSFT", "SHORT", _meta(), "PRE_CLOSE_EXIT",
+         "2026-12-09T15:52:38-05:00", 70.14, 66.0, "PLAYBOOK_SIM"),
+        (2001, "US.MSFT", "LONG", _meta(), "SL_TRAIL_LOCK",
+         "2026-12-10T10:00:00-05:00", 5.0, 3.0, "PLAYBOOK_SIM"),
+    ]
+    db, kl = _setup(tmp_path, trades, _NEXT_BAR)
+    out = report.run(db, kl)
+    assert len(out["intraday_exit_excluded"]) == 1
+    assert out["aggregate"]["events"] == 1 and out["aggregate"]["settled"] == 1
+
+
+def test_non_playbook_sim_ignored(tmp_path):
+    trades = [(9, "US.MSFT", "SHORT", _meta(), "PRE_CLOSE_EXIT",
+               "2026-12-09T15:52:38-05:00", 1.0, 1.0, "PLAYBOOK_REAL")]
+    db, kl = _setup(tmp_path, trades, _NEXT_BAR)
+    out = report.run(db, kl)
+    assert out["events"] == [] and out["intraday_exit_excluded"] == []
+
+
+# ── F1-a FULL 代价（2026-12-10 修尺子，DEB-20261208 §10.10）：冗余腿滑点+总成本 ──────
+
+def test_excluded_long_slippage_and_total_cost(tmp_path):
+    # LONG 减仓 fill99<ref100 ⇒ 卖低不利 ⇒ 滑点(100-99)*4=+4; total=4+2=6。
+    trades = [(2007, "US.MSFT", "LONG", _meta(), "PRE_CLOSE_EXIT",
+               "2026-12-09T15:52:38-05:00", 70.14, 66.0, "PLAYBOOK_SIM")]
+    db, kl = _setup(tmp_path, trades, _NEXT_BAR)
+    ex = report.run(db, kl)["intraday_exit_excluded"][0]
+    assert ex["trim_slippage_usd"] == 4.0 and ex["trim_total_cost_usd"] == 6.0
+
+
+def test_excluded_invalid_price_fail_soft_none(tmp_path):
+    # plan.reference_price 缺失 ⇒ 滑点不可算 ⇒ None（描述测量 fail-soft，不崩溃）；
+    # 费用仍如实落，total 因滑点缺 ⇒ None（不猜补）。
+    ev = _canary_event()
+    ev["plan"] = {"qty_before": 10}  # 无 reference_price
+    meta = json.dumps({"overnight_gap_budget_canary": {"events": [ev]}})
+    trades = [(2007, "US.MSFT", "SHORT", meta, "PRE_CLOSE_EXIT",
+               "2026-12-09T15:52:38-05:00", 70.14, 66.0, "PLAYBOOK_SIM")]
+    db, kl = _setup(tmp_path, trades, _NEXT_BAR)
+    ex = report.run(db, kl)["intraday_exit_excluded"][0]
+    assert ex["trim_slippage_usd"] is None and ex["trim_total_cost_usd"] is None
+    assert ex["trim_fee_est"] == 2.0
+
+
+def test_excluded_missing_fee_total_none_but_slippage_present(tmp_path):
+    ev = _canary_event()
+    ev["fee_breakdown"] = {"exit": {}}  # 无 total
+    meta = json.dumps({"overnight_gap_budget_canary": {"events": [ev]}})
+    trades = [(2007, "US.MSFT", "SHORT", meta, "PRE_CLOSE_EXIT",
+               "2026-12-09T15:52:38-05:00", 70.14, 66.0, "PLAYBOOK_SIM")]
+    db, kl = _setup(tmp_path, trades, _NEXT_BAR)
+    ex = report.run(db, kl)["intraday_exit_excluded"][0]
+    assert ex["trim_slippage_usd"] == -4.0 and ex["trim_total_cost_usd"] is None
+
+
+@pytest.mark.parametrize("direction,fill,expected", [
+    ("LONG", 99.0, 4.0), ("LONG", 101.0, -4.0),
+    ("SHORT", 101.0, 4.0), ("SHORT", 99.0, -4.0),
+])
+def test_slippage_helper_matches_settle_event(direction, fill, expected):
+    # 共用口径不变量：helper 与 settle_event 对同一 (ref100,fill,qty4) 必同值。
+    assert report._trim_slippage_usd(100.0, fill, 4, direction) == expected
+    out = report.settle_event(event(direction=direction, fill=fill), direction, "d", 90.0)
+    assert out["trim_slippage_usd"] == expected

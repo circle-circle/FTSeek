@@ -102,3 +102,75 @@
 - **实现**：`request_trim` 在日期计算后、DB/日K/券商前检查持久化 state；`status=BOOKED` 或 `events` 非空即返回 None。不再以 `last_booked_date_et==当天` 作为唯一闸门。正常SL/BE/trailing/全平不受影响。
 - **验证**：新增 `test_booked_position_never_trims_again_on_later_day`，跨日且价格变化仍零DB/日K/券商动作；canary+report+exit lifecycle+控制环 **151 passed**。本项为纯收紧，无新增出场类型。
 - **部署**：10:32 CST重启，MainPID=167720、NRestarts=0，冒烟8/8；AMZN9/ASML1/GOOG7不变、在途出场0、journal err=0。账本按原交易生命周期判断，不是同股票账户级永久禁令；新仓另计一次。已提交版本f7a6ca9a8之后本次修改未提交。
+
+## 10. 复核轮（2026-12-10 只读审计）：日内即平仓位被减仓＋报告反事实样本污染（待裁，零生产改动）
+
+> 用户「分析最近美股交易链路…核查所有修复和优化是否合理正常生效」。本轮只读复核 RFC-225 实臂，发现一个**设计边界缺口**：canary 会对「当日即平、永不隔夜」的仓位减仓，且报告把这类仓位错当隔夜反事实结算。纯 .md 落档，不改 code/config/cron/env；修复须影子/另批＋用户裁。
+
+### 10.1 活体证据（MSFT trade 2007，SHORT，日内 FOMC 单）
+
+- thesis 逐字：「…12:00ET前未触发即作废、**不留过14:00 FOMC**」＝日内单，主观上永不隔夜。
+- 时间线（ET 12-09）：entry 10:01:03 @465.62 ×8 → **canary trim 15:40** 1股@455.47（intent `cda130e6f3ac4150b456f55816049553`、order `8453074`、qty_before 8→remaining 7、exit_fee 1.993）→ **PRE_CLOSE_EXIT 15:52:38**（order `8453086`，余 7股@457.05，`broker_qty_before=7→after=0`）。
+- 终态合并是**设计内**（§8）：trade_records.quantity 恢复原 8、exit_price 混合 VWAP `(1×455.47+7×457.05)/8=456.8525`、realized_pnl `(465.62−456.8525)×8=70.14` 逐字相符。**非数量 bug**（AMZN1972 同形态：broker 9→0、混合 259.0814、pnl −106.44 相符）。
+- 报告 `pending=[{2007,12-09},{2014,12-09}]`：MSFT2007 当日 15:52 已全平、**从未隔夜**，却仍待「次日日K」结算。
+
+### 10.2 缺口 A（执行侧）：对永不隔夜的仓位减仓＝冗余成本＋烧掉生命周期闸门
+
+- `request_trim`（`app/playbook/overnight_gap_budget.py` L397–440）闸门＝enabled/source_type/decision_id/`minutes_to_close∈[10,20]`/lifecycle-once/qty≥2/equity/kline/gap 预算；**无「已排定当日 pre-close 退出 / 日内 thesis / 永不隔夜」过滤**。调用方 `app/playbook/pipeline_parts/exit_monitor_flow.py` L693–710 注释「SL/MOM 硬退出已在上方优先」，但 PRE_CLOSE_EXIT 是 15:52 的**排定**退出，15:40 减仓窗在其之前 ⇒ 先减 1 股、12 分钟后其余 7 股仍被 pre-close 全平。
+- 本例冗余净成本≈**−$0.4**：提前 12 分钟回补 1 股的有利漂移 `(457.05−455.47)×1=+1.58` 被减仓腿费 `1.993` 抵消（滑点 +0.13 有利）。金额小，但**系统性**：每个日内即平仓位都会多一条退出腿，且把「每仓生命周期一次」闸门烧在一个本不隔夜的对象上。
+
+### 10.3 缺口 B（测量侧）：报告把日内仓位错记成隔夜跳空反事实 ⇒ 污染 RFC-225 经济样本
+
+- `scripts/overnight_gap_budget_canary_report.py::run`（L92–115）SQL **SELECT 了 exit_reason 却从未使用**；`settle_event`（L25–56）对任何有 event 的仓一律用 `next_open` 算 `move=(next_open−reference)×sign`、`delta=move×(remaining−qty_before)`。
+- MSFT2007 一旦 12-10 bar 落库即被结算：actual=move×7、baseline=move×8，把「1 股 12 分钟日内漂移」错记成「1 股隔夜跳空暴露」。若 12-10 MSFT 低开（空头有利）→ 记 fake `winner_miss`；高开 → 记 fake 节省。**两臂都不隔夜**（无 trim 时 pre-close 也会 15:52 全平 8 股），正确反事实应是 ~12 分钟日内漂移＋腿费差，而非隔夜 gap。⇒ 经济评估样本被污染。
+
+### 10.4 PDD2014 是合法隔夜事件，但结算被额度阻塞（与 full-chain DEB §19 交互）
+
+- PDD2014 LONG 42→29 @88.77（trim 13、fee 2.0628），仍持仓、真隔夜 ⇒ pending 正常，需 12-10 bar。
+- 但 PDD 日K replay/provider 均停 **12-07**（quota 300/300，full-chain §19.3）⇒ 12-10 bar 短期无法落库 ⇒ **PDD canary 结算停滞**至额度释放（~12-15）或备用源。这是 F3 额度问题对 RFC-225 测量的直接反噬。
+
+### 10.5 复核确认正常项（不改）
+
+- lifecycle-once ✓：MSFT/PDD 各恰 1 event，跨日不重减（§9 收紧生效）。
+- 首窗 AMZN1972/GOOG2001 结算 ✓：`aggregate Δnet +10.96 (n=2)`、ex-max −3.30、winner_miss 1/2；GOOG Δnet +14.262、AMZN −3.30。**单夜反事实非因果证明，n=2<30 不下结论**（报告 interpretation_guard 同此）。
+
+### 10.6 修复方向（均待影子/DEB＋用户裁，本轮不实施）
+
+- **(b) 测量侧先行（修尺子，scripts-only，不改执行，更便宜安全）**：report `run()` 对 `exit_time` 与 event `date_et` 同 ET 日且收盘前退出（或 `exit_reason==PRE_CLOSE_EXIT`）的事件**排除/单列** `intraday_exit_excluded` 计数，不再当隔夜反事实结算。先止住样本污染。
+- **(a) 执行侧另议**：`request_trim`/调用方跳过「已排定当日 pre-close 退出/日内 thesis」仓位。难点＝机械判定「日内单」（thesis 文本解析脆弱；耦合 pre-close 退出谓词有侵入性）。属行为变更，须影子先行＋一次一变量。
+- 推荐顺序：先 b（修尺子）后 a（行为），各自独立变量。**本轮零生产改动。**
+
+### 10.7 凭据 / 验证 / 未验证
+
+- **凭据**：本节（追加，不改写 §1–§9）；HEAD `18fad802c`＋既有 canary WIP；零 code/config/cron/env 改动。
+- **验证（可复跑）**：`sqlite3 "file:data/ftseek_us.db?mode=ro" "SELECT id,direction,quantity,exit_price,realized_pnl,exit_reason,metadata_json FROM trade_records WHERE id IN (2007,2014,1972)"`；`PYTHONPATH=. ./venv/bin/python scripts/overnight_gap_budget_canary_report.py`（pending=[2007,2014]、aggregate +10.9618/ex-max −3.3002）；代码锚点 overnight_gap_budget.py L397–440、exit_monitor_flow.py L693–710、canary_report.py L25–56/L92–115 逐处核对；MSFT 混合价/PnL 算术逐字相符。
+- **未验证**：12-10 MSFT/PDD 日K（quota 阻塞）；缺口 a/b 的任何修复效果；RFC-225 经济改善（n=2 单夜反事实，不得宣称）。**复核确认缺口存在 ≠ 已修复；不得宣称 canary 经济有效或样本已洁净。**
+
+### 10.8 F1-b 已实施（2026-12-10 用户「按建议执行合理根源优化方案」；scripts-only 修尺子，无重启）
+
+- **授权与边界**：用户批准按建议执行根源优化。F1-b 属「修尺子（度量/校准修复）」白名单——只改报告分类口径，**不改任何下单/退出行为、无服务重启**（脚本经 cron/手动调用即生效），不触碰他人 app/ WIP、不触发重启高压线。F1-a（执行侧过滤）仍属退出行为变更，须影子先行＋另批，**本轮未做**。
+- **改动**：`scripts/overnight_gap_budget_canary_report.py::run` ① SELECT 增 `exit_time`；② 机械判定 `exit_day = str(exit_time)[:10]`，若 `exit_day == event.date_et`（当日即平 ⇒ 从未持有到次日开盘 ⇒ 隔夜反事实无效）则该事件**单列** `intraday_exit_excluded`（带 trade_id/symbol/date_et/exit_reason/reason=`same_day_exit_no_overnight_exposure`），**不静默丢弃**、不入 events/aggregate；③ interpretation_guard 增排除口径说明。仍持仓（exit_time 空）/次日退出者照常结算或 pending。schema 保持 v1（纯增字段，无程序消费方解析，shadow_registry 仅文本注）。
+- **验证**：新增 6 测试（当日即平排除/次日退出仍结算/持仓无bar=pending/持仓有bar结算/混合cohort仅计隔夜/非SIM忽略）；`pytest tests/playbook/test_overnight_gap_budget_canary_report.py tests/playbook/test_overnight_gap_budget_canary.py` **31 passed**＋`tests/test_overnight_gap_budget_shadow.py` **24 passed**；`git diff --check` 净。
+- **自然数据复跑**（`PYTHONPATH=. ./venv/bin/python scripts/overnight_gap_budget_canary_report.py`）：events＝AMZN1972 −3.3002 / GOOG2001 +14.262（**不变**）；pending＝**仅 PDD2014**（合法隔夜，待 12-10 bar）；`intraday_exit_excluded`＝**MSFT2007 PRE_CLOSE_EXIT**；aggregate events 2 / settled 2 / +10.9618 / ex-max −3.3002（**合法隔夜样本完整保留**）。⇒ 污染样本（MSFT2007）已剔出且透明可查，合法事件零误伤。
+- **凭据**：`scripts/overnight_gap_budget_canary_report.py`＋`tests/playbook/test_overnight_gap_budget_canary_report.py`（未 commit）；零 code(app)/config/cron/env 改动、零重启。回滚＝`git checkout` 两文件（脚本无服务影响）。
+- **未验证/仍待**：F1-a 执行侧过滤（退出行为变更，影子＋另批）；PDD2014 结算仍待 12-10 bar（quota 阻塞，full-chain §19.3）；RFC-225 经济改善（n=2 单夜反事实，不得宣称）。**F1-b 修尺子已生效 ≠ canary 经济有效；冗余减仓腿（执行侧）仍会发生，须 F1-a 另批根治。**
+
+### 10.9 F1-a 前置测量已实施＋影子设计发现（2026-12-10 用户「授权执行落地」；scripts-only，无重启）
+
+- **授权与边界**：用户「授权执行落地」覆盖 F1-a「进入影子」方向。本轮可执行子集＝**修尺子**（冗余腿频率/代价量化，§10.6/§19.6 所述前置）；**执行侧过滤本体仍未做**（退出行为变更，须影子＋另批）。
+- **改动（测量增强）**：`overnight_gap_budget_canary_report.py::run` 的 `intraday_exit_excluded` 行增 `trim_qty`/`trim_price`/`trim_fee_est` 三描述字段。费用口径与 `settle_event` 同源（`fee_breakdown.exit.total`）；**该减仓腿滑点未单独落库 ⇒ 不猜补**（仅费用，非全成本）。schema 仍 v1（纯增字段，无程序消费方解析）。
+- **自然数据复跑**：MSFT2007 excluded 行＝`trim_qty=1.0 / trim_price=455.47 / trim_fee_est=1.993`；events/pending/aggregate **全不变**（AMZN1972 −3.3002 / GOOG2001 +14.262 / pending 仅 PDD2014 / +10.9618 / ex-max −3.3002）。⇒ 冗余腿代价透明可查，合法隔夜样本零误伤。
+- **验证**：`pytest tests/playbook/test_overnight_gap_budget_canary_report.py tests/playbook/test_overnight_gap_budget_canary.py tests/test_overnight_gap_budget_shadow.py` **55 passed**（含新增 trim_* 断言）；`git diff --check` 净。
+- **F1-a 影子设计发现（关键，本轮调查）**：盘末退出规则 `app/risk/exit_rules/pre_close.py` 是 **P&L-ATR 路径依赖**——收盘前 15min 窗内按 `profit_atr_signed` 分层（亏损 loss_flat 全平 / 0.5ATR 减半 / 1ATR 减四分之一 / ≥hold_threshold 持夜），cohort B 盈利跳过、时间加权阈值。**减仓时点（15:40 ET）不存在确定性的「当日即平意图」信号**：15:40 亏损的仓位 15:52 是否仍亏损取决于价格路径，不可事前确定。⇒ 生产「跳过当日即平仓位」过滤**无法用确定性意图旗标**；前瞻影子须检验**启发式信号**（如「亏损＋已进入盘末窗」）对同日退出结局的精确率/召回，且须预注册＋注册表登记。**信号定义＋阈值待用户签；本轮不实施影子本体、不改执行侧。**  retrospective 频率/代价已由 F1-b＋本节量化（首夜 1/3 减仓腿冗余，MSFT 费用 $1.993）。
+- **凭据**：`scripts/overnight_gap_budget_canary_report.py`＋`tests/playbook/test_overnight_gap_budget_canary_report.py`（未 commit）；零 app/config/cron/env 改动、零重启（本项）。回滚＝`git checkout` 两文件。
+- **未验证/仍待**：F1-a 前瞻影子（信号定义＋预注册待签）与执行侧过滤（另批）；PDD2014 结算待 12-10 bar；冗余腿全成本（含滑点）未单独落库；RFC-225 经济改善（n=2，不得宣称）。**测量增强 ≠ 执行侧已修复；设计发现 ≠ 影子已采。**
+
+### 10.10 F1-a 冗余腿 FULL 代价测量补完（2026-12-10 用户「执行授权」；scripts-only 修尺子，无重启）
+
+- **授权与边界**：用户「执行授权」承接 §10.9。本轮可执行子集仍＝**修尺子**（冗余腿代价量化补完）；**执行侧过滤本体＋前瞻影子本体仍未做**（退出行为变更／信号定义＋预注册待用户签）。**未定义任何过滤信号、未设阈值、未改出场行为、未注册新影子。**
+- **§10.9 遗留项处置**：§10.9 记「冗余腿全成本（含滑点）未单独落库 ⇒ 不猜补」。本轮核实：**方向性滑点可由既录 `plan.reference_price` vs `filled_price` 按方向计算**（与 `settle_event` 隔夜结算腿完全同一口径），非外部单独落库字段、非猜补 ⇒ 遂补完（§10.9 该「未验证」项就此关闭）。
+- **改动**：`overnight_gap_budget_canary_report.py` 抽出纯函数 `_trim_slippage_usd(reference,fill,trim,direction)`，`settle_event` 与 `intraday_exit_excluded` **共用**（保证隔夜腿／冗余腿滑点口径一致，防双口径漂移）；excluded 行增 `trim_slippage_usd`＋`trim_total_cost_usd`（=滑点+费用，与 settle_event cost 同口径）。输入非正／缺费用 ⇒ None（fail-soft，描述测量不崩溃）。schema 仍 v1（纯增字段，无程序消费方解析）。
+- **自然数据复跑**：MSFT2007 excluded＝`trim_qty=1.0 / trim_price=455.47 / trim_fee_est=1.993 / trim_slippage_usd=−0.13 / trim_total_cost_usd=1.863`（SHORT 回补 fill455.47<ref455.6 ⇒ 滑点 −0.13 有利；全成本 1.863）。**events/pending/aggregate 逐字不变**（AMZN1972 −3.3002 / GOOG2001 +14.262 / pending 仅 PDD2014 / +10.9618 / ex-max −3.3002）⇒ 隔夜经济样本零扰动。
+- **验证**：`pytest tests/playbook/test_overnight_gap_budget_canary_report.py` **19 passed**（+6 新：LONG/SHORT excluded 滑点+总成本、缺价 fail-soft None、缺费 total None、helper↔settle_event 四组方向不变量）；相邻 `test_overnight_gap_budget_canary.py`＋`test_overnight_gap_budget_shadow.py` 合 **62 passed**；`py_compile` OK；`git diff --check` 本两文件净（obsidian_vault 133 .md 系他人 WIP，未触碰）。
+- **凭据**：`scripts/overnight_gap_budget_canary_report.py`＋`tests/playbook/test_overnight_gap_budget_canary_report.py`（未 commit）；零 app/config/cron/env 改动、零重启。回滚＝`git checkout` 两文件。
+- **未验证/仍待**：F1-a 前瞻影子（**启发式信号定义＋预注册阈值待用户签**；trim 时点 `profit_atr_signed` 可由既录 `atr`/`cohort`/`horizon`/`entry_price`/`plan.reference_price` 算得，签批后测量影子可 scripts-only 实现）与执行侧过滤（另批，退出行为变更）；PDD2014 结算待 12-10 bar（quota 阻塞）；RFC-225 经济改善（n=2，不得宣称）。**全成本测量补完 ≠ 执行侧已修复；代价透明 ≠ 冗余腿已消除。**

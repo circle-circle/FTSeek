@@ -79,10 +79,13 @@ def scan_env(tmp_path, monkeypatch):
     daily.mkdir()
     monkeypatch.setattr(rdb, "DAILY_DIR", daily)
     monkeypatch.setattr(rdb, "STATE", tmp_path / "state.json")
+    # hermetic: 不得读真实 active pool；默认不存在的临时池 ⇒ 不 bootstrap 额外票。
+    monkeypatch.setattr(rdb, "BAR_ACTIVE_POOL", tmp_path / "pool.json")
     sleeps = []
     monkeypatch.setattr(rdb, "time", types.SimpleNamespace(sleep=lambda s: sleeps.append(s)))
 
     calls = []
+    reqs = []
     scripts = {}
 
     class _Ctx:
@@ -91,6 +94,7 @@ def scan_env(tmp_path, monkeypatch):
 
         def request_history_kline(self, sym, **kw):
             calls.append(sym)
+            reqs.append({"sym": sym, **kw})
             return scripts.get(sym, (-1, QUOTA_RAW_1209, None))
 
         def close(self):
@@ -107,12 +111,12 @@ def scan_env(tmp_path, monkeypatch):
         (daily / f"{sym.replace('.', '_')}.json").write_text(
             json.dumps([[last, 1.0, 2.0, 0.5, 1.0]]), encoding="utf-8")
 
-    return {"daily": daily, "calls": calls, "scripts": scripts,
+    return {"daily": daily, "calls": calls, "reqs": reqs, "scripts": scripts,
             "sleeps": sleeps, "mk": mk}
 
 
-def test_quota_does_not_abort_scan_and_skips_sleep(scan_env, caplog):
-    """①核心: quota 票失败后继续扫描其余票 (窗内票仍刷新), quota 票省 sleep。"""
+def test_quota_does_not_abort_scan_and_keeps_pacing(scan_env, caplog):
+    """①核心: quota 票失败后继续扫描其余票 (窗内票仍刷新), 且每票都节流。"""
     env = scan_env
     env["mk"]("US.AAA")
     env["mk"]("US.MMM")
@@ -127,13 +131,37 @@ def test_quota_does_not_abort_scan_and_skips_sleep(scan_env, caplog):
     assert res["quota_blocked_syms"] == ["US.AAA", "US.ZZZ"]
     assert res["failed_syms"] == ["US.AAA", "US.ZZZ"]
     assert "300/300" in res["quota_error_raw"]
-    assert env["sleeps"] == [1.2], "quota 票不应消耗 1.2s sleep (只 MMM 一次)"
+    assert env["sleeps"] == [rdb.KLINE_PACING_SECONDS] * 3, \
+        "quota 命中跳过节流 ⇒ quota 段毫秒级连发越过 OpenD 60次/30s"
     rows = json.loads((env["daily"] / "US_MMM.json").read_text())
     assert rows[-1][0] == "2026-12-08", "窗内票必须正常增量回写"
     warns = [r for r in caplog.records
              if r.levelno == logging.WARNING and "历史K线额度耗尽" in r.getMessage()]
     assert len(warns) == 1, "配额 WARNING 必须聚合恰一条"
     assert "300/300" in warns[0].getMessage() and "2 票" in warns[0].getMessage()
+
+
+def test_no_two_requests_without_pacing(scan_env):
+    """反例: 旧行为 quota 命中后无 sleep, 事件序列会出现 call,call; 现必须 call,sleep 交替。"""
+    env = scan_env
+    for sym in ("US.AAA", "US.BBB", "US.CCC"):
+        env["mk"](sym)  # 全部 quota
+    events = []
+    orig_sleep = env["sleeps"].append
+    rdb.time.sleep = lambda s: (events.append(("sleep", s)), orig_sleep(s))
+    fake_ctx = sys.modules["futu"].OpenQuoteContext
+
+    class _RecordingCtx(fake_ctx):
+        def request_history_kline(self, sym, **kw):
+            events.append(("call", sym))
+            return super().request_history_kline(sym, **kw)
+
+    sys.modules["futu"].OpenQuoteContext = _RecordingCtx
+    rdb.do_refresh()
+    kinds = [e[0] for e in events]
+    assert kinds == ["call", "sleep", "call", "sleep", "call", "sleep"], \
+        f"出现连续请求未节流: {events}"
+    assert all(e[1] == rdb.KLINE_PACING_SECONDS for e in events if e[0] == "sleep")
 
 
 def test_active_pool_priority_precedes_alphabetical_cold_symbols(scan_env, monkeypatch):
@@ -151,6 +179,67 @@ def test_active_pool_priority_precedes_alphabetical_cold_symbols(scan_env, monke
     monkeypatch.setattr(rdb, "BAR_ACTIVE_POOL", pool)
     rdb.do_refresh()
     assert env["calls"] == ["US.ZZZ", "US.MMM", "US.PPP", "US.AAA", "US.OLD"]
+
+
+def _write_pool(env, entries):
+    pool = env["daily"].parent / "pool.json"
+    pool.write_text(json.dumps({"entries": entries}))
+    return pool
+
+
+def test_required_symbol_without_replay_file_is_bootstrapped(scan_env, monkeypatch):
+    """②bootstrap: 活池 required 票缺 replay 文件时, 空 rows 拉初始历史并建文件。"""
+    env = scan_env
+    env["mk"]("US.OLD")
+    env["scripts"]["US.OLD"] = (0, _ok_df("2026-12-08"), None)
+    env["scripts"]["US.NEW"] = (0, _ok_df("2026-12-08"), None)
+    pool = _write_pool(env, [{"code": "US.NEW", "source": "POSITION", "expires_at": None}])
+    monkeypatch.setattr(rdb, "BAR_ACTIVE_POOL", pool)
+    res = rdb.do_refresh()
+    assert "US.NEW" in env["calls"]
+    req = [r for r in env["reqs"] if r["sym"] == "US.NEW"][0]
+    assert req["start"] < "2022-01-01", f"bootstrap 必须拉初始历史而不是当日: {req['start']}"
+    new_file = env["daily"] / "US_NEW.json"
+    assert new_file.exists(), "bootstrap 后必须建 replay 文件"
+    rows = json.loads(new_file.read_text())
+    assert rows[-1][0] == "2026-12-08"
+    assert res["ok"] == 2, "旧票 + bootstrap 新票都应计入刷新"
+
+
+def test_only_syms_bootstrap_does_not_expand_to_other_missing(scan_env, monkeypatch):
+    """only_syms 重试路径: 只 bootstrap 集合内缺文件票, 不得扩围到池内其它缺文件票。"""
+    env = scan_env
+    env["mk"]("US.OLD")
+    env["scripts"]["US.NEW1"] = (0, _ok_df("2026-12-08"), None)
+    env["scripts"]["US.NEW2"] = (0, _ok_df("2026-12-08"), None)
+    pool = _write_pool(env, [
+        {"code": "US.NEW1", "source": "POSITION", "expires_at": None},
+        {"code": "US.NEW2", "source": "POSITION", "expires_at": None},
+    ])
+    monkeypatch.setattr(rdb, "BAR_ACTIVE_POOL", pool)
+    rdb.do_refresh(only_syms={"US.NEW1"})
+    assert env["calls"] == ["US.NEW1"], "only_syms 不得扩围到 US.NEW2"
+    assert (env["daily"] / "US_NEW1.json").exists()
+    assert not (env["daily"] / "US_NEW2.json").exists()
+
+
+def test_non_quota_errors_aggregated_with_bounded_raw(scan_env, caplog):
+    """非 quota 失败聚合成恰一条 WARNING (计数+有界原文), 仍不进 quota 名单。"""
+    env = scan_env
+    env["mk"]("US.AAA"); env["mk"]("US.BBB")
+    long_err = "未知股票 " + "X" * 500
+    env["scripts"]["US.AAA"] = (-1, long_err, None)
+    env["scripts"]["US.BBB"] = (-1, "timeout after 30s", None)
+    with caplog.at_level(logging.WARNING, logger="ftseek.refresh_daily_bars"):
+        res = rdb.do_refresh()
+    warns = [r for r in caplog.records
+             if r.levelno == logging.WARNING and "非配额失败" in r.getMessage()]
+    assert len(warns) == 1
+    msg = warns[0].getMessage()
+    assert "2 票" in msg and "未知股票" in msg
+    assert len(res["other_error_raw"]) <= 200
+    assert res["other_failed_syms"] == ["US.AAA", "US.BBB"]
+    assert res["quota_blocked_syms"] == []
 
 
 def test_bad_pool_falls_back_to_alphabetical_with_warning(scan_env, monkeypatch, caplog):

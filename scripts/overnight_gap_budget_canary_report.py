@@ -11,15 +11,49 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
 from pathlib import Path
 from typing import Any, Dict, Sequence
+from zoneinfo import ZoneInfo
 
 from app.playbook.overnight_gap_budget import load_kline
 
 ROOT = Path(__file__).resolve().parents[1]
 DB = ROOT / "data" / "ftseek_us.db"
 KLINE = ROOT / "data" / "cache" / "daily_kline_v1.json"
+ET = ZoneInfo("America/New_York")
+RTH_OPEN_ET = time(9, 30)
+
+
+def _exit_date_and_clock(exit_time: Any) -> tuple[str, Any]:
+    """exit_time → (ET 日期, ET 时刻或 None)。
+
+    精确带时区的 ISO 才转换; date-only/naive 只取日期前缀, 时刻返回 None
+    (调用方不得据此猜"开盘前" — 缺时刻就不排除)。
+    """
+    text = str(exit_time or "").strip()
+    if not text:
+        return "", None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text[:10], None
+    if dt.tzinfo is None:
+        return text[:10], None
+    local = dt.astimezone(ET)
+    return local.date().isoformat(), local.time()
+
+
+def _trim_slippage_usd(reference: float, fill: float, trim: float, direction: str) -> float:
+    """减仓腿相对触发参考价的方向性滑点（USD）。
+
+    LONG 减仓=卖出：fill<reference ⇒ 卖低=不利 ⇒ 正成本；
+    SHORT 减仓=回补：fill>reference ⇒ 买高=不利 ⇒ 正成本。
+    与 settle_event 同一口径（共用本函数），供隔夜结算腿与当日即平冗余腿一致计量。
+    输入须为正（调用方负责守卫）；本函数不做 None 兜底以保持纯函数语义。
+    """
+    sign = 1.0 if str(direction).upper() == "LONG" else -1.0
+    return ((reference - fill) if sign > 0 else (fill - reference)) * trim
 
 
 def settle_event(event: Dict[str, Any], direction: str, next_bar_date: str,
@@ -39,7 +73,7 @@ def settle_event(event: Dict[str, Any], direction: str, next_bar_date: str,
     baseline = move * qty_before
     delta_gross = actual - baseline
     fill = float(event["filled_price"])
-    slippage = ((reference - fill) if sign > 0 else (fill - reference)) * trim
+    slippage = _trim_slippage_usd(reference, fill, trim, direction)
     fee = ((event.get("fee_breakdown") or {}).get("exit") or {}).get("total")
     cost = slippage + (float(fee) if fee is not None else 0.0)
     return {
@@ -90,22 +124,79 @@ def run(db_path: Path, kline_path: Path) -> Dict[str, Any]:
     try:
         conn.execute("PRAGMA query_only=ON")
         trades = conn.execute(
-            "SELECT id,symbol,direction,metadata_json,exit_reason,realized_pnl,pnl_net "
+            "SELECT id,symbol,direction,metadata_json,exit_reason,exit_time,realized_pnl,pnl_net "
             "FROM trade_records WHERE source_type='PLAYBOOK_SIM'").fetchall()
     finally:
         conn.close()
     symbols = load_kline(kline_path)
     rows = []
     pending = []
+    excluded = []
     for trade in trades:
         try:
             meta = json.loads(trade["metadata_json"] or "{}")
         except ValueError:
             continue
         state = meta.get("overnight_gap_budget_canary") or {}
+        # F1-b（2026-12-10 修尺子）：当日即平（exit ET 日 == 减仓 ET 日）⇒ 该仓从未持有到
+        # 次日开盘，隔夜跳空反事实（next_open）对其无意义。机械按 exit_time 日期判定，
+        # 不解析 thesis；单列排除（不静默丢弃），不再混入隔夜经济样本。仍持仓/次日退出者照常。
+        exit_day, exit_clock = _exit_date_and_clock(trade["exit_time"])
         for event in state.get("events") or []:
             day = str(event.get("date_et") or "")
+            if exit_day and day and exit_day == day:
+                # F1-a 前置测量 (DEB-20261209 §20 → DEB-20261208 §10.10): 冗余减仓腿
+                # FULL 代价描述。费用与 settle_event 同源 fee_breakdown.exit.total；滑点
+                # 用既录 plan.reference_price vs filled_price 按方向计算（与 settle_event
+                # 共用 _trim_slippage_usd，非外部单独落库字段、非猜补）；total=滑点+费用
+                # （与 settle_event cost 同口径）。输入非正/缺费用 ⇒ None（fail-soft，描述
+                # 测量不崩溃）。供"先量化冗余腿频率/代价，再裁执行侧过滤"——非执行侧过滤
+                # 本身、非影子信号定义（profit_atr 启发式信号+预注册仍待用户签）。
+                _ref = float((event.get("plan") or {}).get("reference_price") or 0.0)
+                _fill = float(event.get("filled_price") or 0.0)
+                _trim = float(event.get("qty") or 0.0)
+                _fee = ((event.get("fee_breakdown") or {}).get("exit") or {}).get("total")
+                _slip = (_trim_slippage_usd(_ref, _fill, _trim, trade["direction"])
+                         if min(_ref, _fill, _trim) > 0 else None)
+                excluded.append({
+                    "trade_id": trade["id"], "symbol": trade["symbol"], "date_et": day,
+                    "exit_reason": trade["exit_reason"],
+                    "exit_time": trade["exit_time"],
+                    "reason": "same_day_exit_no_overnight_exposure",
+                    "trim_qty": event.get("qty"),
+                    "trim_price": event.get("filled_price"),
+                    "trim_fee_est": _fee,
+                    "trim_slippage_usd": round(_slip, 4) if _slip is not None else None,
+                    "trim_total_cost_usd": (round(_slip + float(_fee), 4)
+                                            if (_slip is not None and _fee is not None) else None),
+                })
+                continue
             bar = _next_bar(symbols, trade["symbol"], day)
+            # 次日开盘前已退: 有时刻才精确判断 (date-only/naive 不猜)。
+            # 只排除「首个次交易日」开盘前退出; 更晚日期退出说明已跨过该开盘,
+            # 仍按该开盘结算 (合法 RTH 样本保留)。
+            if (bar is not None and exit_clock is not None
+                    and exit_day == str(bar["time"])[:10]
+                    and exit_clock < RTH_OPEN_ET):
+                _ref = float((event.get("plan") or {}).get("reference_price") or 0.0)
+                _fill = float(event.get("filled_price") or 0.0)
+                _trim = float(event.get("qty") or 0.0)
+                _fee = ((event.get("fee_breakdown") or {}).get("exit") or {}).get("total")
+                _slip = (_trim_slippage_usd(_ref, _fill, _trim, trade["direction"])
+                         if min(_ref, _fill, _trim) > 0 else None)
+                excluded.append({
+                    "trade_id": trade["id"], "symbol": trade["symbol"], "date_et": day,
+                    "exit_reason": trade["exit_reason"], "exit_time": trade["exit_time"],
+                    "next_bar_date": str(bar["time"])[:10],
+                    "reason": "next_day_premarket_exit_before_open",
+                    "trim_qty": event.get("qty"),
+                    "trim_price": event.get("filled_price"),
+                    "trim_fee_est": _fee,
+                    "trim_slippage_usd": round(_slip, 4) if _slip is not None else None,
+                    "trim_total_cost_usd": (round(_slip + float(_fee), 4)
+                                            if (_slip is not None and _fee is not None) else None),
+                })
+                continue
             if bar is None:
                 pending.append({"trade_id": trade["id"], "date_et": day})
                 continue
@@ -117,9 +208,12 @@ def run(db_path: Path, kline_path: Path) -> Dict[str, Any]:
         "schema": "overnight_gap_budget_sim_canary_report.v1",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "mode": "read_only_no_reentry",
-        "events": rows, "pending": pending, "aggregate": aggregate(rows),
+        "events": rows, "pending": pending,
+        "intraday_exit_excluded": excluded, "aggregate": aggregate(rows),
         "interpretation_guard": (
             "单夜反事实：实际 remaining vs 当晚不减少；无次日回补。成本仅真实减仓退出腿费用+滑点。"
+            "当日即平（exit ET 日==减仓 ET 日）仓位从未隔夜，已单列 intraday_exit_excluded、不入隔夜样本。"
+            "次日开盘前已退（精确 exit 时刻 < 09:30 ET）同样单列；date-only 不猜，仍按原口径结算。"
             "这不是全持有路径的因果证明；最终合并交易净额仍须另看 trade_records 前瞻 cohort。"
         ),
     }

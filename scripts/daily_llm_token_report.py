@@ -78,12 +78,14 @@ def _query_da_direct(day: str) -> dict:
     有则计价归集 (ch_*), 无则维持只计次数的旧行为。只读, 失败安全 (异常返回空段)。"""
     out = {"calls": 0, "ok": 0, "tok_in": 0, "tok_out": 0, "cached": 0,
            "cost": 0.0, "trunc": 0, "challenger_calls": 0,
-           "ch_tok_in": 0, "ch_tok_out": 0, "ch_cost": 0.0}
+           "ch_tok_in": 0, "ch_tok_out": 0, "ch_cost": 0.0,
+           "unpriced_models": [], "unpriced_calls": 0, "unpriced_tokens": 0}
     try:
         d = DATA / "da_checkpoint" / day
         if not d.is_dir():
             return out
         costs = _llm_model_costs()
+        unpriced = set()
         for f in sorted(d.glob("*.json")):
             if f.name.endswith(".raw.json"):
                 continue  # 生料档 (da_raw_inputs/v1), 非分析产出
@@ -103,13 +105,19 @@ def _query_da_direct(day: str) -> dict:
             to = int(u.get("completion_tokens", 0) or 0)
             cached = int((u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0)
             model = str(lo.get("_model_reported") or "qwen3.7-max")
-            cin, cout = costs.get(model, (0.0, 0.0))
+            if model in costs:
+                cin, cout = costs[model]
+                out["cost"] += ti / 1000.0 * cin + to / 1000.0 * cout
+            else:
+                # 缺价≠免费：只累计已知成本，并显式暴露未定价覆盖。
+                unpriced.add(model)
+                out["unpriced_calls"] += 1
+                out["unpriced_tokens"] += ti + to
             out["calls"] += 1
             out["ok"] += 1  # 有 checkpoint = 该候选分析成功
             out["tok_in"] += ti
             out["tok_out"] += to
             out["cached"] += cached
-            out["cost"] += ti / 1000.0 * cin + to / 1000.0 * cout
             if str(lo.get("_finish_reason") or "") == "length":
                 out["trunc"] += 1
             deb = lo.get("_debate") or {}
@@ -122,17 +130,27 @@ def _query_da_direct(day: str) -> dict:
                     cmodel = str(deb.get("challenger_model") or "")
                     # 日期快照名归一: deepseek-v4-pro-0813 → deepseek-v4-pro
                     # (yaml 价目以基名为键, 8/27 裁决固化快照后原名在价目表查无)
-                    cc = costs.get(cmodel) or costs.get(cmodel.rsplit("-", 1)[0],
-                                                        (0.0, 0.0))
+                    if cmodel in costs:
+                        cc = costs[cmodel]
+                    elif cmodel.rsplit("-", 1)[0] in costs:
+                        cc = costs[cmodel.rsplit("-", 1)[0]]
+                    else:
+                        cc = None
+                        unpriced.add(cmodel or "unknown")
+                        out["unpriced_calls"] += 1
+                        out["unpriced_tokens"] += cti + cto
                     out["ch_tok_in"] += cti
                     out["ch_tok_out"] += cto
-                    out["ch_cost"] += cti / 1000.0 * cc[0] + cto / 1000.0 * cc[1]
+                    if cc is not None:
+                        out["ch_cost"] += cti / 1000.0 * cc[0] + cto / 1000.0 * cc[1]
+        out["unpriced_models"] = sorted(unpriced)
     except Exception as e:
         # R5 留痕: 失败安全 (本段置空不阻断日报), 但 warn 留痕禁静默吞
         print(f"[warn] DA 直连段归集异常, 本段按空输出: {e}", file=sys.stderr)
         return {"calls": 0, "ok": 0, "tok_in": 0, "tok_out": 0, "cached": 0,
                 "cost": 0.0, "trunc": 0, "challenger_calls": 0,
-                "ch_tok_in": 0, "ch_tok_out": 0, "ch_cost": 0.0}
+                "ch_tok_in": 0, "ch_tok_out": 0, "ch_cost": 0.0,
+                "unpriced_models": [], "unpriced_calls": 0, "unpriced_tokens": 0}
     return out
 
 
@@ -345,6 +363,8 @@ def _build_message(today: dict, prev: dict, trunc_7d: list | None = None,
     da_analyst_cost = float(da.get("cost", 0) or 0)
     ch_cost = float(da.get("ch_cost", 0) or 0)
     da_total = da_analyst_cost + ch_cost
+    unpriced_models = sorted(str(m) for m in (da.get("unpriced_models") or []))
+    cost_incomplete = bool(unpriced_models)
     shadow_cost = sum(float(s.get("cost", 0) or 0) for s in (shadow or {}).values())
     full_cost = t["cost"] + da_total + shadow_cost
     if calls == 0 and not da.get("calls") and not shadow:
@@ -360,10 +380,13 @@ def _build_message(today: dict, prev: dict, trunc_7d: list | None = None,
           + float((da_prev or {}).get("ch_cost", 0) or 0)
           + sum(float(s.get("cost", 0) or 0) for s in (shadow_prev or {}).values()))
     delta = ""
-    if pv > 0:
+    prev_unpriced = bool((da_prev or {}).get("unpriced_models"))
+    if pv > 0 and not cost_incomplete and not prev_unpriced:
         pct = (full_cost - pv) / pv * 100
         arrow = "▲" if pct >= 0 else "▼"
         delta = f" ({arrow}{abs(pct):.0f}% vs 昨, 扩展口径)"
+    elif cost_incomplete or prev_unpriced:
+        delta = " (环比不可比: 存在缺价模型)"
 
     # 预算告警 (只提示不拦截): 当日成本占 daily_max_usd 的比例
     budget = _load_budget()
@@ -379,7 +402,15 @@ def _build_message(today: dict, prev: dict, trunc_7d: list | None = None,
     lines = []
     if alert_line:
         lines.append(alert_line)
-    _total_line = f"总计: {calls} 次调用 | {_fmt_tok(tok_total)} tok | {_fmt_usd(full_cost)}{delta}"
+    if cost_incomplete:
+        lines.append(
+            "🔴 成本口径不完整: 缺价模型 "
+            + ",".join(unpriced_models)
+            + f"；缺价调用 {int(da.get('unpriced_calls', 0))} 次 / "
+            + _fmt_tok(int(da.get("unpriced_tokens", 0)))
+            + "tok。金额仅为已知成本下限，预算/环比不得据此判正常。")
+    _total_label = "总计(已知成本下限)" if cost_incomplete else "总计"
+    _total_line = f"{_total_label}: {calls} 次调用 | {_fmt_tok(tok_total)} tok | {_fmt_usd(full_cost)}{delta}"
     _extras = []
     if da.get("calls"):
         _extras.append(f"DA 直连 {da['calls']} 次 {_fmt_usd(da_total)}")

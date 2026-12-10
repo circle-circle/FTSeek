@@ -280,6 +280,21 @@ def left_tail_stats(conn, since_date: str) -> Dict[str, Any]:
     return {"since_et_date": since_date, "two_week": two_week, "cumulative": cumulative}
 
 
+def sim_peak_drawdown_threshold() -> Optional[float]:
+    """SIM 峰值回撤停新线 (SSOT: risk.account.sim.max_peak_drawdown).
+
+    读取失败返回 None — 简报显示“未知”, 绝不回落硬编码 5% (会掩盖 10% 放宽)。
+    """
+    try:
+        from app.risk.account_circuit_breaker import get_peak_drawdown_threshold
+        value = float(get_peak_drawdown_threshold("sim"))
+        return value if 0 < value < 1 else None
+    except Exception as exc:
+        print(f"[warn] SIM 峰值回撤阈值读取失败 (显示未知, 不假设 5%): {exc}",
+              file=sys.stderr)
+        return None
+
+
 def load_capital(conn) -> Dict[str, Any]:
     row = conn.execute(
         "SELECT current_equity, peak_equity, initial_capital, market_value, drawdown_pct, last_update"
@@ -454,8 +469,22 @@ def render_markdown(payload: Dict[str, Any]) -> str:
     tw = lt.get("two_week") or {}
     cum = lt.get("cumulative") or {}
     ap("## §2 SIM 左尾台账 (PLAYBOOK_SIM 已平)")
+    _dd_thr = lt.get("sim_peak_drawdown_threshold")
+    _dd_now = cap.get("drawdown_pct")
+    if _dd_thr is None:
+        _dd_rule = "ACB SIM 阈值**未知** (读取失败; 不猜默认档)"
+    else:
+        _dd_txt = f"{float(_dd_thr) * 100:.0f}%"
+        if _dd_now is None:
+            _dd_state = "回撤未知, 不判断"
+        elif abs(float(_dd_now)) >= float(_dd_thr) * 100:
+            # drawdown_pct 生产写入为负 (如 -12.0 表示回撤 12%), 必须取绝对值比较。
+            _dd_state = f"已触/超过 {_dd_txt}"
+        else:
+            _dd_state = f"未触 {_dd_txt}"
+        _dd_rule = f"ACB SIM {_dd_txt} 停新线 ({_dd_state})"
     ap(f"- 权益 **${_f(cap.get('current_equity'))}** / 峰值 ${_f(cap.get('peak_equity'))} / "
-       f"回撤 **{_f(cap.get('drawdown_pct'))}%** (ACB SIM 5% 停新线未触; 破 5% 按现行停新)")
+       f"回撤 **{_f(cap.get('drawdown_pct'))}%** ({_dd_rule})")
     ap(f"- 滚动 {TWO_WEEK_ET_DAYS} ET 日 (≥{tw.get('since_et_date', lt.get('since_et_date'))}): "
        f"n={tw.get('n')} 净 **${_f(tw.get('net'))}** (毛 ${_f(tw.get('gross'))} + 费 ${_f(tw.get('fees'))}) "
        f"胜率 {_f((tw.get('win_rate') or 0) * 100, 1)}%")
@@ -637,6 +666,7 @@ def build_payload(args: argparse.Namespace, now_dt: datetime) -> Dict[str, Any]:
     known_events = [dict(e) for e in KNOWN_MACRO_EVENTS
                     if today_et.isoformat() <= e["date_et"]
                     <= (today_et + timedelta(days=7)).isoformat()]
+    sim_dd_thr = sim_peak_drawdown_threshold()
     payload = {
         "schema": SCHEMA,
         "generated_at": now_dt.astimezone(timezone.utc).isoformat(),
@@ -645,7 +675,9 @@ def build_payload(args: argparse.Namespace, now_dt: datetime) -> Dict[str, Any]:
         "status": "PARTIAL" if errors else "OK",
         "sections": {
             "manual_real": manual,
-            "sim_left_tail": {"capital": capital, **left_tail},
+            "sim_left_tail": {"capital": capital,
+                              "sim_peak_drawdown_threshold": sim_dd_thr,
+                              **left_tail},
             "overnight_exposure": {
                 "equity_usd": equity,
                 "arms": [_arm_key(a) for a in ARMS],

@@ -79,3 +79,13 @@ def test_step0_uses_shared_cron_gate(monkeypatch):
     pdb.step0_daily_increment()
     assert len(calls) == 1 and "--cron" in calls[0][0]
     assert calls[0][1]["env"]["PYTHONPATH"] == str(pdb.ROOT)
+
+
+def test_done_skip_line_is_recognized_summary():
+    """2026-12-10: done 夜 refresh 输出「完成: 已由执行门确认」, pangan 必须能识别。"""
+    import scripts.pangan_daily_rebuild as pdb
+    stderr = ("2026-12-10 05:50:00,000 [ftseek.refresh_daily_bars] INFO: "
+              "[日K刷新] 2026-12-09 完成: 已由执行门确认 (attempts=1), 本轮跳过\n")
+    got = pdb._pick_refresh_summary(stderr, "")
+    assert "完成:" in got and "已由执行门确认" in got
+    assert "无摘要输出" not in got

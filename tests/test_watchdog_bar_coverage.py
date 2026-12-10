@@ -90,8 +90,8 @@ def env(tmp_path, monkeypatch):
             s: {"bars": [{"time": f"{d} 00:00:00"}], "fetched_at": 1796765485.0}
             for s, d in mapping.items()}}), encoding="utf-8")
 
-    def set_pool(positions):
-        pool.write_text(json.dumps({"timestamp": "2026-12-09T02:32:22+00:00",
+    def set_pool(positions, ts="2026-12-09T02:32:22+00:00"):
+        pool.write_text(json.dumps({"timestamp": ts,
                                     "entries": [{"code": s, "source": "POSITION"}
                                                 for s in positions]}), encoding="utf-8")
 
@@ -146,9 +146,12 @@ def test_weekend_expects_friday_no_false_alarm(env):
     _healthy(env)  # 数据停在周五 12-04? 用真实周五 12-11
     env.mk_daily("US.AMZN", "2026-12-11")
     env.set_cache({"US.AMZN": "2026-12-11"})
+    # 池时间戳也按周六相位给新鲜值, 否则会被活池陈旧检测单独标 DEGRADED。
+    env.set_pool(["US.AMZN"], ts="2026-12-12T22:25:00+00:00")
     cov = env.wf.collect_bar_coverage(now=_et(2026, 12, 12, 17, 25))  # 周六
     assert cov["expected_session"] == "2026-12-11"
     assert cov["status"] == "OK", "周末不得要求周六 bar (假日误报注记覆辙)"
+    assert cov["active_pool_timestamp_error"] is None
 
 
 # ── ③ 冷票 / 分钟K 只报告 ─────────────────────────────────────────────
@@ -382,3 +385,36 @@ def test_latest_atomic_write_and_dry_does_not_overwrite(env):
     assert json.loads(env.latest.read_text())["marker"] == 1
     env.wf._write_bar_coverage({"status": "DRY"}, dry=True)
     assert json.loads(env.latest.read_text())["marker"] == 1
+
+
+# ── ⑧ 2026-12-10: 活池 timestamp / 签名去 cohort 抖动 ─────────────────
+
+def test_active_pool_timestamp_stale_degrades(env):
+    _healthy(env)
+    env.set_pool(["US.AMZN"], ts="2026-12-01T00:00:00+00:00")  # 7 天前
+    cov = env.wf.collect_bar_coverage(now=env.now)
+    assert cov["status"] == "DEGRADED"
+    assert cov["active_pool_timestamp_error"].startswith("active_pool_timestamp_stale")
+    assert any(e.startswith("active_pool_timestamp_stale")
+               for e in cov["detector_errors"])
+
+
+def test_active_pool_timestamp_missing_degrades(env):
+    _healthy(env)
+    env.pool.write_text(json.dumps({"entries": [
+        {"code": "US.AMZN", "source": "POSITION"}]}), encoding="utf-8")
+    cov = env.wf.collect_bar_coverage(now=env.now)
+    assert cov["status"] == "DEGRADED"
+    assert cov["active_pool_timestamp_error"] == "active_pool_timestamp_missing"
+
+
+def test_signature_ignores_stale_cohort_churn(env):
+    """同一 DEGRADED 状态下, required_stale 名单轮换不得改变推送签名。"""
+    _healthy(env)
+    env.mk_daily("US.AMZN", "2026-12-04")  # STALE → DEGRADED
+    cov1 = env.wf.collect_bar_coverage(now=env.now)
+    cov2 = json.loads(json.dumps(cov1))
+    cov2["required_stale"] = list(cov2["required_stale"]) + ["US.SCAN1:replay_daily"]
+    cov2["required_cohort"] = list(cov2.get("required_cohort") or []) + ["US.SCAN1"]
+    assert cov1["status"] == cov2["status"] == "DEGRADED"
+    assert env.wf._bar_coverage_signature(cov1) == env.wf._bar_coverage_signature(cov2)

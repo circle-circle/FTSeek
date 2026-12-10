@@ -3505,6 +3505,7 @@ def _alert_blocked_exit_age(intent, result, *, now_ts=None) -> None:
 def _resume_playbook_exits(*, allow_submit):
     from collections import Counter
     from app.execution.dual_broker import get_dual_broker
+    from app.playbook.overnight_gap_budget import release_optional_partial_on_preclose
     closed = 0
     blocked = {}
     try:
@@ -3519,14 +3520,9 @@ def _resume_playbook_exits(*, allow_submit):
         logger.info("[playbook] unsettled exits states=%s oldest_seconds=%.0f", counts, oldest)
     for intent in pending:
         _bkey = (intent["target_env"], intent["symbol"])
-        _detail = {
-            "target_env": intent["target_env"],
-            "symbol": intent["symbol"],
-            "intent_id": intent["intent_id"],
-            "state": intent.get("state") or "",
-            "error": intent.get("last_error") or "",
-            "created_at": intent.get("created_at"),
-        }
+        _detail = {"target_env": intent["target_env"], "symbol": intent["symbol"],
+                   "intent_id": intent["intent_id"], "state": intent.get("state") or "",
+                   "error": intent.get("last_error") or "", "created_at": intent.get("created_at")}
         _prev = blocked.get(_bkey)
         if _prev is None or float(_detail.get("created_at") or 0.0) < float(
                 _prev.get("created_at") or 0.0):
@@ -3538,6 +3534,10 @@ def _resume_playbook_exits(*, allow_submit):
             if _cur is not None:
                 _cur["state"] = result.get("exit_state") or _cur.get("state") or ""
                 _cur["error"] = result.get("error") or _cur.get("error") or ""
+            # RFC-225 补丁: 收盘前仅释放「明确零成交」的可选 partial 减仓 intent，避免反向冻结必要全平。
+            if release_optional_partial_on_preclose(dual, intent, result):
+                blocked.pop(_bkey, None)
+                continue
             if _release_eth_held_exit_for_rth_takeover(dual, intent, result):
                 blocked.pop(_bkey, None)
                 continue

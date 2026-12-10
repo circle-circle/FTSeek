@@ -12,8 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.event_stream.ingest_service import IngestService
-from app.event_stream.store import EventStore
+# 抓取栈在 cadence 到期后才加载；每5分钟cron的空跑不应初始化DB/HTTP依赖。
 
 STATE_PATH = ROOT / "data" / ".event_stream_ingest_state.json"
 
@@ -107,6 +106,10 @@ def main() -> int:
             print(f"[event_stream] cadence_skip interval={interval}m "
                   f"last={last.isoformat() if last else None}", file=sys.stderr)
             return 0
+
+    # 只有真实抓取轮才支付DB/HTTP模块导入与初始化成本。
+    from app.event_stream.ingest_service import IngestService
+    from app.event_stream.store import EventStore
 
     store = EventStore(args.db)
     service = IngestService(store)
