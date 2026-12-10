@@ -76,9 +76,38 @@ def arm_of(row: dict[str, Any]) -> str:
     return "OTHER"
 
 
+def _market_holidays_2026() -> set[str]:
+    """从 SSOT 源码 AST 提取常量，免拉起 app.core 导入链；任何异常回退真导入。"""
+    global _HOLIDAYS_CACHE
+    if _HOLIDAYS_CACHE is None:
+        try:
+            import ast
+
+            source = (ROOT / "app/playbook/shadow_tracker.py").read_text(encoding="utf-8")
+            value = None
+            for node in ast.parse(source).body:
+                if isinstance(node, ast.Assign) and any(
+                    isinstance(target, ast.Name) and target.id == "US_MARKET_HOLIDAYS_2026"
+                    for target in node.targets
+                ):
+                    value = ast.literal_eval(node.value)
+                    break
+            if not isinstance(value, set) or not all(isinstance(day, str) for day in value):
+                raise ValueError("日历常量非字面量集合")
+            _HOLIDAYS_CACHE = value
+        except Exception:
+            from app.playbook.shadow_tracker import US_MARKET_HOLIDAYS_2026
+
+            _HOLIDAYS_CACHE = US_MARKET_HOLIDAYS_2026
+    return _HOLIDAYS_CACHE
+
+
+_HOLIDAYS_CACHE: set[str] | None = None
+
+
 def trading_days(start: str, end: str) -> list[str]:
     """纯本地 2026 美股日历；未知年份 fail-closed，不开行情连接。"""
-    from app.playbook.shadow_tracker import US_MARKET_HOLIDAYS_2026
+    holidays = _market_holidays_2026()
 
     first = date.fromisoformat(start)
     last = date.fromisoformat(end)
@@ -87,7 +116,7 @@ def trading_days(start: str, end: str) -> list[str]:
     days = []
     current = first
     while current <= last:
-        if current.weekday() < 5 and current.isoformat() not in US_MARKET_HOLIDAYS_2026:
+        if current.weekday() < 5 and current.isoformat() not in holidays:
             days.append(current.isoformat())
         current += timedelta(days=1)
     return days
@@ -98,67 +127,68 @@ def load_trades(db_path: Path, start: str = WINDOW_START,
     """SQLite mode=ro；所有净额未知/元数据坏行单列，缺费不填零。"""
     connection = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     connection.row_factory = sqlite3.Row
-    try:
-        raw = [dict(row) for row in connection.execute(
-            "SELECT * FROM trade_records WHERE source_type='PLAYBOOK_SIM' "
-            "AND exit_time IS NOT NULL AND exit_time<>'' ORDER BY id"
-        )]
-    finally:
-        connection.close()
-
     excluded: Counter[str] = Counter()
     rows: list[dict[str, Any]] = []
-    for row in raw:
-        exit_dt = parse_et(row.get("exit_time"))
-        if exit_dt is None:
-            if row.get("exit_time"):
-                excluded["invalid_exit_time"] += 1
-            continue
-        exit_day = exit_dt.date().isoformat()
-        if not start <= exit_day <= end:
-            continue
-        if str(row.get("data_quality") or "") not in ("clean", "real"):
-            excluded["data_quality"] += 1
-            continue
-        try:
-            metadata = json.loads(row.get("metadata_json") or "{}")
-        except (TypeError, json.JSONDecodeError):
-            excluded["invalid_metadata"] += 1
-            continue
-        if metadata.get("exclusion_reason"):
-            excluded["a9_exclusion"] += 1
-            continue
-        entry_price = _float(row.get("entry_price"))
-        exit_price = _float(row.get("exit_price"))
-        quantity = _float(row.get("quantity"))
-        gross = _float(row.get("realized_pnl"))
-        fees = _float(row.get("fees_est"))
-        stored_net = _float(row.get("pnl_net"))
-        net = stored_net
-        if net is None and gross is not None and fees is not None:
-            net = gross - fees
-        if exit_price is None or exit_price <= 0:
-            excluded["invalid_exit_price"] += 1
-            continue
-        if entry_price is None or entry_price <= 0 or quantity is None or quantity <= 0:
-            excluded["invalid_entry_or_quantity"] += 1
-            continue
-        if net is None:
-            excluded["net_unknown"] += 1
-            continue
-        item = dict(row)
-        item.update({
-            "exit_day": exit_day,
-            "entry_dt_et": parse_et(row.get("entry_time")),
-            "exit_dt_et": exit_dt,
-            "notional_usd": entry_price * quantity,
-            "gross_usd": gross,
-            "fees_usd": fees,
-            "net_usd": net,
-            "stored_net_usd": stored_net,
-            "arm": arm_of(row),
-        })
-        rows.append(item)
+    try:
+        cursor = connection.execute(
+            "SELECT * FROM trade_records WHERE source_type='PLAYBOOK_SIM' "
+            "AND exit_time IS NOT NULL AND exit_time<>'' ORDER BY id"
+        )
+        for raw_row in cursor:
+            exit_raw = raw_row["exit_time"]
+            exit_dt = parse_et(exit_raw)
+            if exit_dt is None:
+                if exit_raw:
+                    excluded["invalid_exit_time"] += 1
+                continue
+            exit_day = exit_dt.date().isoformat()
+            if not start <= exit_day <= end:
+                continue
+            # 仅入窗行转 dict，避免全量双份拷贝；键集与逐行语义不变
+            row = dict(raw_row)
+            if str(row.get("data_quality") or "") not in ("clean", "real"):
+                excluded["data_quality"] += 1
+                continue
+            try:
+                metadata = json.loads(row.get("metadata_json") or "{}")
+            except (TypeError, json.JSONDecodeError):
+                excluded["invalid_metadata"] += 1
+                continue
+            if metadata.get("exclusion_reason"):
+                excluded["a9_exclusion"] += 1
+                continue
+            entry_price = _float(row.get("entry_price"))
+            exit_price = _float(row.get("exit_price"))
+            quantity = _float(row.get("quantity"))
+            gross = _float(row.get("realized_pnl"))
+            fees = _float(row.get("fees_est"))
+            stored_net = _float(row.get("pnl_net"))
+            net = stored_net
+            if net is None and gross is not None and fees is not None:
+                net = gross - fees
+            if exit_price is None or exit_price <= 0:
+                excluded["invalid_exit_price"] += 1
+                continue
+            if entry_price is None or entry_price <= 0 or quantity is None or quantity <= 0:
+                excluded["invalid_entry_or_quantity"] += 1
+                continue
+            if net is None:
+                excluded["net_unknown"] += 1
+                continue
+            row.update({
+                "exit_day": exit_day,
+                "entry_dt_et": parse_et(row.get("entry_time")),
+                "exit_dt_et": exit_dt,
+                "notional_usd": entry_price * quantity,
+                "gross_usd": gross,
+                "fees_usd": fees,
+                "net_usd": net,
+                "stored_net_usd": stored_net,
+                "arm": arm_of(row),
+            })
+            rows.append(row)
+    finally:
+        connection.close()
     return rows, dict(sorted(excluded.items()))
 
 
@@ -277,8 +307,19 @@ def audit_capacity(audit_path: Path, rows: list[dict[str, Any]],
     grouped: dict[str, dict[str, Any]] = {}
     malformed = 0
     if audit_path.exists():
+        # 子串预过滤后才 json.loads；malformed_jsonl_n 只计候选行内坏行（2026-12-10 用户批准收窄）
+        window_days = {
+            (date.fromisoformat(start) + timedelta(days=offset)).isoformat()
+            for offset in range((date.fromisoformat(end) - date.fromisoformat(start)).days + 1)
+        }
         with audit_path.open(encoding="utf-8") as source:
             for line in source:
+                # \uXXXX 是 ASCII 字符唯一 JSON 转义途径；含 \u 的行绕过预过滤防假阴性
+                if "\\u" not in line:
+                    if not any(action in line for action in CAP_ACTIONS):
+                        continue
+                    if not any(day in line for day in window_days):
+                        continue
                 try:
                     event = json.loads(line)
                 except json.JSONDecodeError:

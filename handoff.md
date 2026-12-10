@@ -71,6 +71,13 @@
 
 ---
 
+## 2026-12-10 · 【用户「提速一个数量级＋全链路优化点分析，需要落档以及提交commit」】净增量表脚本提速已实施已验证＋全链路只读普查落档（提案待裁）
+
+- **结论**：`scripts/deb20261209_portfolio_net_capacity.py` 三项优化（load_trades 懒 dict 962→210 行单份转换／AST 读 SSOT 日历免 app.core 导入链·异常回退真导入／audit 子串预过滤 12404→163 行解析）已实施：**CPU ~1.7x**（低载 0.42→0.245s；glm 独立 10 轮 1.76x）、内存峰值 42→33MB、**输出逐字节一致**（本会话 9 轮＋glm 10 轮 A/B，JSON md5=3a6e5590968933cdf45740c37c3dba83）、7 测试绿。**10x 物理不可达**（启动+导入+fetch+metadata 地板 ~0.2s），剩余瓶颈已如实落档。`malformed_jsonl_n` 收窄为候选行内坏行＝**用户本会话明确批准**（真实数据坏行=0 零影响）；kimi 审查发现的 unicode 转义假阴性已用 `\u` 绕过完备修复＋回归测试钉死，复审 CONFIRMED 可提交。全链路三 agent 只读普查分级清单（S1–S3 scripts/tests-only、D1–D4 数据面、A1–A3 架构运维、T1 日历 2027-01-01 年界硬死线）落档 DEB §5，**全部提案未实施**，待裁点 D1–D5 见 DEB §6；已剔除队列在办与已裁冻结项。
+- **凭据**：`scripts/deb20261209_portfolio_net_capacity.py`＋`tests/test_portfolio_net_capacity.py`（新回归测试）＋新增 `docs/debates/DEB-20261210-netcap-speedup-and-fullchain-optimization-survey.md`＋本条；**他人 WIP（handoff 既有 81 行未提交插入＋obsidian .md＋未跟踪 scripts/tests/DEB）未碰、未顺带提交**；零 app/、零 config/cron/env/注册表、零重启、零推送、零交易 DB 写、零行情 API。
+- **验证**：可复跑命令与 md5 锚点见 DEB §4；`PYTHONPATH=. ./venv/bin/python -m pytest tests/test_portfolio_net_capacity.py -q`＝7 passed；glm-verifier 独立 10 轮交错 A/B 4 项声明全 PASS＋攻击性坏行夹具方向与批准一致；AST 提取日历==真导入（10 项全等）；kimi 首轮 REFUTED③→修复→复审 CONFIRMED。wall 受本机 load 漂移（3.5→11）污染，以交错 A/B＋CPU 中位为准。
+- **未验证**：DEB §5 全链路提案**未实施**（逐项另批；app/ 项须影子先行＋一次一变量＋重启审批）；S1 的 463s/215s 为 general-purpose agent 实测未独立重跑；H1–H4 假设未验。**落档≠批准≠实施；提速不产生任何交易授权、不记入经济账。** 回滚＝git checkout 两文件＋删 DEB＋还原本条（零重启）。**最后更新：2026-12-10。**
+
 ## 2026-12-10 · 【用户转贴另一模型「同预算组合＋日K复用」建议】两项已交付；日K复用已部署，组合前瞻/经济改善未证，已提交2a65b9336
 
 - **结论**：独立复算归档11月全组合（ET平仓日）210笔/20日/净−$3,461.18/日均−$173.059，距均值+$100差$273.059/日=59.8428净bps；免费仍−$128.67/日。DA实际子集161笔−$2,851.73；EXT 47笔−$604.31（盘前+$289.24/盘后−$893.55）。事后只留赢家+$158.035/日、剔top1/最佳日仍+$151.86/$147.51，但仅13/20晚≥$100，不能证明逐晚或事前可达。容量审计6个DA拒单，其中11-09五个在8笔EXT盘前后触16笔日帽；缺同刻可成交退出证据，挤占调整=None不填零。日K仅在同轮首读≥30根时复用末30根，空/短/异常回退不变；7/7完整上下文相同，no-publication Futu 2→1、Futu→TD 2+2→1+1。原转贴DEB不存在，本轮写回原nightly-100 DEB §15，未另造平行DEB。

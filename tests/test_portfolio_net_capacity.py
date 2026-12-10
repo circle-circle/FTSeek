@@ -108,6 +108,22 @@ def test_capacity_events_deduplicate_but_never_fill_counterfactual_pnl(tmp_path)
     assert report["crowdout_adjusted_net_usd"] is None
 
 
+def test_capacity_prefilter_has_no_false_negative_on_unicode_escaped_action(tmp_path):
+    event = {
+        "ts": "2026-11-09T10:41:14-05:00", "date": "2026-11-09",
+        "decision_id": "DA-20261109-US.AMZN-x", "symbol": "US.AMZN",
+        "direction": "BUY", "action": "skipped_max_positions", "notional": 3700.0,
+    }
+    escaped = json.dumps(event).replace(
+        '"skipped_max_positions"', '"\\u0073kipped_max_positions"')
+    assert "skipped_max_positions" not in escaped
+    path = tmp_path / "audit.jsonl"
+    path.write_text(escaped + "\n" + '{"action": "skipped_max_positions", "date": "2026-11-09", broken\n')
+    report = audit_capacity(path, [])
+    assert report["unique_da_capacity_rejected_n"] == 1
+    assert report["malformed_jsonl_n"] == 1
+
+
 def test_exit_ledger_without_matching_legs_is_not_claimed_as_verified(tmp_path):
     path = tmp_path / "exit.db"
     con = sqlite3.connect(path)
