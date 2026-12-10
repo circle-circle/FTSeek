@@ -71,6 +71,13 @@
 
 ---
 
+## 2026-12-10 · 【用户「如果确实无误执行优化落地」】S1 be_half 结算器 ~8x 提速已实施已验证（零 diff 门）＋S3 口径清单交付＋S2 不动声明
+
+- **结论**：批准范围沿用 P0 先例仅 scripts/tests-only（D3/D4/D5 app/ 项不覆盖仍另批）。`scripts/breakeven_shadow_settle.py` 解析缓存＋按日索引＋match_trade 分组：**447–568s→57–64s（~8x，glm 高载独立轮 912→62.3s）**，stdout 逐字节一致、artifact 除时间戳全等、parse_failures 0/0、判据/翻正门逐字未动；**27 测试绿**（21 契约＋6 双版对拍，基线钉死 SHA e33965aad）。kimi 首轮 REFUTED 两处（非字符串 ts 短路语义/不可哈希 symbol）已修复＋对拍钉死，复审 CONFIRMED；glm 4 项声明全 PASS＋哨兵夹具逐字一致。**内存代价 126→702MB**（45 票全史缓存，宇宙有界）：06:38 并发自然窗观测待验，构成压力则回滚/LRU 另批。S3 清单 `scripts/deb20261210_net_reading_census.json`：244 聚合点/134 文件，分叉风险 50；勘误"仅 2 处 SSOT"→消费方 ≥15。S2 测试懒加载本批不动（conftest 写闸顺序契约风险大于收益）。
+- **凭据**：`scripts/breakeven_shadow_settle.py`＋`tests/test_breakeven_settle_cache_parity.py`（新）＋`scripts/deb20261210_net_reading_census.json`（新）＋DEB-20261210-netcap-speedup §8/§9＋本条；他人 WIP 未碰未顺带提交；零 app/、零 config/cron/env、零重启、零推送、零交易 DB 写、零行情 API；cron timeout 1800 不动。
+- **验证**：冻结快照 /tmp/be_half_bench（driver 重定向 ROOT/DATA/DB）原版 3 轮＋优化版 3 轮＋glm 独立 1 轮 A/B 全等；`PYTHONPATH=. ./venv/bin/python -m pytest tests/test_breakeven_shadow_d_methodology.py tests/test_be_grace_replay.py tests/test_hardcoded_utc4_ratchet.py tests/test_breakeven_ssot_contract.py tests/test_breakeven_settle_cache_parity.py -q`＝27 passed；复跑命令见 DEB §8。
+- **未验证**：下一 06:38 自然 cron 窗；06:37/06:39 并发内存观测；S3 清单 50 分叉点修复未实施（A2 另批）；H1–H4 未验。**落档≠经济收益；提速不产生交易授权。** 回滚＝git checkout 脚本＋删对拍测试（零重启）。**最后更新：2026-12-10。**
+
 ## 2026-12-10 · 【用户「提速一个数量级＋全链路优化点分析，需要落档以及提交commit」】净增量表脚本提速已实施已验证＋全链路只读普查落档（提案待裁）
 
 - **结论**：`scripts/deb20261209_portfolio_net_capacity.py` 三项优化（load_trades 懒 dict 962→210 行单份转换／AST 读 SSOT 日历免 app.core 导入链·异常回退真导入／audit 子串预过滤 12404→163 行解析）已实施：**CPU ~1.7x**（低载 0.42→0.245s；glm 独立 10 轮 1.76x）、内存峰值 42→33MB、**输出逐字节一致**（本会话 9 轮＋glm 10 轮 A/B，JSON md5=3a6e5590968933cdf45740c37c3dba83）、7 测试绿。**10x 物理不可达**（启动+导入+fetch+metadata 地板 ~0.2s），剩余瓶颈已如实落档。`malformed_jsonl_n` 收窄为候选行内坏行＝**用户本会话明确批准**（真实数据坏行=0 零影响）；kimi 审查发现的 unicode 转义假阴性已用 `\u` 绕过完备修复＋回归测试钉死，复审 CONFIRMED 可提交。全链路三 agent 只读普查分级清单（S1–S3 scripts/tests-only、D1–D4 数据面、A1–A3 架构运维、T1 日历 2027-01-01 年界硬死线）落档 DEB §5，**全部提案未实施**，待裁点 D1–D5 见 DEB §6；已剔除队列在办与已裁冻结项。

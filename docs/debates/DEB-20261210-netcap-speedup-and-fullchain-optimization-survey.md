@@ -1,6 +1,6 @@
 # DEB-20261210 · 组合净增量表脚本提速（已实施）＋全链路优化点只读普查（提案，待裁）
 
-- 状态：§1–§4 **已实施已验证**（scripts/tests-only，零生产行为变更，零重启）；§5–§6 **只读普查提案，未实施，逐项另批**。
+- 状态：§1–§4 **已实施已验证**（scripts/tests-only，零生产行为变更，零重启）；§5–§6 普查提案中 **S1 已实施已验证（§8）**、**S3 清单已交付（§9）**、S2 本批不动（§9.3）；其余（D1–D4/A1–A3/T1）**未实施，逐项另批**。
 - 触发：用户令「把这个工具的处理速度尽可能提高一个数量级…同数据和环境重复测量给出前后结果…通过多agent多模型充分分析」，目标经确认＝`scripts/deb20261209_portfolio_net_capacity.py`；随后追问「整个项目全链路…是否还有可行优化提升的问题点」，再令「需要落档以及提交commit」。
 - 方法：qwen-architect（方案评审/架构）＋Explore（测试契约/数据面）＋general-purpose（执行结算链）＋glm-verifier（实证复跑）＋kimi-reviewer（反幻觉审查，异厂商）五 agent 分工；所有数字本机实测，非采信。
 
@@ -82,3 +82,40 @@ P1 EntryContextBatch／P2 指令状态遥测／RFC-226 冷票分流／provider �
 - 改动面：`scripts/deb20261209_portfolio_net_capacity.py`＋`tests/test_portfolio_net_capacity.py`（本 DEB §1–§4）；本 DEB＋handoff 条目（落档）。他人 WIP（handoff 既有 81 行未提交插入、obsidian .md、未跟踪 scripts/tests/DEB）未碰、未顺带提交。
 - 零 app/ 改动、零 config/cron/env/注册表变更、零重启、零推送、零交易 DB 写、零行情 API 调用。
 - 未验证：§5 各 agent 论点未逐条独立重跑（file:line 为证可核，S1 的 463s/215s 为 general-purpose agent 实测）；H1–H4 假设未验；§5 全部未实施。
+
+## 8. S1 be_half 结算器提速 · 已实施已验证（2026-12-10 用户「如果确实无误执行优化落地」）
+
+批准范围沿用 P0 先例：仅 scripts/tests-only 子集（S1/S3＋S2 评估）；D3/D4/D5（app/ 运行时）不覆盖，仍须影子先行＋重启审批。
+
+### 8.1 根因独立验证与改动
+- 慢因亲核成立：`load_bars` 每次调用整读+解析全史文件（D 节 era 内逐笔调用，45 票全史 295MB）；`match_trade` 每条影子记录线扫 1342 笔；D/A/W 逐 bar 日过滤 O(全史)。
+- 改动（`scripts/breakeven_shadow_settle.py`）：①`_FULL_CACHE`/`_DAY_FILE_CACHE` 解析缓存，**BAD_BARS 哨兵逐次调用重放**（计数语义不变）；②`_day_index(bars)` 按日切片（bars 恒为缓存持有列表，main 入口清三缓存防跨夹具/id 复用污染）；③`match_trade` (symbol,direction) 分组索引（保 id 序、严格< tie-break 不变）＋不可哈希键 TypeError 守卫→None；④W 节 `trades_by_id` dict 替代 next() 线扫。`load_bars` 签名/返回语义不变（`scripts/be_grace_replay.py:202` 外部复用兼容）。
+- **kimi 首轮审查 REFUTED 两处，已修复**：①非字符串 ts∧day=None 原版短路返回全史，缓存版误走兜底→days 构建与 out 解析分离，day=None 不触切片；深层反例：原 `any()` 短路语义（匹配日在坏 ts 之前→返回全史不记哨兵）→days_err 路径逐调用重放原 any() 扫描；④list symbol 分组键 TypeError→守卫返回 None（原线扫全不命中等价）。
+
+### 8.2 前后实测（同冻结输入快照 /tmp/be_half_bench/data，523MB）
+| 指标 | 原版 | 优化版 |
+|---|---|---|
+| wall（低载） | 447.3 / 568.3s | 56.9 / 63.5s（**~8x**） |
+| wall（高载 load 13–22，glm 独立轮） | 912s | 62.3s（14.6x） |
+| 峰值 RSS | 126MB（124MB glm 轮） | 702MB（685MB glm 轮） |
+| stdout | 3 轮确定 | **逐字节一致**（含 glm 独立轮） |
+| artifact | 3 轮除时间戳全等 | **除 meta.generated* 全等**；parse_failures 0/0 |
+- 测试：21 契约（D 方法学 11＋grace replay＋UTC−4 棘轮＋SSOT）＋**6 双版对拍**（`tests/test_breakeven_settle_cache_parity.py`，importlib 同载钉死 SHA `e33965aad` 原版＋工作区版，同夹具逐次调用比返回值+BAD_BARS；kimi 复审要求钉死防提交后退化自对拍）＝**27 passed**。
+- 验证链：kimi 首轮 REFUTED①④→修复＋6 对拍→复审修复 CONFIRMED＋钉死要求→已钉死；glm-verifier 独立 A/B＋4 场景哨兵夹具（各 9 条逐字一致）＋21 测试＝4 项声明全 PASS。
+
+### 8.3 剩余风险与边界
+- **内存代价 126→702MB**（全 45 票全史缓存，宇宙有界非无界增长）：本机 3.5GB/available ~1.7GB 内无争抢事故（glm 实测）；**06:38 与 06:37/06:39 settler 并发的自然窗内存观测待验**；如构成压力，回滚或加 LRU 另批。
+- cron timeout 1800 不动（现 ~60s 裕度更大）；判据/阈值/翻正门逐字未动；产物 SSOT 语义零变更。
+- 未验证：下一 06:38 自然 cron 窗；并发内存观测。回滚＝git checkout 脚本＋删对拍测试（零重启，cron 下次自然用旧版）。
+
+## 9. S3 口径清单已交付＋S2 本批不动
+
+### 9.1 S3 产物
+`scripts/deb20261210_net_reading_census.json`（仅新建此一文件，静态只读普查）：729 处 `FROM trade_records`（大写 708+小写 21），盈亏聚合 244 处/134 文件全覆盖＝85 详列点（141 位点）＋4 归并条目（66 文件 103 位点）。分类：SSOT 已对齐 13／豁免 16（风险当日盈亏/对账 11＋费用标定 5）／**口径分叉风险 50**／非表现口径 10。
+**勘误**：§5.1 S3 原引"仅 2 处走 SSOT"已过时——import SSOT 消费方 ≥15 个，另有测试钉住的逐字副本（tail_attribution、s1_arm B23 冻结谓词等）。分叉三形态：全史无 era（A10 符号翻转暴露面）／毛额冒净或旧 pnl 列（unified_trade_metrics 自谓 SSOT 却读毛额、first_night_gate_report 毛额标"净PnL"）／部分对齐缺腿（仅日期窗无 dq/source、A9 内联缺 json_valid 守卫）；build_symbol_trading_cards 用 6/27 边界≠A10 的 7/1。清单为描述性证据，**修复须另批**（A2 读模型前置）。
+
+### 9.2 S2 处置
+测试 import 提速（78s collect/141s 全量）**本批不动**：`tests/conftest.py` 承载 futu 线程 daemon 修复与生产库写闸的精密顺序约束（"必须早于任何 app 模块 import"，db_utils import 期捕获 connect 引用），懒加载重构破坏顺序契约的风险大于收益；如立项须独立设计＋全量套件对照，另批。
+
+### 9.3 本批改动面
+`scripts/breakeven_shadow_settle.py`＋`tests/test_breakeven_settle_cache_parity.py`（新）＋`scripts/deb20261210_net_reading_census.json`（新）＋本 DEB §8/§9＋handoff 条目。零 app/、零 config/cron/env、零重启、零推送、零交易 DB 写、零行情 API。他人 WIP 未碰。

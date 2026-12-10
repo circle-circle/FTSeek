@@ -73,6 +73,28 @@ def entry_key_day(t):
     return t["entry_dt"].strftime("%Y-%m-%d") if t["entry_dt"] else ""
 
 
+# ── 解析缓存 (2026-12-10 提速批, DEB-20261210-netcap-speedup §5.1 S1) ──
+#   原 load_bars 每次调用整读+解析全史文件 (D 节 ~717 笔逐笔重复, 实测 463s 主因)。
+#   缓存按 symbol/日冻结解析结果; 解析失败哨兵按原行为逐次调用重放 (计数不变)。
+#   main() 入口清空: D 方法学测试同进程多次 main() + monkeypatch 路径, 不得跨夹具污染。
+_FULL_CACHE: dict = {}   # sym -> (out|None, err|None, days:set)
+_DAY_FILE_CACHE: dict = {}  # (sym, day) -> (bars|None, err|None)
+_DAY_INDEX: dict = {}    # id(bars) -> {day: [(ts, close)]} (与 bars 同序)
+
+
+def _day_index(bars):
+    # bars 必须是缓存持有的列表 (main 内 load_bars 返回值), 否则 id 复用会串索引;
+    # main() 入口清缓存保证跨夹具/跨调用不残留。
+    key = id(bars)
+    idx = _DAY_INDEX.get(key)
+    if idx is None:
+        idx = defaultdict(list)
+        for b in bars:
+            idx[b[0][:10]].append(b)
+        _DAY_INDEX[key] = idx
+    return idx
+
+
 def load_bars(sym, day=None):
     """返回 [(ts, close)] 升序. day 给定时: 全史文件缺该日则兜底逐日全天文件.
 
@@ -81,30 +103,69 @@ def load_bars(sym, day=None):
     口径注记: 1m 全史文件为 QFQ 前复权, 逐日文件 (exit_replay_backtest.fetch_bars)
     为 AuType.NONE 原始价 — 后者与成交原值逐字一致, 跨除息日反而更准。
     """
-    p = BARS_1M / (sym.replace(".", "_") + ".json")
-    if p.exists():
-        try:
-            raw = json.loads(p.read_text())
-            out = [(b[0], float(b[4])) for b in raw]  # (ts, close)
-            if day is None or any(ts[:10] == day for ts, _ in out):
+    entry = _FULL_CACHE.get(sym)
+    if entry is None:
+        p = BARS_1M / (sym.replace(".", "_") + ".json")
+        out = None
+        err = None
+        days = None
+        days_err = None
+        if p.exists():
+            try:
+                raw = json.loads(p.read_text())
+                out = [(b[0], float(b[4])) for b in raw]  # (ts, close)
+            except Exception as _e:
+                err = f"{p.name}: {type(_e).__name__}"  # 仍走逐日兜底 (原行为)
+            if out is not None:
+                # days 构建与 out 解析分离: day=None 时原版不触 ts 切片 (非字符串 ts 未复现)
+                try:
+                    days = {ts[:10] for ts, _ in out}
+                except Exception as _e:
+                    days_err = f"{p.name}: {type(_e).__name__}"
+        entry = (out, err, days, days_err, p.name)
+        _FULL_CACHE[sym] = entry
+    out, err, days, days_err, pname = entry
+    if out is not None:
+        if day is None:
+            return out
+        if days_err is None:
+            if day in days:
                 return out
-        except Exception as _e:
-            BAD_BARS.append(f"{p.name}: {type(_e).__name__}")  # 仍走逐日兜底 (原行为)
+        else:
+            # 坏 ts 文件: 原 any() 短路语义逐调用重放 (匹配日在坏 ts 之前→返回全史不记哨兵)
+            try:
+                if any(ts[:10] == day for ts, _ in out):
+                    return out
+            except Exception as _e:
+                BAD_BARS.append(f"{pname}: {type(_e).__name__}")
+    elif err is not None:
+        BAD_BARS.append(err)
     return _bars_fallback(sym, day)
 
 
 def _bars_fallback(sym, day):
     """逐日全天文件兜底 (原 load_bars 尾段, 提取以便解析失败路径复用)."""
-    if day:
+    if not day:
+        return None
+    key = (sym, day)
+    entry = _DAY_FILE_CACHE.get(key)
+    if entry is None:
         pd_ = BARS_DAY / (sym.replace(".", "_") + "_" + day + ".json")
+        result = None
+        err = None
         if pd_.exists():
             try:
                 raw = json.loads(pd_.read_text())
                 if len(raw) >= MIN_DAY_BARS:
-                    return [(b[0], float(b[4])) for b in raw]
+                    result = [(b[0], float(b[4])) for b in raw]
             except Exception as _e:
-                BAD_BARS.append(f"{pd_.name}: {type(_e).__name__}")  # 仍返回 None (原行为)
-    return None
+                err = f"{pd_.name}: {type(_e).__name__}"  # 仍返回 None (原行为)
+        entry = (result, err)
+        _DAY_FILE_CACHE[key] = entry
+    result, err = entry
+    if err is not None:
+        BAD_BARS.append(err)
+    return result
 
 
 def profit_pct(direction, entry, price):
@@ -166,6 +227,9 @@ def to_aware(dt):
 
 
 def main():
+    _FULL_CACHE.clear()
+    _DAY_FILE_CACHE.clear()
+    _DAY_INDEX.clear()
     c = sqlite3.connect(DB)
     c.row_factory = sqlite3.Row
     trades = []
@@ -203,10 +267,19 @@ def main():
             cush = t["fees_est"] / t["notional"] * 100
         t["cushion_pct"] = float(cush) if cush is not None else DEFAULT_CUSHION_PCT
 
+    trades_by_id = {t["id"]: t for t in trades}
+    trades_by_sym_dir = defaultdict(list)
+    for t in trades:
+        trades_by_sym_dir[(t["symbol"], t["direction"])].append(t)
+
     def match_trade(sym, direction, entry, ts_dt):
         best = None
-        for t in trades:
-            if t["symbol"] != sym or t["direction"] != direction or not t["entry_dt"]:
+        try:
+            bucket = trades_by_sym_dir.get((sym, direction), ())
+        except TypeError:
+            return None  # 不可哈希 symbol/direction: 原线扫全不命中 → None (等价)
+        for t in bucket:
+            if not t["entry_dt"]:
                 continue
             if abs(t["entry"] - entry) / entry > 0.002:
                 continue
@@ -324,8 +397,8 @@ def main():
         armed = False
         exit_px = None
         exit_why = ""
-        day_bars = [b for b in bars if b[0][:10] == t["exit_dt"].strftime("%Y-%m-%d")
-                    and b[0] > exit_key]
+        day_bars = [b for b in _day_index(bars).get(t["exit_dt"].strftime("%Y-%m-%d"), ())
+                    if b[0] > exit_key]
         for ts, p in day_bars:
             prof = profit_pct(direction, entry, p)
             if not armed and prof >= A_ARM_PCT:
@@ -410,9 +483,7 @@ def main():
         entry_naive = t["entry_dt"].replace(tzinfo=None)
         exit_naive = t["exit_dt"].replace(tzinfo=None)
         arm = None
-        for ts, px in bars:
-            if ts[:10] != day:
-                continue
+        for ts, px in _day_index(bars).get(day, ()):
             try:
                 bar_dt = datetime.fromisoformat(ts)
             except ValueError:
@@ -552,7 +623,7 @@ def main():
 
     w_pairs = []
     for case in w_cases:
-        t = next(x for x in trades if x["id"] == case["trade_id"])
+        t = trades_by_id[case["trade_id"]]
         exit_day = t["exit_dt"].strftime("%Y-%m-%d")
         bars = load_bars(t["symbol"], day=exit_day)
         if not bars or t["net_pct"] is None:
@@ -585,7 +656,7 @@ def main():
                 exit_px, exit_why = p, ("WINDOW_COOLDOWN_SL" if in_window else ("BE" if armed else "SL_INITIAL"))
                 break
         if exit_px is None:
-            day_bars = [b for b in bars if b[0][:10] == exit_day and b[0] > entry_key]
+            day_bars = [b for b in _day_index(bars).get(exit_day, ()) if b[0] > entry_key]
             if day_bars:
                 exit_px, exit_why = day_bars[-1][1], "EOD"
         if exit_px is None:
