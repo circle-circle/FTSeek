@@ -1254,10 +1254,57 @@ def _current_quotes(scheduler, symbol: str) -> Optional[Dict[str, Any]]:
         except (TypeError, ValueError):
             bid = ask = mid = None
             book_status = "invalid"
-        return {"last": float(_p), "bid": bid, "ask": ask, "mid": mid,
-                "ts": _ctx.get("timestamp"), "book_status": book_status}
+        _result = {"last": float(_p), "bid": bid, "ask": ask, "mid": mid,
+                   "ts": _ctx.get("timestamp"), "book_status": book_status}
+        _quote_path_shadow(scheduler, symbol, _result)
+        return _result
     except Exception:
         return None
+
+
+_QUOTE_SHADOW_LAST: Dict[str, float] = {}
+
+
+def _quote_path_shadow(scheduler: Any, symbol: str, legacy: Dict[str, Any],
+                       _out_path: Any = None) -> None:
+    """D2 影子仪器 (2026-12-11, DEB-20261210-netcap-speedup §5.2 D2, record-only).
+
+    ENTRY_CONFIRM_QUOTE_PATH_SHADOW=1 时对照廉价 router.get_quote 与现行 full-context
+    报价, 落 jsonl 供等价窗结算; 默认关=零变更。每标的 30s 节流限额外取数成本。
+    任何异常不得影响主判定 (全隔离)。
+    """
+    try:
+        import os
+        if os.environ.get("ENTRY_CONFIRM_QUOTE_PATH_SHADOW") != "1":
+            return
+        import time as _t
+        now = _t.time()
+        if now - _QUOTE_SHADOW_LAST.get(symbol, 0.0) < 30.0:
+            return
+        _QUOTE_SHADOW_LAST[symbol] = now
+        _dr = getattr(scheduler, "data_router", None) or getattr(scheduler, "market_data", None)
+        if not _dr or not hasattr(_dr, "get_quote"):
+            return
+        cheap = _dr.get_quote(symbol) or {}
+        _cp = cheap.get("price")
+        _lp = legacy.get("last")
+        diff_bps = None
+        try:
+            if _cp and _lp and float(_cp) > 0 and float(_lp) > 0:
+                diff_bps = round((float(_cp) - float(_lp)) / float(_lp) * 10000, 3)
+        except (TypeError, ValueError):
+            pass
+        rec = {"ts": datetime.now().isoformat(), "symbol": symbol,
+               "legacy_last": _lp, "cheap_price": _cp, "diff_bps": diff_bps,
+               "legacy_book_status": legacy.get("book_status"),
+               "legacy_ts": legacy.get("ts"), "cheap_ts": cheap.get("timestamp")}
+        out = Path(_out_path) if _out_path else (
+            Path(__file__).resolve().parents[2] / "data" / "shadow" / "entry_confirm_quote_path_shadow.jsonl")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with out.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
 
 
 def pending_count() -> int:

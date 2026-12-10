@@ -189,31 +189,68 @@ def build_eth_held_rth_event(
     return event
 
 
+# D4 (2026-12-11): 去重扫描缓存 — (size, sha256_digest, hash_state, ids, bad_lines) 按路径;
+# 内容哈希校验 (kimi 审查: 尺寸校验可被等长重写绕过); 自身追加经增量哈希校验后更新。
+_DEDUP_CACHE: dict = {}
+
+
 def append_event(event: Mapping[str, Any], output_path: Path | str) -> bool:
     """Append one event once. Returns False when the event_id already exists."""
     path = Path(output_path)
     event_id = str(event.get("event_id") or "")
+    size_at_check = 0
+    cached = None
     if event_id:
         if path.exists():
-            bad_lines = 0
-            for line in path.read_text(encoding="utf-8").splitlines():
-                if not line.strip():
-                    continue
-                try:
-                    if str(json.loads(line).get("event_id")) == event_id:
-                        return False
-                except json.JSONDecodeError:
-                    bad_lines += 1
+            data = path.read_bytes()
+            size_at_check = len(data)
+            key = str(path)
+            cached = _DEDUP_CACHE.get(key)
+            if (cached is not None and cached[0] == size_at_check
+                    and hashlib.sha256(data).digest() == cached[1]):
+                ids, bad_lines = cached[3], cached[4]
+            else:
+                ids, bad_lines = set(), 0
+                for line in data.decode("utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    try:
+                        ids.add(str(json.loads(line).get("event_id")))
+                    except json.JSONDecodeError:
+                        bad_lines += 1
+                h = hashlib.sha256(data)
+                cached = (size_at_check, h.digest(), h.copy(), ids, bad_lines)
+                _DEDUP_CACHE[key] = cached
             if bad_lines:
                 logger.warning(
                     "[eth-held-exit-shadow] 台账 %s 有 %d 行坏 JSON, 去重扫描已跳过这些行",
                     path, bad_lines,
                 )
+            if event_id in ids:
+                return False
     path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n"
     with path.open("a", encoding="utf-8") as output_file:
-        output_file.write(
-            json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n"
-        )
+        output_file.write(line)
+    if event_id:
+        key = str(path)
+        try:
+            post = path.read_bytes()
+            line_b = line.encode("utf-8")
+            ok = False
+            if cached is not None:
+                h_exp = cached[2].copy()
+                h_exp.update(line_b)
+                ok = (len(post) == size_at_check + len(line_b)
+                      and hashlib.sha256(post).digest() == h_exp.digest())
+            if ok:
+                h_post = hashlib.sha256(post)
+                _DEDUP_CACHE[key] = (len(post), h_post.digest(), h_post.copy(),
+                                     cached[3] | {event_id}, cached[4])
+            else:
+                _DEDUP_CACHE.pop(key, None)
+        except OSError:
+            _DEDUP_CACHE.pop(key, None)
     return True
 
 

@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import json
 import logging
-from collections import deque
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
@@ -55,13 +54,28 @@ def _num(value: Any) -> Optional[float]:
         return None
 
 
+def _tail_lines(path: Path, limit: int) -> List[str]:
+    """取尾部 limit 个物理行 (D4 2026-12-11: 省 Python 逐行迭代, C 层读+decode+split)。
+
+    与原文本迭代语义严格全等 (kimi 审查反例修复): 整文件严格 UTF-8 decode —
+    坏字节在文件任何位置都同原样抛错由调用方降级 []; 结尾换行不产生额外空行;
+    无尾换行末段算一行; universal newlines (CRLF/CR→LF) 同文本模式。
+    不做字节窗截断: 跨块多字节字符/窗前坏字节都会造成语义分叉。
+    """
+    data = path.read_bytes()
+    text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    parts = text.split("\n")
+    if parts and parts[-1] == "":
+        parts.pop()
+    return parts[-limit:] if limit > 0 else []
+
+
 def _tail_rows(path: Path, limit: int = _TAIL_LINES) -> List[Dict[str, Any]]:
     """读账本尾部若干行 (append-only ⇒ 当日行必在尾部), 坏行静默跳过。"""
     try:
         if not path.exists():
             return []
-        with path.open("r", encoding="utf-8") as handle:
-            tail = deque(handle, maxlen=limit)
+        tail = _tail_lines(path, limit)
         rows = []
         for line in tail:
             line = line.strip()

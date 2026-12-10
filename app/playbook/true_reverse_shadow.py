@@ -154,6 +154,11 @@ def build_true_reverse_event(
     return event
 
 
+# D4 (2026-12-11): 去重扫描缓存 — (size, sha256_digest, hash_state, ids, bad_lines) 按路径;
+# 内容哈希校验 (kimi 审查: 尺寸校验可被等长重写绕过); 自身追加经增量哈希校验后更新。
+_DEDUP_CACHE: dict = {}
+
+
 def append_events(
     events: Iterable[Mapping[str, Any]], output_path: Path | str
 ) -> tuple[int, int]:
@@ -162,14 +167,28 @@ def append_events(
     path = Path(output_path)
     existing_ids = set()
     bad_lines = 0
+    size_at_check = 0
+    h_run = hashlib.sha256()
     if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            try:
-                existing_ids.add(str(json.loads(line).get("event_id")))
-            except json.JSONDecodeError:
-                bad_lines += 1
+        data = path.read_bytes()
+        size_at_check = len(data)
+        key = str(path)
+        cached = _DEDUP_CACHE.get(key)
+        if (cached is not None and cached[0] == size_at_check
+                and hashlib.sha256(data).digest() == cached[1]):
+            existing_ids, bad_lines = cached[3], cached[4]
+            h_run = cached[2].copy()
+        else:
+            for line in data.decode("utf-8").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    existing_ids.add(str(json.loads(line).get("event_id")))
+                except json.JSONDecodeError:
+                    bad_lines += 1
+            h_run = hashlib.sha256(data)
+            _DEDUP_CACHE[key] = (size_at_check, h_run.digest(), h_run.copy(),
+                                 existing_ids, bad_lines)
     if bad_lines:
         logger.warning(
             "[true-reverse-shadow] 台账 %s 有 %d 行坏 JSON, 去重扫描已跳过这些行",
@@ -178,6 +197,7 @@ def append_events(
 
     appended = 0
     skipped = 0
+    written_bytes = 0
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as output_file:
         for event in events:
@@ -185,9 +205,23 @@ def append_events(
             if event_id in existing_ids:
                 skipped += 1
                 continue
-            output_file.write(
-                json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n"
-            )
+            line = json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n"
+            output_file.write(line)
+            line_b = line.encode("utf-8")
+            written_bytes += len(line_b)
+            h_run.update(line_b)
             existing_ids.add(event_id)
             appended += 1
+    if appended:
+        key = str(path)
+        try:
+            post = path.read_bytes()
+            if (len(post) == size_at_check + written_bytes
+                    and hashlib.sha256(post).digest() == h_run.digest()):
+                _DEDUP_CACHE[key] = (len(post), h_run.digest(), h_run.copy(),
+                                     existing_ids, bad_lines)
+            else:
+                _DEDUP_CACHE.pop(key, None)
+        except OSError:
+            _DEDUP_CACHE.pop(key, None)
     return appended, skipped

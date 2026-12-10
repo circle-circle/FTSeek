@@ -518,6 +518,36 @@ class MarketDataRouter:
 
     # ── 技术指标 / 上下文 ─────────────────────────────────────────
 
+    def _ctx_reuse_shadow(self, symbol: str, _out_path=None) -> None:
+        """D3 影子仪器 (2026-12-11, DEB-20261210-netcap-speedup §5.2 D3, record-only).
+
+        FULL_CONTEXT_REUSE_SHADOW=1 时记录同标的 15s 窗内重复 full-context 调用
+        (量化"同轮≥3次重算"), 落 jsonl 供轮内 memo/透传方案等价窗结算。
+        默认关=零变更; 任何异常不得影响主路径。
+        """
+        try:
+            import os
+            if os.environ.get("FULL_CONTEXT_REUSE_SHADOW") != "1":
+                return
+            now = time.time()
+            last = getattr(self, "_ctx_shadow_last", None)
+            if last is None:
+                last = self._ctx_shadow_last = {}
+            prev = last.get(symbol)
+            last[symbol] = now
+            if prev is None or now - prev >= 15.0:
+                return
+            from pathlib import Path
+            rec = {"ts": now, "symbol": symbol, "gap_s": round(now - prev, 3)}
+            out = Path(_out_path) if _out_path else (
+                Path(__file__).resolve().parents[2] / "data" / "shadow" / "full_context_reuse_shadow.jsonl")
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with out.open("a", encoding="utf-8") as f:
+                import json as _json
+                f.write(_json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
     def get_full_market_context(self, symbol: str, *,
                                 _entry_parts: Optional[Dict[str, Any]] = None
                                 ) -> Optional[Dict[str, Any]]:
@@ -539,6 +569,7 @@ class MarketDataRouter:
             完整市场上下文字典或 None
         """
         errors = []
+        self._ctx_reuse_shadow(symbol)
         if _entry_parts is not None:
             _entry_parts.clear()
         ts_ctx = None

@@ -71,6 +71,13 @@
 
 ---
 
+## 2026-12-11 · 【用户「除了S2，其他的我授权执行」】第二批 app/ 落地：D4 影子IO工程项＋D2/D3 影子仪器（已重启生效，仪器默认关）
+
+- **结论**：**D4** late_fill 尾读改整文件严格 decode（kimi 首轮字节窗方案 REFUTED——跨块 UTF-8/窗前坏字节分叉，已修；真实 6.8MB 320→220ms）＋三影子账本去重缓存（原每次 append 全文 json 扫描→sha256 内容哈希双校验；kimi 首轮尺寸校验等长重写绕过 REFUTED 已修；5000 行账本 34.7→7.9ms/append）；声明性差异仅坏行告警全量计数（判定/落盘字节不变）。**D2/D3** record-only 影子仪器已部署**默认关**：`ENTRY_CONFIRM_QUOTE_PATH_SHADOW=1` 对照廉价报价 vs full-context（30s 节流）、`FULL_CONTEXT_REUSE_SHADOW=1` 记同标的 15s 窗重算——主判定仍走原路径，**生产路径切换须等价窗结算后另批＋用户裁**；激活 env 属运维操作另批（建议 D2 先开 ≥3 ET 日）。db_pool 热路径/TwelveData 单例未做（连接生命周期/限流语义须专项设计）。
+- **凭据**：app/ 6 文件（late_fill_evidence/eth_held_exit_shadow/conflict_shadow/true_reverse_shadow/entry_confirm_gate/market_data_router）＋2 新测试（19 对拍钉死 SHA b7a08b06b＋7 仪器）＋DEB §11＋本条；**重启 2026-12-11 00:57 CST MainPID 444050、冒烟 8/8、journal 0 Traceback/CRITICAL、AAPL7/MPC10/PDD29 不变**；重启前核在途出场 0、app/ 仅本批 6 文件；他人 WIP 未碰。
+- **验证**：`PYTHONPATH=. ./venv/bin/python -m pytest tests/test_d4_shadow_io_parity.py tests/test_late_fill_evidence.py tests/test_eth_held_exit_shadow.py tests/test_true_reverse_shadow.py tests/test_instruction_conflict_shadow.py tests/test_d2_d3_shadow_instruments.py tests/test_entry_confirm_gate.py tests/test_entry_confirm_fast_dispatch.py tests/test_entry_confirm_live_wiring.py tests/test_router_daily_atr_reuse.py -q`＝100+116 绿；kimi 两轮审查（首轮 2 REFUTED→修复→复审代码可过重启门，夹具修正已采纳）。
+- **未验证**：D4 自然窗（late-fill/影子 append）；D2/D3 仪器未激活（等价窗样本 0）；A1–A3 设计稿在途（qwen 起草，落档后待裁实施时点）。回滚＝git checkout 六文件＋重启＋冒烟；仪器回滚＝env 置 0 无重启。**最后更新：2026-12-11。**
+
 ## 2026-12-11 · 【用户「除了S2，其他的我授权执行」】第一批 app/ 落地：T1 日历年界收口＋D1 ExitMonitor 双拉去重（已重启生效）
 
 - **结论**：授权范围＝除 S2 外全部普查项，执行仍按治理分批（等价直落/影子先行/设计另批）。本批＝T1＋D1：**T1** shadow_tracker.is_trading_day 委托 SSOT 日历（2027-01-01 元旦误判交易日缺陷消除；年界外 fail-closed 抛错；US_MARKET_HOLIDAYS_2026 常量保留、pilot_policy/影子脚本/netcap AST 消费方零改动）；**D1** ExitMonitor 同参双拉日K去重（API 2→1，每持仓每轮省 1 历史额度槽，额度 300/300 已尽下直接止血；median 计算逐字未动；**数据源不切换**，router 复权等价另批影子）。kimi 措辞修正已采纳：T1 全等仅冷缓存降级层成立（热缓存临时休市＝更权威的行为变更）；D1 非绝对零行为变更（第二次独立失败路径随请求消除）。

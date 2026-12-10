@@ -143,3 +143,24 @@ P1 EntryContextBatch／P2 指令状态遥测／RFC-226 冷票分流／provider �
 - **已部署**：2026-12-11 00:30 CST（ET 11:30 盘中）`systemctl restart ftseek-us`→MainPID **439220**、启动冒烟 **8/8**（startup_smoke_check.py --wait 90）、journal 0 Traceback/CRITICAL、3 笔 SIM 持仓重启后不变；kimi 提交前审查 verdict＝可重启上线（措辞修正已采纳见 §10.1/10.2）。
 - 回滚＝git checkout 两 app 文件＋重启＋冒烟（T1/D1 各自独立可回滚）。
 - 未验证：重启后自然窗（ExitMonitor 5min 轮 ATR 取值与额度消耗、feishu 推送照常）；D1 省槽量遥测待自然 tick；kimi 报 tests/risk 3 既存失败归因另报。
+
+## 11. D4 影子IO工程项＋D2/D3 影子仪器 · 已实施（2026-12-11 同授权批）
+
+### 11.1 D4（等价门，kimi 首轮两处 REFUTED 已修复）
+- **late_fill_evidence._tail_rows**：原 deque 全文件 Python 逐行迭代 → 整文件 read_bytes＋严格 decode＋split 取尾（C 层）。**kimi 反例修复**：字节窗截断方案被否（跨 64KB 多字节字符/窗前坏 UTF-8 语义分叉），改整文件读保严格全等（坏字节任何位置→同原降级 []）。真实 6.8MB audit：320→220ms（1.45x，json 解析占大头）。deque import 删除。
+- **三影子账本去重缓存**（eth_held_exit_shadow/conflict_shadow/true_reverse_shadow）：原每次 append 全文 read_text＋逐行 json.loads 去重 → `_DEDUP_CACHE[path]=(size, sha256_digest, hash_state, ids, bad_lines)`。**kimi 反例修复**：尺寸算术校验可被等长重写绕过 → 升级内容哈希双校验，自身追加经 hashlib.copy() 增量期望哈希比对，任何内容变更必失效。实测 5000 行账本 34.7→7.9ms/append（4.4x，随文件增长扩大）。
+- **声明性差异**：坏行告警现全量计数（原早退路径可能少报）——仅日志遥测，去重判定与落盘字节不变（对拍钉死）。
+- **未做（另批）**：db_pool 热路径接入（exit_monitor_flow 每 20s 新连接）与 position_sync TwelveDataProvider 单例——连接生命周期/限流器共享语义须专项设计，非简单等价替换。
+- 验证：tests/test_d4_shadow_io_parity.py 19 例双版对拍（钉死 SHA b7a08b06b；含 kimi 三类反例回归，竞态用例先热缓存、64KB 夹具精确压界——kimi 复审修正）＋late_fill 既有 30＋三影子既有 44＝93 绿。
+
+### 11.2 D2/D3 影子先行仪器（record-only，默认关＝零行为变更）
+- **D2**：`entry_confirm_gate._quote_path_shadow`——`ENTRY_CONFIRM_QUOTE_PATH_SHADOW=1` 时对照廉价 router.get_quote 与现行 full-context 报价，落 `data/shadow/entry_confirm_quote_path_shadow.jsonl`（diff_bps/book_status/ts）；每标的 30s 节流；全异常隔离；**主判定仍走原路径**。切换须等价窗结算后另批＋用户裁。
+- **D3**：`market_data_router._ctx_reuse_shadow`——`FULL_CONTEXT_REUSE_SHADOW=1` 时记录同标的 15s 窗内重复 full-context 调用（量化"同轮≥3次重算"），落 `data/shadow/full_context_reuse_shadow.jsonl`；默认关。memo/轮内透传方案待测量数据后设计另批。
+- 验证：tests/test_d2_d3_shadow_instruments.py 7 例（默认关零副作用/开时 record-only 主判定不变/节流/异常隔离/接线断言）＋entry_confirm/router 既有 116 例绿。仪器测试一律 tmp 路径不触生产 shadow。
+- **激活门**：两 env 开关默认 0；激活=运维操作另批（建议 D2 先开，10s 环报价对照样本积累 ≥3 ET 日结算等价窗）。
+
+### 11.3 部署与边界
+- 改动面：app/playbook/{late_fill_evidence,eth_held_exit_shadow,conflict_shadow,true_reverse_shadow,entry_confirm_gate}.py＋app/data/market_data_router.py＋2 新测试文件。零交易门/阈值/仓位改动；仪器默认关。
+- **已部署**：2026-12-11 00:57 CST `systemctl restart ftseek-us`→MainPID **444050**、冒烟 **8/8**、journal 0 Traceback/CRITICAL、3 笔 SIM 持仓不变；重启前核在途出场 0、app/ 仅本批 6 文件；kimi 复审 verdict＝代码可过重启门（测试夹具修正已采纳：竞态先热缓存/64KB 精确压界/计数 19）。
+- 回滚＝git checkout 六文件＋重启＋冒烟；仪器单独回滚＝env 置 0（无需重启）。
+- 未验证：D4 自然窗（late-fill 补录/影子 append 事件）；D2/D3 仪器激活后的等价窗样本（激活另批）。
