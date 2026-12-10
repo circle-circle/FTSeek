@@ -337,3 +337,102 @@ WHERE source_type='PLAYBOOK_SIM' AND trade_date BETWEEN '2026-11-01' AND '2026-1
 - 实跑（未含缓存价的第一版）：分析师约 **$5.00**、挑战者 $0.334、全链 **$5.44/$5.00=109%**。
 - 用户随后补充缓存命中价后，`daily_llm_token_report` 与 `app/llm/model_call` 均按 `(prompt-cached)×cost_in + cached×cost_cached + output×cost_out` 计费；未配置缓存价的模型保持原语义，cached>prompt 钳制。
 - 缓存口径实跑：12-09 分析师 **$4.66**、全链 **$5.11/$5.00=102%**，仍正确触发超预算。缓存相关聚焦测试 **45 passed**；12:12 CST 重启 MainPID **339155**、冒烟 8/8、journal err0、持仓不变。
+
+---
+
+## 15. 同预算组合净增量表 + 日 K 复用执行批（2026-12-10）
+
+> 承接用户转贴的另一模型建议。转贴链接 `docs/debates/DEB-20261209-profit-capacity-and-resource-frontier.md` 在仓内不存在；本轮没有直接继承其数字，而是对归档库、结构化执行审计和干净 HEAD worktree 独立复算。范围仍只有 A/B 两项；不停 SIM、不加资源、不改信号/仓位/风控/退出参数、不接 REAL。
+
+### 15.1 先纠正口径与证据边界
+
+1. 本节按转贴建议的 **100 USD/交易日**；§1–§14 的 100 CNY 主口径不因此被替换，两目标不得混算。
+2. 11 月全组合采用 **ET 平仓日**，与 §3.1 官方 DA-only 的 `trade_date` 入场月冻结口径不同。本轮复得全组合 **210 笔 / 20 个本地交易日 / 净 −$3,461.18**，不覆盖官方 DA 159 笔结算。
+3. 默认源为 `data/backups/2026-12-04/ftseek_us.db`；与 12-08 归档交叉复核，210 笔身份 SHA256 均为 `e9d72806…b62`，实际组合逐日结果逐字一致。210 个 entry/exit order id 均非空且各自唯一；方向性毛盈亏最大重建误差 $0.005，净额恒等式最大浮点误差 <$0.000001。
+4. **逐腿证据缺口**：12-04、12-08、12-09、12-10 的 `exit_ledger.db` 均 `exit_intents=0 / exit_legs=0`。因此本轮是单订单落库回退对账，不是券商逐腿费用已核；`fees_est`、滑点、借券/资金/模型/数据成本仍非完整全成本。
+5. `DA-only` 和 `DA+EXT` 是实际成交子集账，不是删除 EXT 后重跑 DA 的反事实；winners-only 只删除既有亏损成交，不增加仓位，是同约束下事后可行参考，**不是可事前实现的策略，也不是新信号/新退出路径的全系统上界**。
+
+可复跑：
+
+```bash
+PYTHONPATH=. ./venv/bin/python scripts/deb20261209_portfolio_net_capacity.py \
+  --out data/reports/deb20261209_portfolio_net_capacity.json
+```
+
+### 15.2 A：同资金与风控预算的组合净增量表
+
+以下均含零成交日；`maxDD` 只是按平仓日累计实现净额的最大回撤，不含日内/未平仓 MTM。MDE80=`(1.2816+0.8416)×日SD/√20`。
+
+| 场景 | n | 净 USD | 日均净 USD | ≥$100 日 | 最差日 USD | maxDD USD | 日 SD | MDE80 USD/日 | 剔最大单笔后日均 | 剔最佳日后日均 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 实际组合（DA+EXT+OTHER） | 210 | **−3,461.18** | **−173.0590** | 6/20 | −1,002.59 | 3,631.84 | 371.68 | 176.46 | −179.2345 | −198.6174 |
+| 同成交费用全免（不可能上界） | 210 | −2,573.39 | −128.6695 | 6/20 | −916.16 | 3,199.61 | 370.35 | 175.83 | −135.0540 | −156.1168 |
+| DA 实际成交子集（非 DA-only 反事实） | 161 | −2,851.73 | −142.5865 | 2/20 | −692.24 | 2,965.80 | 259.14 | 123.03 | −148.7380 | −161.4068 |
+| DA+EXT 实际成交 | 208 | −3,456.04 | −172.8020 | 6/20 | −1,002.59 | 3,626.70 | 371.84 | 176.53 | −178.9775 | −198.3468 |
+| EXT 盘前实际成交 | 20 | +289.24 | +14.4620 | 1/20 | −5.76 | 5.76 | 40.58 | 19.27 | +10.9830 | +5.7895 |
+| EXT 盘后实际成交 | 27 | −893.55 | −44.6775 | 1/20 | −593.23 | 1,230.07 | 171.31 | 81.33 | −50.8530 | −60.0837 |
+| DA 子集事后只留赢家 | 121 | +2,278.01 | +113.9005 | 10/20 | 0.00 | 0.00 | 77.18 | 36.64 | +107.7490 | +106.2716 |
+| 全组合事后只留赢家 | 161 | **+3,160.70** | **+158.0350** | **13/20** | 0.00 | 0.00 | 102.72 | 48.77 | +151.8595 | +147.5084 |
+
+结论：
+
+- 实际组合到平均 +$100 还需 **+$273.059/日**；按实际日均名义 $45,629.36 为 **59.8428 净 bps**。免掉全部估算费用仍 −$128.67/日，费用不是转正路径。
+- 11 月 EXT 的直接实现增量为 **−$604.31**（盘前 +$289.24、盘后 −$893.55）；不能把 RFC-220 历史窗 +32.717bps 外推为当期组合增量。盘后 R1 已生效，不重改。
+- **逐晚目标**：即便事后只保留原有赢家也只有 13/20 晚达标，不能用修平均盈亏比承诺“每晚至少 $100”。
+- **均值目标**：事后参考的均值、剔最大单笔、剔最佳日都 >$100，说明既有成交内存在“完美选择”的算术空间；但它使用结局标签，不能证明任何事前规则可达。真实证据仍不足，不宣布 $100 可达，也不因几晚高收益转正。
+- 前瞻验收继续分报 `净USD/日、≥$100天数、最差夜、实现账maxDD、日SD/CI/MDE、剔最大单笔、剔最佳日`；无成交日计零，缺数据不计零，RFC-220 新 cohort ≥12-08 不与旧制度混算。当前只有历史实现账，**独立前瞻验收未完成**。
+
+### 15.3 A 的挤占证据：存在，但经济反事实不可识别
+
+`data/shadow/exec_gate_audit.jsonl` 中 11 月有 **6 个不同 DA 决策**被容量门拒绝（重复轮次已按 decision_id 去重）：
+
+- 11-02 UNH：单日 notional 上限，13 次事件，当日前无 EXT 成交，不属 EXT 挤占证据。
+- 11-09 ABNB/AMZN/TSLA/COIN/BABA：单日 16 笔上限，共 150 次事件；每个首次拒单前均已有 **8 笔 EXT 盘前成交**。这证明 EXT 可能影响 DA 可得容量，不能证明这些 DA 若成交会赚钱。
+
+现有 `shadow_portfolio_outcomes.jsonl` 对这 5 笔使用更早 `falsification_vwap_slope` 的入场锚，且 BABA 数量口径也与容量时点不同，**不得借来补容量反事实**。因此报告的 `crowdout_adjusted_net_usd=None`，不填零，也不拿事后开盘价/最高价造收益。完整身份与事件数见上述 JSON 的 `capacity_attribution`。后续只能承接已立项 P2 的全候选结局账本补可成交、同刻、同退出规则的证据；本批不新起影子/cron，不预记利润。
+
+### 15.4 B：日 K 复用实现与完整上下文对拍
+
+代码锚：`app/data/market_data_router.py` 主日 K `count=60` 与两处 ATR `count=30`。`get_daily_bars` 的取数地板本来就是 60：
+
+- 普通缓存发布开启时，第二次 `count=30` 已命中 5 分钟缓存，**旧代码本就不会再调 SDK**；本次只少一次 router 包装/切片。
+- 入场有界 worker 的 `DATA_CACHE_PUBLICATION_ALLOWED=False` 时，旧代码会第二次进入 provider；provider 自身的相位缓存命中时不打 SDK，miss 时才再到 SDK。本次仅在同一 `get_full_market_context` 调用内、首次日 K 非空且 `len>=30` 时复用其末 30 根，因此消除的是确定的第二次 provider 调用及潜在 SDK 请求，**不宣称真实 SDK 已减半**。
+- 首次为空、少于 30 根、Futu/TD 异常、quote-only 回退均保留原重试与降级；prev_close、实时价、VWAP、knife gate、TCA 和订单意图代码未改。两处 ATR 都使用同一局部快照，不引入跨轮缓存或新状态。
+
+干净 HEAD=`9363efb15` worktree 与修改树运行同一 `tests/test_router_daily_atr_reuse.py::recorded_contexts`，剔除墙钟 `timestamp` 后，**7/7 完整上下文字典逐字段相等**；摘要与 context SHA256 在 `data/reports/deb20261209_daily_atr_reuse_diff.json`。
+
+| 录制场景 | 基线 provider 日 K 调用 | 修改后 | 完整上下文 |
+|---|---:|---:|---|
+| 成功，禁缓存发布 | Futu 2 | **Futu 1** | 相同 |
+| 成功，允许缓存发布 | Futu 1 | Futu 1（router 2→1） | 相同 |
+| Futu 故障→TD 成功，禁发布 | Futu 2 + TD 2 | **Futu 1 + TD 1** | 相同 |
+| 首次空→第二次恢复 | Futu 3 | Futu 3 | 相同 |
+| 首次 20 根→第二次恢复 | Futu 2 | Futu 2 | 相同 |
+| 日 K 空且无 1m（quote-only） | Futu 2 | Futu 2 | 相同 |
+| Futu/TD 持续故障 | Futu 3 + TD 3 | Futu 3 + TD 3 | 相同 |
+
+验证：
+
+```bash
+PYTHONPATH=. ./venv/bin/python -m pytest \
+  tests/test_portfolio_net_capacity.py tests/test_router_daily_atr_reuse.py -q  # 13P
+PYTHONPATH=. ./venv/bin/python -m pytest \
+  tests/test_daily_bars_symbol_cache.py tests/test_router_prev_close_injection.py \
+  tests/test_daily_kline_shared_state.py tests/test_market_data_prewarm.py \
+  tests/test_trigger_context_equivalence.py \
+  tests/playbook/test_entry_context_cache_boundary.py \
+  tests/playbook/test_entry_quote_cache_boundary.py -q  # 136P
+PYTHONPATH=. ./venv/bin/python -m pytest tests/playbook/test_entry_data_bounded_fetch.py -q  # 155P
+PYTHONPATH=. ./venv/bin/python scripts/check_undefined_names.py  # exit 0
+```
+
+完整棘轮 **42P/1F**，唯一 F 为既存 `pipeline.py 3842>3700`；`test_playbook_pipeline.py + test_market_regime.py` **127P/1F**，唯一 F 为既存 `test_reused_trade_id_cannot_redeem_old_receipt`。两红均在干净 HEAD worktree 逐字复现，本批净增 0；未跑全仓 pytest。
+
+收益边界：录制输入下 provider 调用减少已证；**自然 trigger 次数、生产同负载 p99、busy/timeout 与 PnL 改善均未证**。不为提速改交易语义，不把工程收益记为利润。生产回滚=还原 `app/data/market_data_router.py` 后重启+启动冒烟；脚本/测试/报告无运行时消费方。
+
+### 15.5 部署回执
+
+- 重启前仅 `app/data/market_data_router.py` 为本批生产改动；在途 exit intents/legs=0/0。2026-12-10 14:00 CST 执行规定入口 `systemctl restart ftseek-us`。
+- 重启后 MainPID **351472**、ActiveEnterTimestamp **14:00:22 CST**、NRestarts=0，`startup_smoke_check.py --wait 90` **8/8 PASS**，journal err=0。
+- GOOG 7（2001）、AAPL 7（2003）、PDD 29（2014）逐字不变，max trade id=2014，exit ledger 0/0；无新订单。
+- **部署≠自然窗已验≠经济收益已证**。下一自然 trigger 只观察异常与门结果；本批没有直接 provider-call/p99 遥测，不把离线调用数外推成生产延迟。不为埋点另起常驻任务，不据本批调整任何交易门。

@@ -619,7 +619,13 @@ class MarketDataRouter:
                         # 2026-06-26: 用日K线ATR覆盖 — atr_pct < 0.5% 门禁
                         # 日K线主路径下ATR已是日级别, fallback到1分钟时仍需覆盖
                         try:
-                            daily_bars = self.get_daily_bars(symbol, count=30)
+                            # 本轮 count=60 已成功且足够时，count=30 必然只是同一
+                            # 返回快照的末30根；直接复用，避免 no-publication worker
+                            # 再进 provider，并在其缓存 miss 时重复打 SDK。
+                            # 空/短快照仍保留原重试与降级语义。
+                            daily_bars = (daily_klines[-30:]
+                                          if daily_klines and len(daily_klines) >= 30
+                                          else self.get_daily_bars(symbol, count=30))
                             if daily_bars and len(daily_bars) >= 15:
                                 from app.data.lv3_technical_calculator import LV3TechnicalCalculator as _Calc
                                 _df = _Calc()._klines_to_dataframe(daily_bars)
@@ -856,7 +862,13 @@ class MarketDataRouter:
                     # K_1M失败时永远不执行 → 盘前ATR=0 → vol_buckets误匹配low桶
                     if ts_ctx and ts_ctx.get("price", 0) > 0 and not ts_ctx.get("atr"):
                         try:
-                            daily_bars = self.get_daily_bars(symbol, count=30)
+                            # 本轮 count=60 已成功且足够时，count=30 必然只是同一
+                            # 返回快照的末30根；直接复用，避免 no-publication worker
+                            # 再进 provider，并在其缓存 miss 时重复打 SDK。
+                            # 空/短快照仍保留原重试与降级语义。
+                            daily_bars = (daily_klines[-30:]
+                                          if daily_klines and len(daily_klines) >= 30
+                                          else self.get_daily_bars(symbol, count=30))
                             if daily_bars and len(daily_bars) >= 15:
                                 from app.data.lv3_technical_calculator import LV3TechnicalCalculator as _Calc
                                 _df = _Calc()._klines_to_dataframe(daily_bars)
