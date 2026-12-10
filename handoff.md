@@ -69,10 +69,10 @@
 
 ---
 
-## 2026-12-10 · 【用户「UTC−4 棘轮如何彻底修复和完善」】棘轮覆盖完备性硬化＋tests/ 假钟清零（28处）＋午夜夹具根因修复；tests-only 零重启，未 commit
+## 2026-12-10 · 【用户「UTC−4 棘轮如何彻底修复和完善」】棘轮覆盖完备性硬化＋tests/ 假钟清零（28处）＋午夜夹具根因修复；tests-only 零重启，已提交 73984a6af
 
 - **结论**：承接上一条 A/B/C 留下的「棘轮扩围 tests/ 观察项」，本批落地。①**tests/ 固定偏移假钟清零**：15 文件 28 构造位（13×−4＋15×−5）改 `ZoneInfo("America/New_York")`，tests/ 残留 0。②**棘轮四点硬化**（重写 `test_hardcoded_utc4_ratchet.py` 305 行）：扫描面 app/scripts/ops→＋config/tests/data＋main.py（元测试钉死覆盖完备）；模式扩 −5/kwarg/负号/FixedOffset/Etc-GMT 全形态；双向棘轮（总量≤基线 AND 逐文件==钉值 AND 命中⊆白名单，BASELINE=20）；白名单逐 hit AST 核验须在 except 兜底＋主路径 ZoneInfo/pytz 在代码行。③**午夜夹具根因修复**：`da_selection_driver.py` `rec()` 批次 date 由 `NOW−age_min` 反推改钉 `TODAY`（与 fresh_event 同口径）——真实 ET 午夜后减龄跨回昨日致 `date≠today_et` 被拒，固定 −4 假钟曾以 +1h 掩盖，改真 ET 后暴露；根因在夹具非时钟。④**关键勘误**：仓外 skill `_et_now()` 实证早已是真 ET（2026-10-06 修），推翻前轮「跨仓两错相消」假设；skill 无需改动，前轮「复用 skill 时钟」修复候选对此根因无效已弃用。
-- **凭据**：16 测试文件（15 假钟清零＋棘轮重写）＋`docs/debates/DEB-20261210-utc4-ratchet-coverage-hardening.md`（新）＋本条；基点 HEAD `29cfb624e`；**未 commit**（待用户明示）；他人 WIP（scripts/tests 4 未跟踪＋obsidian .md）未碰；**零重启/零生产 .py/零 config/零 cron/零仓外 skill 改动**。
+- **凭据**：16 测试文件（15 假钟清零＋棘轮重写）＋`docs/debates/DEB-20261210-utc4-ratchet-coverage-hardening.md`（新）＋本条；基点 HEAD `29cfb624e`；**已提交 `73984a6af`**（未 push）；他人 WIP（scripts/tests 4 未跟踪＋obsidian .md）未碰；**零重启/零生产 .py/零 config/零 cron/零仓外 skill 改动**。
 - **验证**：新棘轮 **4P**（66s）；批 A（12 修改 pytest＋event-gate＋naive-now＋except-pass）**528P**；event-gate 单跑 **20P**；批 B（offline_full_chain＋da_candidate_selection）**2F/95P**——2 红经独立 stash 对照（回退 HEAD 复跑仍 2F 逐字同错）判 **HEAD 既存净增 0**，da_candidate 全绿；驱动器单跑 rc=0/`_failed_cases={}`；`git diff --check` 本批范围 clean；服务 MainPID339155/NRestarts=0/12:12:44 CST 未动。
 - **未验证**：未跑全仓 pytest；午夜修复以当前真实 ET 午夜后窗实证，未人工演练其他 DST 边界（ZoneInfo 自适由标准库保证）；批 B 2 个 HEAD 既存 offline 红未修（非本批范围）；`test_pipeline_size_ratchet` 3842>3700 既存红净增 0。**Tier-2 提案只落档不实施**：①生产 20 处兜底集中化到 app/utils/timezone.py（涉 app/ 须重启另批，低优先卫生项）②naive-now 棘轮扫描面 app/→全仓对齐（扩面会 surfaced 存量须先摸底定基线另批）③skill 假钟修复撤销（已是真 ET）。**修尺子 ≠ 载体行为变更；测试绿 ≠ 经济收益。** 回滚＝`git checkout -- tests/`＋删 DEB＋还原本条（零重启）；§3.3 夹具修复与真 ET 化绑定不可单退。详见 DEB §2–§8。**最后更新：2026-12-10。**
 

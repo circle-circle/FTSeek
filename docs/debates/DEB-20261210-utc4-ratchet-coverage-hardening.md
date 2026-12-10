@@ -86,3 +86,9 @@ updated: 2026-12-10
 
 - 本批 tests-only＋纯 .md，零重启。回滚＝`git checkout -- tests/` 还原 16 测试文件＋删本 DEB＋还原 handoff 条目；无需重启、无生产影响。
 - 若回滚 §3.3 夹具修复而保留真 ET 时钟，午夜后窗批 B 会复现 10 红（§2.3）——故 §3.3 与 Phase 1 真 ET 化是**绑定**的，不可单独回退其一。
+
+## 9. 提交记录
+
+- 用户本批明示「请commit」。主提交 **`73984a6af`**：`[DEB-20261210] UTC−4棘轮覆盖完备性硬化＋tests/假钟清零(28处)＋午夜夹具根因修复(tests-only零重启)`；18 文件（16 测试＋handoff＋本 DEB），437+/154−；**未 push**。
+- 他人 WIP（`scripts/da_chain_improvement_probe.py`/`da_forward_edge_scorecard.py`/`validation_ruler_probe.py`＋`tests/test_da_forward_edge_scorecard.py`＋obsidian_vault .md）未混入提交。
+- 提交后 handoff 顶部 dated 条目标题/凭据已同步 sha（本「提交注同步」随后续小提交入库）。
