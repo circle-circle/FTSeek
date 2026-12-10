@@ -67,6 +67,21 @@ def _llm_model_costs() -> dict:
         return {}
 
 
+def _llm_model_cached_costs() -> dict:
+    """yaml llm.models → {model_name: 缓存命中价 ($/1k tok)}；未配置不返回。"""
+    try:
+        import yaml
+        cfg = yaml.safe_load((ROOT / "config" / "unified_config.yaml").read_text(encoding="utf-8"))
+        out = {}
+        for _alias, m in ((cfg or {}).get("llm", {}).get("models", {}) or {}).items():
+            name = (m or {}).get("model_name", "")
+            if name and m.get("cost_cached") is not None:
+                out[name] = float(m["cost_cached"])
+        return out
+    except Exception:
+        return {}
+
+
 def _query_da_direct(day: str) -> dict:
     """DA skill 直连调用汇总 (不经网关, 不在 llm_audit) — 读 da_checkpoint/{day}/*.json.
 
@@ -85,6 +100,7 @@ def _query_da_direct(day: str) -> dict:
         if not d.is_dir():
             return out
         costs = _llm_model_costs()
+        cached_costs = _llm_model_cached_costs()
         unpriced = set()
         for f in sorted(d.glob("*.json")):
             if f.name.endswith(".raw.json"):
@@ -107,7 +123,12 @@ def _query_da_direct(day: str) -> dict:
             model = str(lo.get("_model_reported") or "qwen3.7-max")
             if model in costs:
                 cin, cout = costs[model]
-                out["cost"] += ti / 1000.0 * cin + to / 1000.0 * cout
+                # prompt_tokens 含 cached；异常 cached>prompt 时钳制，禁止负非缓存量。
+                cache_n = min(max(cached, 0), ti)
+                cache_rate = cached_costs.get(model, cin)  # 未配置缓存价=原输入价
+                out["cost"] += ((ti - cache_n) / 1000.0 * cin
+                                + cache_n / 1000.0 * cache_rate
+                                + to / 1000.0 * cout)
             else:
                 # 缺价≠免费：只累计已知成本，并显式暴露未定价覆盖。
                 unpriced.add(model)

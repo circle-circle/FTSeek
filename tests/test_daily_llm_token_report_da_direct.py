@@ -96,7 +96,9 @@ def _gw_day(cost=0.1, calls=2):
 def test_qwen4_max_uses_user_supplied_official_price(tmp_data):
     """qwen4-max 官方价 10/30 CNY每百万 → 0.001489/0.004467 USD每千。"""
     costs = rep._llm_model_costs()
+    cached_costs = rep._llm_model_cached_costs()
     assert costs["qwen4-max"] == (pytest.approx(0.001489), pytest.approx(0.004467))
+    assert cached_costs["qwen4-max"] == pytest.approx(0.00007445)
     day = tmp_data / "da_checkpoint" / "2026-12-09"
     _mk_ckpt(day, "US.Q4", 25000, 24000, model="qwen4-max", with_debate=False)
     out = rep._query_da_direct("2026-12-09")
@@ -104,6 +106,26 @@ def test_qwen4_max_uses_user_supplied_official_price(tmp_data):
     assert out["unpriced_models"] == [] and out["unpriced_calls"] == 0
     msg = rep._build_message(_gw_day(), _gw_day(cost=0.05), None, out, None)
     assert "成本口径不完整" not in msg and "已知成本下限" not in msg
+
+
+def test_qwen4_cached_input_uses_half_yuan_price(tmp_data):
+    """缓存命中按0.5元/百万；非缓存仍10元，输出30元，不重复计输入。"""
+    day = tmp_data / "da_checkpoint" / "2026-12-09"
+    _mk_ckpt(day, "US.Q4C", 25000, 24000, cached=4000,
+             model="qwen4-max", with_debate=False)
+    out = rep._query_da_direct("2026-12-09")
+    expected = (21.0 * 0.001489 + 4.0 * 0.00007445 + 24.0 * 0.004467)
+    assert out["cost"] == pytest.approx(expected)
+    assert out["cached"] == 4000 and out["unpriced_models"] == []
+
+
+def test_cached_tokens_are_clamped_to_prompt_tokens(tmp_data):
+    """异常 cached>prompt 不得制造负的非缓存输入量。"""
+    day = tmp_data / "da_checkpoint" / "2026-12-09"
+    _mk_ckpt(day, "US.Q4X", 25000, 24000, cached=30000,
+             model="qwen4-max", with_debate=False)
+    out = rep._query_da_direct("2026-12-09")
+    assert out["cost"] == pytest.approx(25.0 * 0.00007445 + 24.0 * 0.004467)
 
 
 def test_unknown_da_model_is_explicitly_unpriced_not_free(tmp_data):

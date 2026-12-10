@@ -144,6 +144,23 @@ def test_simple_call_success(mock_yaml, env_keys):
         assert res.fallback_used is False
 
 
+def test_cached_input_price_applied_once(mock_yaml, env_keys, mock_cfg):
+    """prompt_tokens 含 cached：非缓存/命中/输出三段各计一次。"""
+    mock_cfg["models"]["cached-model"] = {
+        "api_key_env": "TEST_QWEN_KEY", "base_url": "https://test.qwen/",
+        "model_name": "qwen4-max", "timeout": 30,
+        "cost_in": 0.001489, "cost_cached": 0.00007445, "cost_out": 0.004467,
+    }
+    with patch("app.llm.model_call._http_call") as m:
+        m.return_value = {"text": "ok", "tokens_in": 1000, "tokens_out": 100,
+                          "cached_tokens": 400, "raw": {}}
+        res = _try_single_model("cached-model", mock_cfg, "sys", "user",
+                                temperature=0.0, max_tokens=100)
+    assert res.success is True and res.cached_tokens == 400
+    assert res.cost_usd == pytest.approx(
+        0.6 * 0.001489 + 0.4 * 0.00007445 + 0.1 * 0.004467)
+
+
 def test_call_returns_failure_when_unconfigured(mock_yaml, env_keys):
     res = call_llm("nonexistent_feature", "x")
     assert res.success is False

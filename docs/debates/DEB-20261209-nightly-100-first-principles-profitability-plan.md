@@ -330,8 +330,10 @@ WHERE source_type='PLAYBOOK_SIM' AND trade_date BETWEEN '2026-11-01' AND '2026-1
 
 ## 14. qwen4-max 官方价格补录（2026-12-10 用户提供）
 
-- 来源：用户给出 `https://help.aliyun.com/zh/model-studio/qwen4-max`，输入 **10 元/百万 Token**、输出 **30 元/百万 Token**。
-- 本仓 `llm.models.*.cost_in/cost_out` 单位为 **USD/千 Token**；沿用价目区既有声明性汇率 USD/CNY=6.7156：输入 `10/1000/6.7156=0.001489`，输出 `30/1000/6.7156=0.004467`。
+- 来源：用户给出 `https://help.aliyun.com/zh/model-studio/qwen4-max`，输入 **10 元/百万 Token**、**缓存命中输入 0.5 元/百万 Token**、输出 **30 元/百万 Token**。
+- 本仓 `llm.models.*.cost_in/cost_cached/cost_out` 单位为 **USD/千 Token**；沿用价目区既有声明性汇率 USD/CNY=6.7156：输入 `0.001489`、缓存命中 `0.00007445`、输出 `0.004467`。
 - 新增独立 `qwen4-max` 实体，`model_name=qwen4-max`；不改共享 `qwen(qwen3.7-max)` 实体，不改任何 feature 路由。
 - 效果边界：12-09 的 qwen4-max 分析师成本不再落入 UNPRICED；其他真正未知模型仍必须显式 UNPRICED，不填零。实际账单与缓存/阶梯价格仍以供应商为准。
-- 实跑：`daily_llm_token_report.py --date 2026-12-09 --dry` 得分析师约 **$5.00**、挑战者 $0.334、全链 **$5.44/$5.00=109%**，正确触发超预算；不再显示缺价/已知成本下限。聚焦测试 **46 passed**。
+- 实跑（未含缓存价的第一版）：分析师约 **$5.00**、挑战者 $0.334、全链 **$5.44/$5.00=109%**。
+- 用户随后补充缓存命中价后，`daily_llm_token_report` 与 `app/llm/model_call` 均按 `(prompt-cached)×cost_in + cached×cost_cached + output×cost_out` 计费；未配置缓存价的模型保持原语义，cached>prompt 钳制。
+- 缓存口径实跑：12-09 分析师 **$4.66**、全链 **$5.11/$5.00=102%**，仍正确触发超预算。缓存相关聚焦测试 **45 passed**；12:12 CST 重启 MainPID **339155**、冒烟 8/8、journal err0、持仓不变。

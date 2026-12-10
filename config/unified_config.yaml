@@ -686,15 +686,19 @@ llm:
       provider: dashscope
       timeout: 300
     # 2026-12-10 用户提供官方定价页: help.aliyun.com/zh/model-studio/qwen4-max
-    #   qwen4-max 输入 10 元 / 输出 30 元（每百万 Token）。
+    #   qwen4-max 输入 10 元 / 缓存命中输入 0.5 元 / 输出 30 元（每百万 Token）。
     #   本仓 cost_* 单位 = USD/千 Token；沿用本模型价目区声明性 USD/CNY=6.7156：
-    #     输入 10÷1000÷6.7156=0.001489；输出 30÷1000÷6.7156=0.004467。
+    #     输入 10÷1000÷6.7156=0.001489；输出 30÷1000÷6.7156=0.004467；
+    #     缓存命中 0.5÷1000÷6.7156=0.00007445。
+    #   prompt_tokens 含 cached_tokens：计费输入须拆为 (prompt-cached)×cost_in
+    #   + cached×cost_cached，不得把命中部分再按完整输入价计费。
     #   仅供真实模型名 qwen4-max 的成本归集/直连兼容；不改 llm.features 路由，
     #   不动共享 qwen(qwen3.7-max) 实体，避免跨 feature 隐式换模型。
     qwen4-max:
       api_key_env: DASHSCOPE_API_KEY
       base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
       cost_in: 0.001489
+      cost_cached: 0.00007445
       cost_out: 0.004467
       model_name: qwen4-max
       provider: dashscope

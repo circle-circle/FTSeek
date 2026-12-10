@@ -229,6 +229,8 @@ def _try_single_model(
     timeout = int(timeout_override or model_cfg.get("timeout", 30))
     cost_in_per_1k = float(model_cfg.get("cost_in", 0.0))
     cost_out_per_1k = float(model_cfg.get("cost_out", 0.0))
+    # 可选缓存命中价；缺省=普通输入价，保持既有模型成本语义不变。
+    cost_cached_per_1k = float(model_cfg.get("cost_cached", cost_in_per_1k))
 
     start = time.time()
     last_error = None
@@ -240,7 +242,12 @@ def _try_single_model(
                 json_mode=json_mode, extra_body=extra_body, prompt_cache=prompt_cache,
             )
             elapsed_ms = (time.time() - start) * 1000
-            cost = (r["tokens_in"] / 1000.0 * cost_in_per_1k +
+            # prompt_tokens 包含 cached_tokens；命中部分只按 cost_cached 计费一次。
+            _cached = min(max(int(r.get("cached_tokens", 0) or 0), 0),
+                          int(r["tokens_in"]))
+            _non_cached = int(r["tokens_in"]) - _cached
+            cost = (_non_cached / 1000.0 * cost_in_per_1k +
+                    _cached / 1000.0 * cost_cached_per_1k +
                     r["tokens_out"] / 1000.0 * cost_out_per_1k)
             return CallResult(
                 success=True, response=r["text"], model_used=f"{model_name}",
