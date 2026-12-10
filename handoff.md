@@ -33,7 +33,7 @@
 | DEB-20261209 P0 日K额度/逐票新鲜度修复（scripts-only） | **12-10 自然 tick 已复核 ✓**：04:05 gated no-op→05:05 refresh 28ok/376fail（quota聚合WARNING/不重试）→05:50 round2 pangan --cron→06:25 watchdog D5 DEGRADED HIGH hub推送；后续 tick 继续观察 | 12-09 用户条件批准已落地＋第五轮完善（**163测试绿**，DEB §11–12）；D5 required补齐POSITION+MANUAL+有效计划，pangan复用--cron门；当前真实DEGRADED required43→9fresh/34stale（symbol×store对70，37→56→70恶化）；**F2 D1对regime_log/signal_context假阳性根因RFC-196供给门（DEB §19.2，regime历史测量丢失待裁；F2-② regime_log解耦已部署§20：首部署08:45 MainPID318649，已随DEB-20261210批提交6bb6aafe9，现役MainPID339155冒烟8/8；测量恢复，自然tick今晚22:00+待验；signal_context另批）；F3 PDD停12-07额度结构性饥饿、优先排序救不了（§19.3，反噬PDD canary结算；RFC-226 r1已修订待裁§19.5）**；F2-②/测量侧已随DEB-20261210批提交6bb6aafe9（未push）/零交易门（P0 scripts-only 本体随cron自然生效；F2-② app侧已部署，12-10两次重启11:40→336158、12:12→339155均冒烟8/8）；A批首子步已部署（共享错误策略+活跃cohort优先+provider真实错误字段；238+186绿，13:05重启MainPID185097/冒烟8/8）；provider写调度完全统一/容量租约仍待后续；P1/P2/P3 仍待各自门；CONTROL-LOOP-LEDGER 行注记补登待他人 WIP 落定；回滚=git checkout 两脚本＋删两测试 |
 | DEB-20261210 全链安全与数据新鲜度修复批（已提交 6bb6aafe9→39a9b6140，未push） | **自然窗待验**：下次日K tick quota 恢复/bootstrap/pacing；今晚 CST 22:00+ regime 自然写入（F2-② 首行 source=da_supply_skip）；partial HELD/外部平仓交错、共享报价超龄自然事件 | 12-10 两次重启 11:40→336158、12:12→339155 均冒烟 8/8、journal err0、AAPL7/GOOG7/PDD29 不变；独立审计复跑 **418P 绿**＋canary 自然复跑 aggregate +10.9618 逐字不变；E3/E5/RFC-226 实施/REAL/四锁均未动；pipeline 3842>3700 既存红（本批净增0）；**部署≠自然窗已验≠经济收益已证（canary n=2）**；回滚见 DEB §4 |
 
-| DEB-20261209 同预算组合账＋日K复用（§15） | 日K下一自然 trigger 只看异常/门结果；无直接调用遥测，p99不谎称可验；组合仅历史11月实现账，前瞻仍按原RFC-220窗 | 210笔/20ET平仓日净−$3,461.18，事后赢家参考+$158.035/日但仅13/20晚≥$100；5个DA容量拒单疑受EXT挤占但反事实不可识别、净调整=None；日K 7/7完整上下文相同，no-publication provider 2→1已部署（SDK仅缓存miss时潜在减少），14:00重启MainPID351472/冒烟8/8；零策略/仓位/REAL改动，未commit |
+| DEB-20261209 同预算组合账＋日K复用（§15） | 日K下一自然 trigger 只看异常/门结果；无直接调用遥测，p99不谎称可验；组合仅历史11月实现账，前瞻仍按原RFC-220窗 | 210笔/20ET平仓日净−$3,461.18，事后赢家参考+$158.035/日但仅13/20晚≥$100；5个DA容量拒单疑受EXT挤占但反事实不可识别、净调整=None；日K 7/7完整上下文相同，no-publication provider 2→1已部署（SDK仅缓存miss时潜在减少），14:00重启MainPID351472/冒烟8/8；零策略/仓位/REAL改动，已提交2a65b9336（待push） |
 
 ### B. 待用户一次性裁决（agent 不自动执行）
 
@@ -71,10 +71,10 @@
 
 ---
 
-## 2026-12-10 · 【用户转贴另一模型「同预算组合＋日K复用」建议】两项已交付；日K复用已部署，组合前瞻/经济改善未证，未 commit
+## 2026-12-10 · 【用户转贴另一模型「同预算组合＋日K复用」建议】两项已交付；日K复用已部署，组合前瞻/经济改善未证，已提交2a65b9336
 
 - **结论**：独立复算归档11月全组合（ET平仓日）210笔/20日/净−$3,461.18/日均−$173.059，距均值+$100差$273.059/日=59.8428净bps；免费仍−$128.67/日。DA实际子集161笔−$2,851.73；EXT 47笔−$604.31（盘前+$289.24/盘后−$893.55）。事后只留赢家+$158.035/日、剔top1/最佳日仍+$151.86/$147.51，但仅13/20晚≥$100，不能证明逐晚或事前可达。容量审计6个DA拒单，其中11-09五个在8笔EXT盘前后触16笔日帽；缺同刻可成交退出证据，挤占调整=None不填零。日K仅在同轮首读≥30根时复用末30根，空/短/异常回退不变；7/7完整上下文相同，no-publication Futu 2→1、Futu→TD 2+2→1+1。原转贴DEB不存在，本轮写回原nightly-100 DEB §15，未另造平行DEB。
-- **凭据**：基点HEAD `9363efb15`；`app/data/market_data_router.py`、新 `scripts/deb20261209_portfolio_net_capacity.py`、新两测试、原DEB §15、本条/A表；产物 `data/reports/deb20261209_portfolio_net_capacity.json` 与 `...daily_atr_reuse_diff.json`；12-04/12-08归档身份SHA256一致。重启前在途0/0，14:00:22 CST MainPID **351472**、冒烟8/8、err0、GOOG7/AAPL7/PDD29与max id2014不变；**未commit/push**。他人3 probe+1测试及obsidian未碰。
+- **凭据**：基点HEAD `9363efb15`；`app/data/market_data_router.py`、新 `scripts/deb20261209_portfolio_net_capacity.py`、新两测试、原DEB §15、本条/A表；产物 `data/reports/deb20261209_portfolio_net_capacity.json` 与 `...daily_atr_reuse_diff.json`；12-04/12-08归档身份SHA256一致。重启前在途0/0，14:00:22 CST MainPID **351472**、冒烟8/8、err0、GOOG7/AAPL7/PDD29与max id2014不变；**已提交2a65b9336，待push**。他人3 probe+1测试及obsidian未碰。
 - **验证**：新契约13P；日K/上下文边界136P；完整entry-data155P；pipeline+regime 127P/1F；全棘轮42P/1F；undefined-names exit0；两红均干净HEAD逐字复现（pipeline3842>3700、reused-trade-id未raise），本批净增0；7场景完整context对拍与调用数见DEB §15.4。
 - **未验证**：未跑全仓pytest；生产自然trigger调用/p99/busy/timeout未验；exit_ledger逐腿0/210，费用仍单订单估算；容量拒单反事实、新RFC-220 cohort与任何REAL经济效果未证；无全账户MTM/全成本。工程调用减少≠PnL；部署≠前瞻达标。回滚=还原router后重启+冒烟，报告/脚本无生产消费者。**最后更新：2026-12-10。**
 
