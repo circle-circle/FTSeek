@@ -186,26 +186,119 @@ def _kline_call(ctx, code, ktype, start, end, max_count):
     raise _KlineUnavailable(f"{code} {start}")
 
 
-def _day_bars(ctx, symbol, start, days):
-    """拉 symbol 从 start 起 days 个日K. 记忆化: 同(标的,起始,长度)只请求一次.
+_CUR_KLINE_MAX = 1000      # get_cur_kline 实测上限 (250/1000 均正常返回, 详见 _cur_kline_bars 注释)
 
-    376 行影子数据只对应 15 个唯一 (symbol, trade_date) 对 ⇒ 记忆化把 ~752 次 K线调用
-    降到 ~30 次, 这本身就落在限频预算内。
+
+def _drop_partial_date(now_et):
+    """盘中/盘前的当日 bar 是半截 (close=当时价) ⇒ 不得当日K返回。
+
+    收盘后 (ET ≥ 16:15, 与 daily_kline 落盘同一门槛) 当日 bar 才算终值, 不再丢弃。
+    纯函数 (吃 now_et) 便于用冻结时钟钉住两个方向。
     """
-    key = (symbol, start, days)
-    if key in _day_bars_cache:
-        return _day_bars_cache[key]
-    from futu import KLType
+    if (now_et.hour * 60 + now_et.minute) < 16 * 60 + 15:
+        return now_et.strftime("%Y-%m-%d")
+    return None
+
+
+def _cur_kline_bars(ctx, symbol, start, days):
+    """零历史额度路径: subscribe(K_DAY) + get_cur_kline ⇒ 按 [start, start+days] 切窗。
+
+    2026-12-10 活体验证 (额度 300/300 已尽, 3 个**不在窗口内**的新标的):
+      · `subscribe` ret=0 / 0.03s, 每标的占 1 个 K_DAY 订阅槽 (当时剩 232);
+      · `get_cur_kline(K_DAY, n)` n=25/250/1000 全部返回, 0.01–0.08s, 最深到 2022-12;
+      · **额度 used 不变 (300→300)** ⇒ 零历史额度消耗, 拒绝请求也不耗槽;
+      · OHLCV 与 request_history_kline 落盘缓存**逐值一致** (SPY/AAPL/ABNB/WMT 重叠 236–249 根,
+        OHLC 零差异; 仅"最新一根"的 volume 因缓存抓取时点早于收盘集合竞价而偏小)。
+
+    订阅槽位的真实代价 (实测, 别按"用完即还"理解): 富途**拒绝退订 1 分钟内的订阅**
+    (`ret=-1 'KL_Day订阅时间过短，至少需要订阅1分钟'`), 槽位由服务端在最后一次使用后
+    ≈60s 空闲回收 (实测 K_DAY 3 → 1 用 60s)。⇒ 批处理的安全边界是**速率**而不是退订:
+    按 0.6s/标的上限, 同时挂着的槽位 ≈ 60s/0.6s ≈ 100 个 (账户 300, 生产服务常态占 ~68),
+    再快就会撞槽位上限 —— 撞上是 `subscribe` ret≠0 ⇒ 本函数返回 None ⇒ 调用方按额度不可用中止。
+
+    局限 (调用方必须知道): 只能拿**最近** N 根 (≤1000 ≈ 4 年), 没有 start/end; 起点更早 ⇒
+    覆盖不足, 返回 None。调用方据此按「额度不可用、下轮再补」处理, **不得**当成"该票无数据"。
+    """
+    from futu import KLType, RET_OK, SubType
+    try:
+        days_back = (datetime.now() - datetime.strptime(start, "%Y-%m-%d")).days
+    except ValueError:
+        return None
+    n = min(_CUR_KLINE_MAX, max(40, days_back + 15))
+    # 与历史接口共用同一限频节奏: 订阅槽位按"空闲 60s 回收"算, 0.6s/标的 ⇒ 同时挂着 ≈100 个,
+    # 落在账户 300 槽内; 不限速的话一次批处理能瞬间撞满槽位 (subscribe ret≠0 ⇒ 整轮中止)。
+    wait = _KLINE_MIN_INTERVAL - (time.time() - _last_kline_ts[0])
+    if wait > 0:
+        time.sleep(wait)
+    _last_kline_ts[0] = time.time()
+    ret, _msg = ctx.subscribe([symbol], [SubType.K_DAY])
+    if ret != RET_OK:
+        return None
+    try:
+        ret, kl = ctx.get_cur_kline(symbol, n, KLType.K_DAY)
+    finally:
+        # 退订"尽力而为": 富途对 1 分钟内的订阅直接拒 (`订阅时间过短`), 槽位靠服务端 ≈60s 空闲回收;
+        # 因此批处理的安全边界是速率 (≥0.6s/标的), 不是靠这里归还。
+        try:
+            ctx.unsubscribe([symbol], [SubType.K_DAY])
+        except Exception:
+            pass
+    if ret != RET_OK or kl is None or len(kl) == 0:
+        return None
+    from zoneinfo import ZoneInfo
+    drop = _drop_partial_date(datetime.now(ZoneInfo("America/New_York")))
     end = (datetime.strptime(start, "%Y-%m-%d") + timedelta(days=days + 10)).strftime("%Y-%m-%d")
-    kl = _kline_call(ctx, symbol, KLType.K_DAY, start, end, days + 10)
     bars = []
-    if len(kl) > 0:
+    for _, r in kl.iterrows():
+        d = str(r["time_key"])[:10]
+        if drop and d >= drop:
+            continue
+        if d < start or d > end:
+            continue
+        bars.append({"date": d, "open": float(r["open"]), "high": float(r["high"]),
+                     "low": float(r["low"]), "close": float(r["close"])})
+    if not bars:
+        return None
+    # 覆盖判据: 起点必须真落在返回窗口里 (否则是"窗口不够", 不是"无数据")
+    horizon = (datetime.strptime(start, "%Y-%m-%d") + timedelta(days=7)).strftime("%Y-%m-%d")
+    if bars[0]["date"] > horizon:
+        return None
+    return bars
+
+
+def _kl_to_bars(kl):
+    bars = []
+    if kl is not None and len(kl) > 0:
         for _, r in kl.iterrows():
             bars.append({
                 "date": str(r["time_key"])[:10],
                 "open": float(r["open"]), "high": float(r["high"]),
                 "low": float(r["low"]), "close": float(r["close"]),
             })
+    return bars
+
+
+def _day_bars(ctx, symbol, start, days):
+    """拉 symbol 从 start 起 days 个日K. 记忆化: 同(标的,起始,长度)只请求一次.
+
+    376 行影子数据只对应 15 个唯一 (symbol, trade_date) 对 ⇒ 记忆化把 ~752 次 K线调用
+    降到 ~30 次, 这本身就落在限频预算内。
+
+    2026-12-10: 历史额度耗尽时改走零额度路径 (`_cur_kline_bars`)。零额度路径也覆盖不到
+    ⇒ 仍抛 `_QuotaExhausted` (保持"额度不可用、下轮补"语义), 绝不静默返回空表。
+    """
+    key = (symbol, start, days)
+    if key in _day_bars_cache:
+        return _day_bars_cache[key]
+    from futu import KLType
+    end = (datetime.strptime(start, "%Y-%m-%d") + timedelta(days=days + 10)).strftime("%Y-%m-%d")
+    try:
+        kl = _kline_call(ctx, symbol, KLType.K_DAY, start, end, days + 10)
+        bars = _kl_to_bars(kl)
+    except _QuotaExhausted:
+        bars = _cur_kline_bars(ctx, symbol, start, days)
+        if bars is None:
+            raise
     _day_bars_cache[key] = bars
     return bars
 
