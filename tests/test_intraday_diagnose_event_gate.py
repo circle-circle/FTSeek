@@ -151,8 +151,12 @@ def _mk_exit_db(tmp_path: Path):
 
 @pytest.fixture()
 def sbx(tmp_path):
-    from datetime import datetime, timezone, timedelta
-    today = (datetime.now(timezone.utc) - timedelta(hours=4)).strftime("%Y-%m-%d")
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    # 与载体同口径: zoneinfo 真实 ET (DST 自适)。硬编码 UTC−4 在 EST 期恒快 1h,
+    # UTC 04:00–05:00 (CST 12:00–13:00) 窗内日期比载体多一天 ⇒ 指令日期错配假红
+    # (2026-12-10 修, 窗内实测 6F; 载体主路径本就是 ZoneInfo, 见其 L74–82)。
+    today = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
     _mk_main_db(tmp_path, today)
     _mk_exit_db(tmp_path)
     carrier = _sandbox(tmp_path)
@@ -393,8 +397,10 @@ def test_e6_new_instruction(sbx):
 
 def test_e1_service_down_repeats(tmp_path):
     """独立沙盒 (svc=inactive), 不复用 sbx — 同 tmp_path 双建库会 already exists."""
-    from datetime import datetime, timezone, timedelta
-    today = (datetime.now(timezone.utc) - timedelta(hours=4)).strftime("%Y-%m-%d")
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    # 与载体同口径 (sbx 同款病灶 2026-12-10 修; E1 宕机白名单不依赖日期, 口径仍须一致)。
+    today = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
     _mk_main_db(tmp_path, today)
     _mk_exit_db(tmp_path)
     carrier = _sandbox(tmp_path, svc="inactive")
