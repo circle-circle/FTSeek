@@ -69,6 +69,11 @@ except Exception:
     _cutoff_30d = (_dt.now() - _td(days=30)).strftime("%Y-%m-%d")
 
 _source_filter = ", ".join(f"'{s}'" for s in PLAYBOOK_SOURCE_TYPES)
+# A2 批0 点1 (2026-12-11, DEB-20261211-arch-batch §2.4, 用户授权): era+A9 表现谓词。
+# 30日窗实测 5 查询加谓词逐值零差 (冻结快照对拍); 关的是全史/跨边界结构性暴露面。
+from app.core.db_utils import perf_where as _perf_where_fn
+_perf_where = _perf_where_fn(conn)
+_perf_where_tr = _perf_where_fn(conn, alias="tr")
 # 2026-08-20 (用户裁"切"): PnL/胜率统一净口径 — pnl_net=毛-费; 旧行无 pnl_net 回退毛.
 #   毛口径把"毛>0但≤费用"的假盈利计为胜, 8/1-8/20 实测虚高胜率 18pp.
 _NET = "COALESCE(pnl_net, realized_pnl)"
@@ -104,6 +109,7 @@ try:
         WHERE trade_date >= ?
           AND source_type IN ({_source_filter})
           AND trade_mode != 'live'
+          {_perf_where}
     """, (_cutoff_30d,))
     row = cursor.fetchone()
     trade_stats = dict(row) if row else {}
@@ -130,6 +136,7 @@ try:
           AND strategy_id IS NOT NULL
           AND source_type IN ({_source_filter})
           AND trade_mode != 'live'
+          {_perf_where}
         GROUP BY strategy_id
     """, (_cutoff_30d,))
     by_strategy = [dict(r) for r in cursor2.fetchall()]
@@ -148,6 +155,7 @@ try:
           AND trade_mode != 'live'
           AND exit_reason IS NOT NULL
           AND exit_reason != ''
+          {_perf_where}
     """, (_cutoff_30d,)).fetchall()
     if _tr_real:
         _tr_pnl = sum(r[0] or 0 for r in _tr_real)
@@ -178,6 +186,7 @@ try:
           AND exit_reason IS NOT NULL
           AND exit_reason != ''
           AND json_extract(metadata_json, '$.config_version') = ?
+          {_perf_where}
     """, (_cutoff_30d, _cur_ver)).fetchall()
     _vp = sum((r[0] or 0) for r in _vrows)
     _vw = sum(1 for r in _vrows if (r[0] or 0) > 0)
@@ -566,6 +575,7 @@ try:
           AND tr.source_type IN ({_source_filter})
           AND tr.trade_mode != 'live'
           AND tr.exit_reason IS NOT NULL AND tr.exit_reason != ''
+          {_perf_where_tr}
         GROUP BY ss.strategy_id
         ORDER BY total_pnl DESC
     """, (_cutoff_30d,)).fetchall()

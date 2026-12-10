@@ -124,6 +124,23 @@ def era_clean_where(conn) -> str:
         return ERA_CLEAN_PERFORMANCE_WHERE
     return ""
 
+
+def perf_where(conn, alias: str = "") -> str:
+    """era+A9 表现口径唯一组合入口 (A2 批0, DEB-20261211-arch-batch §2.2)。
+
+    返回可直接拼进 WHERE 的谓词 (含前导 AND); 缺列 fail-open 语义继承两个子谓词。
+    alias 供 JOIN 查询限定列名 (如 "tr")——仅替换谓词内列名, 不改字面值。
+    """
+    era = era_clean_where(conn)
+    a9 = a9_clean_where(conn)
+    if alias:
+        p = alias + "."
+        for col in ("trade_date", "data_quality", "source_type"):
+            era = era.replace(col, p + col)
+        a9 = a9.replace("metadata_json", p + "metadata_json")
+    return era + a9
+
+
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 _DATA_DIR = _PROJECT_ROOT / "data"
 

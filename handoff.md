@@ -71,6 +71,13 @@
 
 ---
 
+## 2026-12-11 · 【用户「除了S2，其他的我授权执行」】A1–A3 架构设计落档（四处普查前提实测勘误）＋A2 批0 点1 okr_status 零差接线已实施
+
+- **结论**：qwen 设计批实测**推翻普查四前提**（GC 6005ms 属 Prewarm 非复盘／cgroup v1 内存键装饰性／event_stream 保留已在册且 729MB 为窗内稳态·89% 是 RSS 写侧放大／exit_staging 实测 4.1s·97.9% 死行·checkpoint 撤回），勘误已回写 survey DEB §5.3，**以 DEB-20261211-arch-batch §0 实测为准**。A2 批0 点1 已实施：db_utils 仅新增 `perf_where(conn,alias)` era+A9 组合入口＋okr_status 5 查询 WHERE 接线（q5 tr 限定）；**零差门**＝SQL 级冻结窗 5/5 逐值零差＋全脚本双跑 JSON 除时间戳全等（rc 均 0），生产 okr_latest/okr_history 双跑后复原零留痕；8 测试绿；kimi 审查可提交。**无需重启**（新增函数运行中服务不调用；okr_status 独立进程下次运行生效）。
+- **凭据**：`app/core/db_utils.py`（仅新增函数）＋`scripts/okr_status.py`＋`tests/test_perf_where.py`（新4例）＋新增 `docs/debates/DEB-20261211-arch-batch-a1-a2-a3-design.md`（279行设计＋§7.1 实施记录，共288行）＋survey DEB §5.3 勘误注＋本条；他人 WIP 未碰；零 config/cron/env/unit/注册表改动、零重启、零推送、零交易 DB 写。
+- **验证**：`PYTHONPATH=. ./venv/bin/python -m pytest tests/test_perf_where.py tests/test_era_caliber.py -q`＝8 passed；双跑对拍命令见 DEB-20261211 §7.1；kimi 逐条 CONFIRMED（alias 未伤字面值/5处 placement/fail-open/无夹带）。验证过程自纠一处假差异（谓词误拼 GROUP BY 后）已落档。
+- **未验证/待裁**：设计稿 §5 全部 H 假设未验；**§6 五裁决点待用户**——①A1 迁出 vs 并入 Hermes（P0 职责去重表先行）②A1 内存载体形态（v1 直写须 H-A1-1 探针）③A2 批0 余点 2/5/3/4 排序逐点批④A3-2 Option 0（推荐不动）vs Option 1 隔离⑤A3-1 E1 收窗/E2 写侧压缩分批（E1 须先过六面＋第七面零引用审计）。A1-P5 并发闸与 S1 遗留 06:38 内存观测合并为一次观测批。回滚＝git checkout 两文件（零重启）。**最后更新：2026-12-11。**
+
 ## 2026-12-11 · 【用户「除了S2，其他的我授权执行」】第二批 app/ 落地：D4 影子IO工程项＋D2/D3 影子仪器（已重启生效，仪器默认关）
 
 - **结论**：**D4** late_fill 尾读改整文件严格 decode（kimi 首轮字节窗方案 REFUTED——跨块 UTF-8/窗前坏字节分叉，已修；真实 6.8MB 320→220ms）＋三影子账本去重缓存（原每次 append 全文 json 扫描→sha256 内容哈希双校验；kimi 首轮尺寸校验等长重写绕过 REFUTED 已修；5000 行账本 34.7→7.9ms/append）；声明性差异仅坏行告警全量计数（判定/落盘字节不变）。**D2/D3** record-only 影子仪器已部署**默认关**：`ENTRY_CONFIRM_QUOTE_PATH_SHADOW=1` 对照廉价报价 vs full-context（30s 节流）、`FULL_CONTEXT_REUSE_SHADOW=1` 记同标的 15s 窗重算——主判定仍走原路径，**生产路径切换须等价窗结算后另批＋用户裁**；激活 env 属运维操作另批（建议 D2 先开 ≥3 ET 日）。db_pool 热路径/TwelveData 单例未做（连接生命周期/限流语义须专项设计）。
