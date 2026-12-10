@@ -8,7 +8,8 @@ import ast
 import importlib.util
 import pathlib
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -29,7 +30,7 @@ probe = _load()
 
 
 def _et(y, m, d, hh, mm):
-    return datetime(y, m, d, hh, mm, tzinfo=timezone(timedelta(hours=-4)))
+    return datetime(y, m, d, hh, mm, tzinfo=ZoneInfo("America/New_York"))
 
 
 # ── 时段窗 ──────────────────────────────────────────────────────────────

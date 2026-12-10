@@ -6,7 +6,8 @@ import importlib.util
 import argparse
 import json
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 
@@ -34,7 +35,7 @@ def test_select_fresh_candidates_filters_skip_and_caps_count():
 
 
 def test_load_fresh_scan_requires_premarket_and_freshness(tmp_path):
-    now = datetime.now(timezone(timedelta(hours=-4)))
+    now = datetime.now(ZoneInfo("America/New_York"))  # DST 自适真实 ET (2026-12-10 棘轮扩围批: 固定 −4/−5 假钟清零)
     stamp = (now - timedelta(minutes=5)).isoformat()
     path = tmp_path / "scan.jsonl"
     path.write_text(json.dumps({

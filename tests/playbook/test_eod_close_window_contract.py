@@ -6,13 +6,14 @@ SL/TP/时间/因子规则整行跳过 (零保护) 直到人工释放。
 
 本守卫只决定"是否把腿交给券商": 不可成交窗口 / 收盘后新建仓 ⇒ 延后 (不建意图)。
 """
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import app.playbook.pipeline_parts.overnight_cleanup as oc
 from app.core.scheduler_triggers import MarketPhase
 
-ET = timezone(timedelta(hours=-4))  # 10 月 EDT, 固定偏移仅用于构造测试时刻
+ET = ZoneInfo("America/New_York")  # 10 月 EDT; ZoneInfo 按日期自适 DST (2026-12-10 替代固定偏移)
 
 
 def _et(hour, minute, day=21, month=10, year=2026):

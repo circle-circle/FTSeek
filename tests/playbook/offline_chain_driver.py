@@ -30,14 +30,15 @@ import socket
 import sqlite3
 import subprocess
 import sys
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-ET = timezone(timedelta(hours=-4))
+ET = ZoneInfo("America/New_York")  # DST 自适真实 ET (2026-12-10 棘轮扩围批: 固定 −4/−5 假钟清零)
 PRODUCTION_DB = str((ROOT / "data" / "ftseek_us.db").resolve())
 LIVE_DB = str((ROOT / "data" / "ftseek_us_live.db").resolve())
 # 证据文件写在 workdir 之外 (--out 由调用方指定) ⇒ 用**未加守卫**的原始 open,

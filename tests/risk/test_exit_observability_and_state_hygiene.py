@@ -22,6 +22,7 @@ R4 trail_state 跨仓污染:
 """
 import logging
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from types import SimpleNamespace
 
 import pandas as pd
@@ -291,7 +292,7 @@ class TestMuCloseCaseWithProductionCostModel:
 
 
 class TestStaleTrailStateGuard:
-    _ET = timezone(timedelta(hours=-5))
+    _ET = ZoneInfo("America/New_York")  # DST 自适真实 ET (2026-12-10 棘轮扩围批: 固定 −4/−5 假钟清零)
 
     def test_mu_june_residue_is_rejected(self):
         """实盘病灶: 六月存储态 vs 11-18 入场的仓 ⇒ 判陈旧。"""

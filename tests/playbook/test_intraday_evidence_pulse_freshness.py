@@ -26,7 +26,8 @@
 (conftest 提示的修法 (a): "把写入路径参数化, 测试传 tmp_path")。
 """
 import json
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -63,7 +64,7 @@ def _freeze_now_et(monkeypatch):
     单 patch 它冻不住时钟 (取到的仍是真实当前时刻); 故同时把模块级 `datetime`
     换成带冻结 `now()` 的替身。这是测试侧替身, 不改生产语义。
     """
-    et = timezone(timedelta(hours=-4))
+    et = ZoneInfo("America/New_York")  # DST 自适真实 ET (2026-12-10 棘轮扩围批: 固定 −4/−5 假钟清零)
     frozen = datetime(2026, 9, 14, 11, 0, tzinfo=et)
 
     class _FrozenDT:

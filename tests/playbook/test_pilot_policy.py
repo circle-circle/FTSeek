@@ -1,3 +1,5 @@
+from zoneinfo import ZoneInfo
+
 import pytest
 
 from app.playbook.pilot_policy import (
@@ -204,9 +206,9 @@ def test_rebalance_day_calendar_failure_is_observable_not_silent(monkeypatch, ca
 
 
 def test_exit_priority_gap_sl_and_max_hold():
-    from datetime import date, datetime, timedelta, timezone
+    from datetime import date, datetime, timedelta
 
-    et = timezone(timedelta(hours=-5))
+    et = ZoneInfo("America/New_York")
     now = datetime(2026, 11, 16, 10, 0, tzinfo=et)
     entry_time = "2026-11-13T10:00:00-05:00"
     assert check_mom_exit("LONG", 100.0, 94.0, 97.0, entry_time, now)[0] == "OVERNIGHT_GAP_STOP"
@@ -224,9 +226,9 @@ def test_exit_priority_gap_sl_and_max_hold():
 
 def test_exit_with_missing_entry_time_never_fakes_max_hold(caplog):
     """P0: entry_time 缺失/非法不得伪造 MAX_HOLD 立即错误平仓。"""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    et = timezone(timedelta(hours=-5))
+    et = ZoneInfo("America/New_York")
     # 时间过去很久也不得按 MAX_HOLD 退 — 时间型退出缺证据 → 本轮不判定
     now = datetime(2027, 3, 1, 10, 0, tzinfo=et)
     with caplog.at_level("ERROR", logger="app.playbook.pilot_policy"):
@@ -240,9 +242,9 @@ def test_exit_with_missing_entry_time_never_fakes_max_hold(caplog):
 
 
 def test_invalid_entry_time_error_is_deduped_per_day(caplog):
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    now = datetime(2026, 11, 16, 10, 0, tzinfo=timezone(timedelta(hours=-5)))
+    now = datetime(2026, 11, 16, 10, 0, tzinfo=ZoneInfo("America/New_York"))
     with caplog.at_level("ERROR", logger="app.playbook.pilot_policy"):
         check_mom_exit("LONG", 100.0, 101.0, 97.0, "", now)
         check_mom_exit("LONG", 100.0, 101.0, 97.0, "", now)
@@ -254,9 +256,9 @@ def test_invalid_entry_time_error_is_deduped_per_day(caplog):
 
 def test_exit_entry_time_naive_aware_combinations():
     """naive entry + aware now / aware entry + naive now 都要能算 entry_day。"""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    et = timezone(timedelta(hours=-5))
+    et = ZoneInfo("America/New_York")
     aware_now = datetime(2026, 11, 16, 10, 0, tzinfo=et)
     naive_now = datetime(2026, 11, 16, 10, 0)
 
@@ -308,11 +310,11 @@ def test_budget_includes_global_buying_power_cap():
 
 
 def test_entry_window_boundaries_and_kill_switch_does_not_change_exit_policy(monkeypatch):
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     from app.playbook import pilot_policy
 
-    et = timezone(timedelta(hours=-5))
+    et = ZoneInfo("America/New_York")
     assert not pilot_policy.in_entry_window(datetime(2026, 11, 13, 9, 49, tzinfo=et))
     assert pilot_policy.in_entry_window(datetime(2026, 11, 13, 9, 50, tzinfo=et))
     assert pilot_policy.in_entry_window(datetime(2026, 11, 13, 13, 59, tzinfo=et))

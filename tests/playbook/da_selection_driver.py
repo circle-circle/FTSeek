@@ -20,11 +20,12 @@ import os
 import re
 import sys
 import types
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 SKILL = "/root/.hermes/skills/deep-stock-analysis/scripts"
 REPO = "/opt/ftseek/FTSeek-US"
-ET = timezone(timedelta(hours=-4))
+ET = ZoneInfo("America/New_York")  # DST 自适真实 ET (2026-12-10 棘轮扩围批: 固定 −4/−5 假钟清零)
 NOW = datetime.now(ET)
 TODAY = NOW.date()
 
@@ -391,7 +392,12 @@ def _ue_feed():
 
     def rec(window, age_min, surfaced, status="complete", rtype="scan"):
         stamp = (NOW - timedelta(minutes=age_min)).isoformat()
-        return {"type": rtype, "date": (NOW - timedelta(minutes=age_min)).strftime("%Y-%m-%d"),
+        # date 钉 TODAY (与下方 fresh_event 同口径): 批次"交易日"标签须等于校验端 today_et,
+        #   不可从 NOW−age_min 反推 —— 真实 ET 午夜后 age_min 分钟内, 减龄跨回昨日
+        #   ⇒ date≠today 被 latest_valid_batch 拒 (no_da_feed_attempt)。时间戳仍带真实
+        #   年龄 (age/未来/naive 校验照旧), 仅日期标签锚定当日。固定 −4 假钟曾以 +1h
+        #   提前掩盖此洞 (2026-12-10 棘轮扩围批改真 ET 后暴露, 根因在夹具而非时钟)。
+        return {"type": rtype, "date": TODAY.isoformat(),
                 "scanned_at": stamp, "started_at": stamp, "scan_window": window,
                 "batch_id": f"UE:{window}:{age_min}", "batch_status": status,
                 "surfaced": surfaced}

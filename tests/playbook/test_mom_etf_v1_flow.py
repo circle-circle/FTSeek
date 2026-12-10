@@ -4,6 +4,7 @@ import json
 import logging
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import pytest
@@ -115,7 +116,7 @@ def _patch_writer(monkeypatch, db, asof="2026-11-12"):
     ])
     monkeypatch.setattr(writer, "build_instruction", lambda candidate, trade_date: _writer_instruction())
     monkeypatch.setattr("app.utils.timezone.now_et", lambda: datetime(
-        2026, 11, 13, 9, 35, tzinfo=timezone(timedelta(hours=-5))))
+        2026, 11, 13, 9, 35, tzinfo=ZoneInfo("America/New_York")))
 
     monkeypatch.setattr("app.playbook.db.route_playbook_db", lambda arm: db)
     return writer
@@ -173,7 +174,7 @@ def test_writer_calendar_failure_is_fail_closed_not_no_op(monkeypatch, capsys):
 def test_writer_after_entry_open_is_no_op_not_late_entry(monkeypatch, capsys):
     writer = _patch_writer(monkeypatch, object())
     monkeypatch.setattr("app.utils.timezone.now_et", lambda: datetime(
-        2026, 7, 13, 10, 35, tzinfo=timezone(timedelta(hours=-4))))
+        2026, 7, 13, 10, 35, tzinfo=ZoneInfo("America/New_York")))
     assert writer.main() == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "fail_closed"
@@ -221,7 +222,7 @@ def _run_auto_execute(monkeypatch, instruction, now_et_dt, now_sequence=None,
                 return times.pop(0) if len(times) > 1 else times[0]
             return now_et_dt
 
-    et = timezone(timedelta(hours=-5))
+    et = ZoneInfo("America/New_York")
     executed = []
 
     class FakeDB:
@@ -333,7 +334,7 @@ def _run_auto_execute(monkeypatch, instruction, now_et_dt, now_sequence=None,
 
 
 def test_auto_execute_mom_uses_shared_loop_and_v1_geometry(monkeypatch):
-    now = datetime(2026, 11, 13, 10, 0, tzinfo=timezone(timedelta(hours=-5)))
+    now = datetime(2026, 11, 13, 10, 0, tzinfo=ZoneInfo("America/New_York"))
     instruction = {
         "id": 1,
         "decision_id": "MOM-ETF-V1-20261113-US.XLE",
@@ -362,7 +363,7 @@ def test_auto_execute_mom_uses_shared_loop_and_v1_geometry(monkeypatch):
     {"quote_error": RuntimeError("quote feed down")},
 ])
 def test_auto_execute_mom_quote_failure_is_transient_not_fee_skip(monkeypatch, quote_kwargs):
-    now = datetime(2026, 11, 13, 10, 0, tzinfo=timezone(timedelta(hours=-5)))
+    now = datetime(2026, 11, 13, 10, 0, tzinfo=ZoneInfo("America/New_York"))
     instruction = {
         "id": 1,
         "decision_id": "MOM-ETF-V1-20261113-US.XLE",
@@ -382,7 +383,7 @@ def test_auto_execute_mom_quote_failure_is_transient_not_fee_skip(monkeypatch, q
 
 
 def test_auto_execute_mom_stale_quote_is_transient_not_terminal_skip(monkeypatch):
-    now = datetime(2026, 11, 13, 10, 0, tzinfo=timezone(timedelta(hours=-5)))
+    now = datetime(2026, 11, 13, 10, 0, tzinfo=ZoneInfo("America/New_York"))
     instruction = {
         "id": 1, "date": "2026-11-13",
         "decision_id": "MOM-ETF-V1-20261113-US.XLE",
@@ -401,7 +402,7 @@ def test_auto_execute_mom_stale_quote_is_transient_not_terminal_skip(monkeypatch
 
 
 def test_auto_execute_mom_open_slots_pending_exit_defer_then_recover(monkeypatch):
-    now = datetime(2026, 11, 13, 10, 0, tzinfo=timezone(timedelta(hours=-5)))
+    now = datetime(2026, 11, 13, 10, 0, tzinfo=ZoneInfo("America/New_York"))
     instruction = {
         "id": 1, "date": "2026-11-13",
         "decision_id": "MOM-ETF-V1-20261113-US.XLE",
@@ -423,7 +424,7 @@ def test_auto_execute_mom_open_slots_pending_exit_defer_then_recover(monkeypatch
 
 
 def test_auto_execute_mom_expires_after_cutoff(monkeypatch):
-    now = datetime(2026, 11, 13, 14, 1, tzinfo=timezone(timedelta(hours=-5)))
+    now = datetime(2026, 11, 13, 14, 1, tzinfo=ZoneInfo("America/New_York"))
     instruction = {
         "id": 1,
         "decision_id": "MOM-ETF-V1-20261113-US.XLE",
@@ -442,7 +443,7 @@ def test_auto_execute_mom_expires_after_cutoff(monkeypatch):
 
 
 def test_auto_execute_mom_rechecks_cutoff_before_order(monkeypatch):
-    et = timezone(timedelta(hours=-5))
+    et = ZoneInfo("America/New_York")
     start = datetime(2026, 11, 13, 13, 59, tzinfo=et)
     late = datetime(2026, 11, 13, 14, 1, tzinfo=et)
     instruction = {

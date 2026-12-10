@@ -19,7 +19,8 @@
 import json
 import os
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import pytest
@@ -32,7 +33,7 @@ _SRC_GATE = Path(__file__).resolve().parents[1] / "app" / "playbook" / "entry_co
 _SRC_FLOW = (Path(__file__).resolve().parents[1] / "app" / "playbook"
              / "pipeline_parts" / "auto_execute_flow.py")
 _SRC_SCHED = Path(__file__).resolve().parents[1] / "app" / "core" / "scheduler_core.py"
-_ET = timezone(timedelta(hours=-4))
+_ET = ZoneInfo("America/New_York")  # DST 自适真实 ET (2026-12-10 棘轮扩围批: 固定 −4/−5 假钟清零)
 
 
 def _now():

@@ -35,6 +35,7 @@ import re
 import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from unittest.mock import Mock
 
 import pytest
@@ -572,7 +573,7 @@ class TestBorrowRateLoading:
     @pytest.mark.parametrize("asof", [
         datetime(2026, 12, 9, 0, 30, tzinfo=timezone(timedelta(hours=8))),
         datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc),
-        datetime(2026, 12, 8, 11, 30, tzinfo=timezone(timedelta(hours=-5))),
+        datetime(2026, 12, 8, 11, 30, tzinfo=ZoneInfo("America/New_York")),
         datetime(2026, 12, 8, 11, 30),
     ])
     def test_cutoff_and_snapshot_compare_as_et_aware(self, tmp_path, asof):

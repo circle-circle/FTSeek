@@ -20,7 +20,8 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -32,7 +33,7 @@ sys.path.insert(0, str(ROOT))
 DRIVER = ROOT / "tests" / "playbook" / "offline_chain_driver.py"
 PYTHON = sys.executable
 
-ET = timezone(timedelta(hours=-4))
+ET = ZoneInfo("America/New_York")  # DST 自适真实 ET (2026-12-10 棘轮扩围批: 固定 −4/−5 假钟清零)
 
 
 @pytest.fixture(scope="module")

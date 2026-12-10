@@ -19,7 +19,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import pytest
@@ -29,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.playbook import entry_confirm_gate as ecg  # noqa: E402
 from app.playbook.db import PlaybookDB  # noqa: E402
 
-_ET = timezone(timedelta(hours=-4))
+_ET = ZoneInfo("America/New_York")  # DST 自适真实 ET (2026-12-10 棘轮扩围批: 固定 −4/−5 假钟清零)
 _T0 = datetime(2026, 10, 12, 9, 40, 0, tzinfo=_ET)
 _DATE = "2026-10-12"
 

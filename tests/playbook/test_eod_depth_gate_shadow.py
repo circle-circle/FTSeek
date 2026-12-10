@@ -12,7 +12,8 @@
 import json
 import os
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -202,7 +203,7 @@ def test_normalize_matches_executor_single_source():
 def test_earnings_night_field_live_on_production_domain(shadow_tmp, monkeypatch):
     """端到端: 生产真实值域经 emit 落盘后 is_earnings_night 必须为 True。"""
     monkeypatch.setattr("app.playbook.config.get_playbook_config", lambda: _cfg())
-    fixed_now = datetime(2026, 9, 30, 15, 52, tzinfo=timezone(timedelta(hours=-4)))
+    fixed_now = datetime(2026, 9, 30, 15, 52, tzinfo=ZoneInfo("America/New_York"))
     monkeypatch.setattr("app.utils.timezone.now_et", lambda: fixed_now)
     guard = type("Guard", (), {})()
     guard._earnings_symbols = {
@@ -216,7 +217,7 @@ def test_earnings_night_field_live_on_production_domain(shadow_tmp, monkeypatch)
 
 def test_earnings_night_fields_are_record_only(shadow_tmp, monkeypatch):
     monkeypatch.setattr("app.playbook.config.get_playbook_config", lambda: _cfg())
-    fixed_now = datetime(2026, 9, 30, 15, 52, tzinfo=timezone(timedelta(hours=-4)))
+    fixed_now = datetime(2026, 9, 30, 15, 52, tzinfo=ZoneInfo("America/New_York"))
     monkeypatch.setattr("app.utils.timezone.now_et", lambda: fixed_now)
     guard = type("Guard", (), {})()
     guard._earnings_symbols = {

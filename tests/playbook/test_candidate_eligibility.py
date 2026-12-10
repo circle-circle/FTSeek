@@ -29,6 +29,7 @@ import json
 import os
 import sys
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -44,7 +45,7 @@ from app.playbook.candidate_eligibility import (  # noqa: E402
     select_candidates, selection_summary,
 )
 
-ET = timezone(timedelta(hours=-4))
+ET = ZoneInfo("America/New_York")  # DST 自适真实 ET (2026-12-10 棘轮扩围批: 固定 −4/−5 假钟清零)
 NOW = datetime(2026, 9, 11, 10, 0, tzinfo=ET)     # 常规时段观测点 (tz-aware)
 PRE = NOW.replace(hour=7, minute=0)               # 盘前观测点 (04:00-09:30 ET)
 ASOF = "2026-09-11"
