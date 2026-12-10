@@ -71,7 +71,7 @@
 ## 2026-12-10 · 【用户补充 qwen4-max 缓存命中价】0.5 元/百万 Token 已接入日报＋统一调用侧；已部署，未 commit
 
 - **结论**：`qwen4-max` 新增 `cost_cached=0.00007445` USD/千 Token（0.5 元/百万、USD/CNY=6.7156）；计费=`(prompt-cached)×0.001489 + cached×0.00007445 + output×0.004467`。日报与 `app/llm/model_call` 均已接线；其他模型未配置缓存价时行为不变。
-- **凭据**：`config/unified_config.yaml`、`scripts/daily_llm_token_report.py`、`app/llm/model_call.py`、两测试文件；DEB-20261209-nightly §14。基点主提交 `6bb6aafe9`，本缓存补充批**未 commit/push**。
+- **凭据**：`config/unified_config.yaml`、`scripts/daily_llm_token_report.py`、`app/llm/model_call.py`、两测试文件；DEB-20261209-nightly §14。基点主提交 `6bb6aafe9`，本缓存补充批已提交（未 push）。
 - **验证**：聚焦 **45P**；12-09 真实日报分析师 $4.66、全链 $5.11/$5.00=102% 正确超预算；cached>prompt 钳制；12:12 CST 重启 MainPID **339155**、冒烟 **8/8**、journal err0、GOOG7/AAPL7/PDD29 不变。
 - **未验证**：供应商实际账单、缓存命中口径与阶梯/活动价；本地估算不冒充实扣。回滚=还原本批五文件；app 回滚须重启+冒烟。**最后更新：2026-12-10。**
 
