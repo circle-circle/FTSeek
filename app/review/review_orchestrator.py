@@ -540,6 +540,20 @@ class RichContextBuilder:
         """构建逐日性能趋势 (最近 14 天)"""
         # DEB-20260904 #215: 改出场日归集 + 净额口径 (同文件已声明净/出场日口径) —
         # 原按进场日 trade_date 分组 + 毛额 realized_pnl, 与 collector/复盘净额对不上
+        # A2 批0 点3 (2026-12-11, DEB-20261211-arch-batch §2.4/§7.4): era+A9 谓词。
+        # 生产日参数零差 (120 个复盘日核验: 2026-10-02 起逐值全等); 09-16..10-01
+        # 历史重跑会剔 A9 测试批 (预期口径修正, 非当前窗变更)。
+        from app.core.db_utils import perf_where
+        _pw = ""
+        _pc = None
+        try:
+            _pc = sqlite3.connect(self.db_path)
+            _pw = perf_where(_pc)
+        except Exception:
+            _pw = ""  # fail-open 同 a9/era 子谓词取舍
+        finally:
+            if _pc is not None:
+                _pc.close()
         daily = self._query(
             "SELECT substr(exit_time, 1, 10) as trade_date, COUNT(*) as trades, "
             "SUM(CASE WHEN COALESCE(pnl_net, realized_pnl) > 0 THEN 1 ELSE 0 END) as wins, "
@@ -548,7 +562,8 @@ class RichContextBuilder:
             "FROM trade_records WHERE exit_reason IS NOT NULL "
             "AND substr(exit_time, 1, 10) >= date(?, '-14 days') "
             "AND substr(exit_time, 1, 10) <= ? "
-            "GROUP BY substr(exit_time, 1, 10) ORDER BY trade_date",
+            + _pw +
+            " GROUP BY substr(exit_time, 1, 10) ORDER BY trade_date",
             (date, date)
         )
         

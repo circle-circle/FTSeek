@@ -414,3 +414,14 @@ P1：`git checkout app/core/memory_manager.py`＋重启＋冒烟。P2：删 Herm
 
 ### 9.5 A1-P0 结论引用
 §8（general-purpose agent 落档）：H-A1-3 为假——陈旧点非唯一（MemoryManager＋agent_bridge 双单例＋memory_injector 300s TTL）；data/memory/us.json 不存在（仅 ~/.hermes 一份）；lessons 非进程内独有。**A1 迁出实施前 P1 须扩面 agent_bridge，且方向（迁出 vs 并入）仍待用户裁**——本轮不实施 A1 代码。
+
+### 7.4 A2 批0 点3 review_orchestrator._build_performance_trend · 已实施（2026-12-11）
+- 改动：14 日出场日趋势查询加 `perf_where(conn)`（probe 连接取谓词即关，fail-open except→""）；谓词在 GROUP BY 前；SELECT/参数序/输出键零改动。
+- 零差门（生产参数＝当日）：SQL 级 **120 个复盘日**核验，2026-10-02 起逐值全等；差异仅 09-16..10-01（A9 测试批期，例 09-17 19笔/−659.49→12笔/−10.63）。功能双跑（importlib 原版/新版同 db_path）5 当前窗日期全等、09-20 历史差如预期（16→14 笔 pnl 不变＝测试批 pnl 0）。
+- **历史重跑注记**：09-16..10-01 的复盘重跑读数会变（A9 预期口径修正）；如需该期双口径并列属批1 另裁。
+- 测试：tests/test_performance_trend_perf_where.py 3 例（含 kimi 低危修复钉死：perf_where 异常时 probe 连接 finally 关闭＋fail-open）＋test_daily_review.py＋tests/review/＝676 passed 1 skipped。
+- 部署：**已重启 2026-12-11 06:50 CST，MainPID 481805，冒烟 8/8，journal 0 Traceback/CRITICAL，持仓 AAPL7/PDD29 不变**（MPC10 已于重启前正常平仓）；重启前核在途出场 0、app/ 仅本文件。kimi 审查 verdict＝可重启上线（低危已修）。回滚＝git checkout 该文件＋重启＋冒烟。
+
+### 7.5 A2 批0 点4 llm_validator · 核验后降级批2（2026-12-11，未实施）
+- 实测：最近 5 笔查询全量 **220 symbol** 核验，**25 个旧票有差**（AEHL/BIDU/CTNT/DIA/IWM 等 era 前整段被剔，如 AEHL 2→0）；活跃 12 票零差。
+- 按 H-A2-1 门「有差⇒降级」：prompt 输入属批2（LLM 输入变化＝行为相邻），须影子双跑 ≥5 ET 日（A5）＋用户裁。llm_validator.py 零改动。

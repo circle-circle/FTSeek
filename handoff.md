@@ -71,6 +71,13 @@
 
 ---
 
+## 2026-12-11 · 【用户「按建议检查合理性执行优化落地」】A2 点3 复盘趋势 era+A9 接线已重启生效＋点4 核验降级批2
+
+- **结论**：**点3** RichContextBuilder._build_performance_trend（14日出场日趋势，复盘 prompt 输入）加 perf_where 谓词：SQL 级 **120 复盘日**核验 2026-10-02 起逐值全等（差异仅 09-16..10-01 A9 测试批期＝预期口径修正，历史重跑注记落档）；功能双跑 5 当前窗日期全等；kimi 低危（probe 异常未关连接）已修 finally＋测试钉死；3+676 测试绿。**点4** llm_validator 最近5笔查询全量 220 symbol 核验 **25 旧票有差**（era 前整段被剔）⇒ 按 H-A2-1 门**降级批2**（prompt 影子先行 ≥5 ET 日＋用户裁），零改动。
+- **凭据**：`app/review/review_orchestrator.py`＋`tests/test_performance_trend_perf_where.py`（新3例）＋DEB-20261211 §7.4/7.5＋本条；**重启 2026-12-11 06:50 CST MainPID 481805、冒烟 8/8、journal 0 Traceback/CRITICAL、AAPL7/PDD29 不变**（MPC10 重启前正常平仓）；重启前核在途出场 0、app/ 仅本文件；他人 WIP 未碰。
+- **验证**：`PYTHONPATH=. ./venv/bin/python -m pytest tests/test_performance_trend_perf_where.py tests/test_daily_review.py tests/review/ -q`＝676+3 绿；kimi 逐条 CONFIRMED（拼接/参数序/仅复盘 prompt 消费/llm_validator 零 diff）。
+- **未验证/待裁**：复盘自然窗（今晚 ET 16:00+ 日报趋势腿）；A2 批1（exit_scorecard 双口径）/批2（llm_validator 等 prompt 块影子）待裁；A1 方向＋P1 扩面＋P5 内存帽待裁（H-A1-1=TRUE 已探明，节流剧烈须留余量）；D2/D3 仪器激活待裁；E2 写侧压缩另批。回滚＝git checkout 该文件＋重启＋冒烟。**最后更新：2026-12-11。**
+
 ## 2026-12-11 · 【用户「按建议检查合理性执行优化落地」】A2 点5 净标签修复＋点2 核验降级批1＋A3-E1 收窗实跑（七面审计过）＋H-A1-1 探针 TRUE＋A3-2 关闭
 
 - **结论**：**A2 点5** first_night_gate_report "净PnL"标签从毛额改 net_basis 合同口径（判据1/4 门用法冻结未动；6 日双跑差额==当日费用合计、非 header 逐字相同；3 测试绿；kimi 可提交）。**A2 点2** exit_scorecard 核验：默认 30d 窗零差但长窗剔污染行（1025→987）⇒ 按 H-A2-1 门**降级批1 未实施**（须双口径并列＋用户裁）。**A3-E1** retention 增 GOOGLE_NEWS_RSS 3d 正文窗：七面零引用审计过（正文活跃消费方=0，UE clue 只读 canonical 且 24h<3d）→实跑 **888 行/436MB 正文清空、16155 行全保留、canonical 51862 不动**；周日 VACUUM 还盘；已清正文不可恢复（授权下执行）。**H-A1-1=TRUE**（glm 探针：v1 memory.high backport 真节流非 OOM，764s 停滞/oom_kill 0；交易 service 设帽须留余量，P5 另裁）。**A3-2 Option 0 关闭**（checkpoint 收益≈0＋假依赖，设计推荐）。**A1-P0 去重表落档 §8**：H-A1-3 为假（陈旧点含 agent_bridge 双单例）、us.json 仅一份、lessons 非独有——A1 方向（迁出 vs 并入）仍待用户裁，本轮零 A1 代码。
