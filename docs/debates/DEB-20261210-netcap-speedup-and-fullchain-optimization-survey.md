@@ -166,3 +166,26 @@ P1 EntryContextBatch／P2 指令状态遥测／RFC-226 冷票分流／provider �
 - **已部署**：2026-12-11 00:57 CST `systemctl restart ftseek-us`→MainPID **444050**、冒烟 **8/8**、journal 0 Traceback/CRITICAL、3 笔 SIM 持仓不变；重启前核在途出场 0、app/ 仅本批 6 文件；kimi 复审 verdict＝代码可过重启门（测试夹具修正已采纳：竞态先热缓存/64KB 精确压界/计数 19）。
 - 回滚＝git checkout 六文件＋重启＋冒烟；仪器单独回滚＝env 置 0（无需重启）。
 - 未验证：D4 自然窗（late-fill 补录/影子 append 事件）；D2/D3 仪器激活后的等价窗样本（激活另批）。
+## 12. 测试完整性批＋D1 后半仪器激活（2026-12-11，用户「从顶级工程架构及项目真正受益角度继续优化修复」）
+
+### 12.1 既存 3 失败归因修复（tests-only，414 全绿）
+- `tests/risk/test_pre_trade_check.py` 两测试随真实市况红绿：P1 SPY/VIX 门读 live SPY MA200（当前 SPY<MA200 → LONG 被拦），与既有 PDT stub 同型病灶（测试未密封活状态）。修＝autouse stub MarketStateChecker（多头友好市况），只测信号层逻辑。
+- `tests/risk/test_r1_r5_entry_gate_contracts.py::TestR1SymbolLock` 并发测试写于账户级 sim_entry_account_guard（审计批次2）之前，第二笔被 account_busy 先拒、SymbolLock 层测不到。修＝类级 autouse stub 外层 guard 为已持有，保住 R-1 per-symbol 互斥原始意图；账户级串行化另有 sim_entry_budget 测试面。
+- 修后 tests/risk **415 passed**（原 411P/3F，kimi 两轮标记的既存失败清零；含新增 P1_SPY_BEAR 负向门测试）。
+
+### 12.2 生产库写入密封（尺子完整性）
+- 病灶：测试经生产解析缝直写 ftseek_us.db（capital_state/capital_state_history/earnings_calendar）与 trail_state.db（trail_state/trail_state_snapshot）——**污染实盘资金安全状态与移动止损状态**；conftest 库级豁免只计数不拦截（2026-10-26 登记为架构性待办）。
+- 诊断升级：conftest 命中记录补 nodeid（三元组），报告按肇事节点展示（可复跑归因）。
+- 归因（tests/risk 15 次命中）：P16PrevScanPriceUpdated×2（trail_state）、TestPreCloseExit::test_within_window_low_profit_half_exit（capital_state）。
+- 修法：新共享夹具 `tests/helpers/prod_db_seal.py`——sqlite backup API 一致性副本＋重定向全部已知写入解析缝（get_main_db/get_trade_records_db(db_utils+paths)/get_trade_records_db_for_arm/trail_state_store._DB_PATH＋__init__.__defaults__＋_store_instance/earnings_guard.DEFAULT_DB_PATH）；**读见真实数据（语义不变）、写落副本（生产零污染）**。
+- **kimi 审查修复两轮**：①单例双向密封——setup 重置 eg._singleton/pg._guard/cs._capital_instance/_capital_real_instance/tss._store_instance（预热生产单例绕封＋密封期新建单例 undo 后泄漏 tmp 指向两个方向都堵），undo 还原原值；②for_arm 整体替换曾打断「sim 分支动态委托 paths.get_trade_records_db」历史契约（ACB 11 测试实证红）→ 改动态委托。
+- **密封域**：`tests/risk/conftest.py` 模块级 autouse 全域（单例是进程级全局，定点密封随创建顺序漂移归因＝打地鼠；模块级而非会话级防补丁泄漏域外）。三肇事模块 pytestmark 保留作文档。
+- 验证：tests/risk **415 passed**（含新 P1_SPY_BEAR 负向门测试——kimi 指出全仓原无该门用例）＋test_production_data_write_isolation 合跑 424 passed、**生产写入命中归零**（原 15 次）、无跨域干扰。唯一失败 test_early_dead_shadow_has_no_fixture_rows＝**既存生产数据污染**（early_dead 表 1758 行历史测试伪造，守卫如实报红；数据修复须六面审计另批，非本批）。
+- 全量套件归因（12,488 tests，18m49s）：117 failed/12 errors 均既存——pipeline_size_ratchet 3842>3700 为 handoff 在档既存红（并行 hotfix 批引入）；其余簇在本批未触碰文件；本批相关面（risk/仪器/守卫）全绿。豁免清单暂保留（其余测试域命中按同模式逐域推广密封后移除——棘轮纪律）。
+
+### 12.3 D1 后半 ATR 双源影子仪器（已部署已激活）
+- `position_exit_monitor._atr_source_shadow`：env `EXIT_MONITOR_ATR_SOURCE_SHADOW=1` 时对照 router.get_daily_bars(320) 同式 ATR+floor vs SDK 直连值，落 `data/shadow/exit_monitor_atr_source_shadow.jsonl`（diff_bps/n/last_bar），300s 节流，全异常隔离，主 ATR 路径零改动。
+- **激活**：.env.us（本地未跟踪）置 `ENTRY_CONFIRM_QUOTE_PATH_SHADOW=1`＋`EXIT_MONITOR_ATR_SOURCE_SHADOW=1`；重启 2026-12-11 08:02 CST MainPID **491003** 冒烟 **8/8**、AAPL7/PDD29 不变、在途出场 0。D3 仪器保持关（一次一变量，D2/ATR 同属额度链对照）。
+- 等价窗：≥3 ET 日（D2）/≥5 交易日（ATR，行为相邻 A5）结算后，数据源切换另批＋用户裁。回滚＝两键置 0＋重启。
+- 测试：tests/test_atr_source_shadow.py 5 例＋D1 dedup 5＋D2/D3 仪器 7＝17 绿。
+- 注：ATR 仪器在 router 缓存 miss 时会经 provider 消耗历史额度槽（度量代价，窗口有限）；额度耗尽期拒绝请求不耗槽（hotfix ac05dfc32 已证）。

@@ -139,6 +139,20 @@ class TestR1VixGate:
 class TestR1SymbolLock:
     """R-1: per-symbol 互斥, 修 duplicate_position_guard 的 TOCTOU 双开."""
 
+    @pytest.fixture(autouse=True)
+    def _stub_account_guard(self, monkeypatch):
+        """密封账户级 SIM_ENTRY_BUDGET guard (2026-12-11 既存失败归因修复):
+        审计批次2 后 _execute_via_dual_broker 外层先持账户锁, 并发第二笔被
+        account_busy 先拒, SymbolLock 层测不到 (测试写于账户 guard 之前).
+        密封外层为已持有, 保住本类 R-1 per-symbol 互斥的原始测试意图;
+        账户级串行化另有 sim_entry_budget 自己的测试面."""
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _no_guard(target_env="sim"):
+            yield MagicMock(acquired=True)
+        monkeypatch.setattr("app.risk.sim_entry_budget.sim_entry_account_guard", _no_guard)
+
     def test_same_symbol_concurrent_only_one_passes(self, svc):
         entered = []
         release = threading.Event()

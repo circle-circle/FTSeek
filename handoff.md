@@ -71,6 +71,13 @@
 
 ---
 
+## 2026-12-11 · 【用户「从顶级工程架构及项目真正受益角度继续优化修复」】测试完整性批（3既存失败修复＋生产库写入密封归零）＋D1后半ATR双源仪器已激活
+
+- **结论**：**尺子完整性**——①tests/risk 3 既存失败归因修复（pre_trade_check 两测试随真实 SPY<MA200 市况红绿＝P1门未密封，与既有 PDT stub 同型；SymbolLock 并发测试被后加账户级 guard 先拒＝层序变更未跟上），修后 **415 passed**；补 P1_SPY_BEAR 负向门测试（kimi 指出全仓原无该门用例）。②**测试污染实盘 capital_state/trail_state 通道密封**：conftest 命中记录补 nodeid 归因→新共享夹具 prod_db_seal（sqlite backup 一致性副本＋全解析缝重定向＋单例双向密封＋for_arm 动态委托契约），tests/risk 模块级全域 autouse；**生产写入命中 15→0**、读语义不变、无跨域泄漏（kimi 两轮反例修复：单例预热绕封/tmp 泄漏、委托链断裂致 ACB 11 红）。③全量套件 117F/12E 归因＝**既存**（pipeline 棘轮 3842>3700 在档、其余簇未触碰文件；early_dead 1758 行历史污染守卫如实报红，数据修复须六面审计另批）。**额度止血推进**——D1 后半 ATR 双源对照仪器（SDK直连 vs router共享日K，record-only 300s节流）已部署，与 D2 报价对照仪器同批激活（.env.us 本地键，等价窗 ≥3ET日/≥5交易日结算后切换另批＋用户裁）。
+- **凭据**：tests/conftest.py＋tests/risk/{conftest.py(新),test_pre_trade_check,test_r1_r5_entry_gate_contracts,test_exit_geometry_p1_contracts,test_exit_monitor}.py＋tests/helpers/prod_db_seal.py(新)＋tests/test_atr_source_shadow.py(新5例)＋app/risk/position_exit_monitor.py(仅仪器)＋DEB §12＋本条；**重启 2026-12-11 08:02 CST MainPID 491003 冒烟 8/8、AAPL7/PDD29 不变、在途出场 0**；.env.us 未跟踪不提交（激活凭据在本条）；他人 WIP 未碰。
+- **验证**：`PYTHONPATH=. ./venv/bin/python -m pytest tests/risk/ tests/test_production_data_write_isolation.py -q`＝424P/1F（唯一 F＝既存 early_dead 数据污染，**不得宣称组合套件全绿**）；tests/risk 单独 415P 零写入命中；仪器 17P；kimi 复审 CONFIRMED 可提交（预热/重建探针验证 undo 还原）。
+- **未验证/待裁**：D2/ATR 等价窗样本积累中（自然窗待验）；数据源切换须过门另批；其余测试域生产写入按同模式逐域推广（豁免清单棘轮）；early_dead 污染数据修复另批；A1 方向/A2 批1批2/P5 内存帽/E2 压缩仍待裁。回滚＝git checkout 本批文件＋重启＋冒烟；仪器回滚＝.env.us 两键置0＋重启。**最后更新：2026-12-11。**
+
 ## 2026-12-11 · 【用户「按建议检查合理性执行优化落地」】A2 点3 复盘趋势 era+A9 接线已重启生效＋点4 核验降级批2
 
 - **结论**：**点3** RichContextBuilder._build_performance_trend（14日出场日趋势，复盘 prompt 输入）加 perf_where 谓词：SQL 级 **120 复盘日**核验 2026-10-02 起逐值全等（差异仅 09-16..10-01 A9 测试批期＝预期口径修正，历史重跑注记落档）；功能双跑 5 当前窗日期全等；kimi 低危（probe 异常未关连接）已修 finally＋测试钉死；3+676 测试绿。**点4** llm_validator 最近5笔查询全量 220 symbol 核验 **25 旧票有差**（era 前整段被剔）⇒ 按 H-A2-1 门**降级批2**（prompt 影子先行 ≥5 ET 日＋用户裁），零改动。

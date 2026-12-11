@@ -173,7 +173,7 @@ def _guarded_sqlite_connect(*args, **kwargs):
         if action in _SQLITE_WRITE_ACTIONS and not _PROD_DB_WRITE_ALLOWED:
             known = _known_production_write_db(prod)
             if known:
-                _KNOWN_PRODUCTION_WRITE_HITS.append((str(prod), arg1))
+                _KNOWN_PRODUCTION_WRITE_HITS.append((str(prod), arg1, request_id))
                 return _sqlite3_guard.SQLITE_OK
             _PROD_DB_VIOLATIONS.append((request_id, str(prod), action, arg1))
             return _sqlite3_guard.SQLITE_DENY
@@ -629,8 +629,12 @@ def _report_known_production_writes(session):
         if tr is None:
             return
         by_db = {}
-        for db_path, obj in _KNOWN_PRODUCTION_WRITE_HITS:
+        by_node = {}
+        for hit in _KNOWN_PRODUCTION_WRITE_HITS:
+            db_path, obj = hit[0], hit[1]
+            node = hit[2] if len(hit) > 2 else "<unknown>"
             by_db.setdefault(db_path, []).append(obj)
+            by_node.setdefault(node, []).append(f"{Path(db_path).name}:{obj}")
         tr.write_line("")
         tr.write_line("=" * 72)
         tr.write_line(f"ℹ️  已知存量: 生产库在测试中被写入 {len(_KNOWN_PRODUCTION_WRITE_HITS)} 次"
@@ -640,6 +644,8 @@ def _report_known_production_writes(session):
             tables = sorted(set(objs))
             tr.write_line(f"   · {db_path} × {len(objs)} — {reason}")
             tr.write_line(f"     表: {', '.join(tables[:8])}")
+        for node, hits in sorted(by_node.items()):
+            tr.write_line(f"   ▸ {node} × {len(hits)}: {', '.join(sorted(set(hits))[:6])}")
         tr.write_line("   该污染仍在发生, 改造对应写入点后应从此清单移除")
         tr.write_line("=" * 72)
     except Exception:

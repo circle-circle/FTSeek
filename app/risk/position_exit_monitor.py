@@ -2574,6 +2574,7 @@ class ExitMonitor:
                 except Exception as _silent_e:
                     logger.warning(f"[silent_except:position_exit_monitor.py] {_silent_e}")
 
+                self._atr_source_shadow(symbol, atr, len(data))
                 return atr
 
             self._warn_atr_failure(
@@ -2585,6 +2586,60 @@ class ExitMonitor:
             self._warn_atr_failure(symbol, f"日K请求异常 {type(e).__name__}: {e}")
 
         return 0.0
+
+    def _atr_source_shadow(self, symbol: str, atr_sdk: float, n_sdk: int,
+                           _out_path=None) -> None:
+        """D1 后半影子仪器 (2026-12-11, DEB-20261210-netcap-speedup §5.2 D1, record-only).
+
+        EXIT_MONITOR_ATR_SOURCE_SHADOW=1 时对照 router 共享日K路径计算的 ATR 与
+        现行 SDK 直连值, 落 jsonl 供复权/窗口等价窗结算; 默认关=零变更。
+        每标的 300s 节流 (与 _atr_cache TTL 对齐)。任何异常不得影响主判定。
+        切换数据源须等价窗过门后另批 + 用户裁。
+        """
+        try:
+            import os
+            if os.environ.get("EXIT_MONITOR_ATR_SOURCE_SHADOW") != "1":
+                return
+            now = time.time()
+            if not hasattr(self, "_atr_src_shadow_ts"):
+                self._atr_src_shadow_ts = {}
+            if now - self._atr_src_shadow_ts.get(symbol, 0.0) < 300.0:
+                return
+            self._atr_src_shadow_ts[symbol] = now
+            from app.data.market_data_router import get_market_data_router
+            bars = get_market_data_router().get_daily_bars(symbol, count=320)
+            if not bars or len(bars) < 15:
+                return
+            import pandas as pd
+            df = pd.DataFrame(bars)
+            df['prev_close'] = df['close'].shift(1)
+            tr = pd.concat([df['high'] - df['low'],
+                            (df['high'] - df['prev_close']).abs(),
+                            (df['low'] - df['prev_close']).abs()], axis=1).max(axis=1)
+            atr_shared = float(tr.rolling(window=14).mean().iloc[-1])
+            median_tr = float(tr.dropna().median())
+            try:
+                _coef = float((self._load_exit_policy_dict().get("progressive_trailing") or {}).get(
+                    "atr_floor_coef", 0.85))
+            except Exception:
+                _coef = 0.85
+            atr_shared = max(atr_shared, median_tr * _coef)
+            diff_bps = (round((atr_shared - atr_sdk) / atr_sdk * 10000, 3)
+                        if atr_sdk > 0 else None)
+            rec = {"ts": now, "symbol": symbol, "atr_sdk": round(atr_sdk, 6),
+                   "atr_shared": round(atr_shared, 6), "diff_bps": diff_bps,
+                   "n_sdk": n_sdk, "n_shared": len(bars),
+                   "last_bar_shared": str(bars[-1].get("time", ""))[:10]}
+            out = _out_path if _out_path else (
+                BASE_DIR / "data" / "shadow" / "exit_monitor_atr_source_shadow.jsonl")
+            from pathlib import Path as _P
+            out = _P(out)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with out.open("a", encoding="utf-8") as f:
+                import json as _json
+                f.write(_json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
 
     def _get_intraday_range(self, symbol: str) -> float:
         """获取当日盘中极差 (high - low), 用作实时波动底限 (2026-06-07)

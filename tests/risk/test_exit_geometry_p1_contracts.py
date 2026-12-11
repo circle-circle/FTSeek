@@ -15,6 +15,11 @@ import pytest
 from unittest.mock import patch, MagicMock
 
 from app.risk.exit_rules import trailing_stop as ts
+from tests.helpers.prod_db_seal import prod_db_seal  # noqa: F401 (fixture)
+
+# 模块级密封: ExitMonitor() 构造经 earnings_guard/trail_store 直写生产库
+# (2026-12-11 归因), 一致性副本读语义不变、写落副本。
+pytestmark = pytest.mark.usefixtures("prod_db_seal")
 
 
 class FakeGuardian:
