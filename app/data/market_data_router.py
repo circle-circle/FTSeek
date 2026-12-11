@@ -208,6 +208,11 @@ class MarketDataRouter:
         self._providers_close_lock = threading.Lock()
         self._providers_closed = False
 
+        # VIX 取数日志降噪 + 盘前恒等观测 (2026-12-11, record-only)
+        self._vix_log_lock = threading.Lock()
+        self._vix_last_logged: Optional[float] = None
+        self._vix_premarket_stats: Optional[Dict[str, Any]] = None
+
         if not enabled_sources:
             logger.error("[MarketDataRouter] ⚠️ 未配置任何数据源，服务将不可用!")
     
@@ -1138,6 +1143,49 @@ class MarketDataRouter:
 
     # ── VIX / SPY ─────────────────────────────────────────────────
 
+    def _log_vix_fetch(self, vix_est: float, vixy_price: float) -> None:
+        """取数日志降噪 (2026-12-11): 值未变 → DEBUG, 变化才 INFO。
+
+        修前每次取数都打 INFO (prewarm 60s 一腿, 盘前 last_price 恒为昨收 ⇒
+        单日 ~745 行里大量重复同值)。另在 PRE_MARKET 做 record-only 恒等计数,
+        每 60 次 (~1h) 打一条汇总 —— 供"盘前降频"另批裁决取证; 本方法不改取数频率。
+        """
+        lock = getattr(self, "_vix_log_lock", None)
+        if lock is None:  # 绕过 __init__ 的构造路径 (测试 fixture) 也能工作
+            lock = self._vix_log_lock = threading.Lock()
+            self._vix_last_logged = None
+            self._vix_premarket_stats = None
+        with lock:
+            changed = self._vix_last_logged != vix_est
+            self._vix_last_logged = vix_est
+        if changed:
+            logger.info(f"[Router] VIX (Futu VIXY last_price代理): VIXY=${vixy_price:.2f} → VIX≈{vix_est:.2f}")
+        else:
+            logger.debug(f"[Router] VIX 未变 (Futu VIXY last_price代理): VIXY=${vixy_price:.2f} → VIX≈{vix_est:.2f}")
+        try:
+            from app.data.vix_source import (resolve_market_phase,
+                                             is_vixy_proxy_window, is_trading_phase)
+            phase = resolve_market_phase()
+            premarket = is_vixy_proxy_window(phase) and not is_trading_phase(phase)
+        except Exception:
+            return  # 阶段不可用只影响观测计数, 不影响取数/日志主路径
+        with lock:
+            st = self._vix_premarket_stats
+            if not premarket:
+                if st and st["n"]:
+                    logger.info("[VIX 盘前恒等观测] 窗结束 n=%d distinct=%d last=%.2f (record-only)",
+                                st["n"], len(st["distinct"]), st["last"])
+                self._vix_premarket_stats = None
+                return
+            if st is None:
+                st = self._vix_premarket_stats = {"n": 0, "distinct": set(), "last": vix_est}
+            st["n"] += 1
+            st["distinct"].add(vix_est)
+            st["last"] = vix_est
+            if st["n"] % 60 == 0:
+                logger.info("[VIX 盘前恒等观测] n=%d distinct=%d last=%.2f (record-only, 降频另批取证)",
+                            st["n"], len(st["distinct"]), st["last"])
+
     def get_vix(self) -> float:
         """VIX: Alpha Vantage 真实数据 → 默认 20.0 (向后兼容)"""
         vix = self.get_vix_or_none()
@@ -1174,7 +1222,7 @@ class MarketDataRouter:
                             from app.data.vix_source import record_vix_read
                             record_vix_read(vix_est, "vixy_proxy_live",
                                             quote_time=quote.get("update_time"))
-                            logger.info(f"[Router] VIX (Futu VIXY last_price代理): VIXY=${quote['price']:.2f} → VIX≈{vix_est:.2f}")
+                            self._log_vix_fetch(vix_est, float(quote["price"]))
                             return vix_est
             except Exception as e:
                 logger.warning(f"[Router] Futu VIXY 获取失败: {e}")

@@ -773,6 +773,7 @@ class TradingScheduler:
         # ── VIX Monitor 全局初始化 (2026-04-29) ──
         self.vix_monitor = None
         self._last_vix_alert_level = "NORMAL"
+        self._last_vix_logged_level = None  # 2026-12-11 降噪: 级别未变的周期行降 DEBUG
         try:
             from app.risk.vix_monitor import VIXMonitor
             self.vix_monitor = VIXMonitor()
@@ -3041,7 +3042,11 @@ class TradingScheduler:
                     level = vix_data.get("level", "UNKNOWN")
 
                     if vix is not None:
-                        _log_fn = logger.info if self._is_market_open() else logger.debug
+                        # 2026-12-11 降噪: 级别未变 → DEBUG (值的小数点漂移无决策意义,
+                        # 级别/跳变/告警才是事件); 级别变化必打 INFO, 不受开闭市影响。
+                        _level_changed = level != self._last_vix_logged_level
+                        self._last_vix_logged_level = level
+                        _log_fn = logger.info if _level_changed else logger.debug
                         _log_fn("[VIX] 当前值=%.1f | 级别=%s | %s", vix, level, vix_data.get("message", ""))
 
                         # 跳变告警 (2026-11-09): 与级别解耦 —— 崩盘当天 VIX 可能还没

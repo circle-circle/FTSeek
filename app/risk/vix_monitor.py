@@ -51,6 +51,12 @@ CACHE_FILE = CACHE_DIR / "vix_data.json"
 CACHE_TTL_SECONDS = 180
 CACHE_MAX_AGE_SECONDS = 3600  # P0 修复 (2026-05-11): 硬超时 1 小时，超时后返回 None 触发降级
 
+# FRED T-1 锚缓存 (2026-12-11): VIXCLS 是日频序列, _live_estimate 原每 5min 直打
+# FRED (本机不可达时每次 10s 超时×2/轮)。照 market_state.VIX_DAILY_CACHE_TTL_S
+# 先例按 1h 槽位缓存; 失败也冷却 1h 再试。口径不变 (同值同 as_of), 只降取数频率。
+FRED_ANCHOR_TTL_S = 3600
+FRED_ANCHOR_RETRY_S = 3600
+
 # 跳变告警的"今日已告警"状态 (落盘, 重启不重复刷)
 VIX_JUMP_STATE_PATH = Path(__file__).resolve().parents[2] / "data" / "vix_cache" / "vix_jump_state.json"
 
@@ -78,6 +84,11 @@ class VIXMonitor:
         self._consecutive_failures = 0
         self._next_retry_at = 0.0
         self._last_success_time = 0.0
+        # FRED 失败栈降噪 (2026-12-11): 首次失败带全栈, 连续失败只留单行 WARNING
+        self._fred_fail_streak = 0
+        # FRED T-1 锚 1h 槽位 (value, as_of, fetched_at); 失败冷却见 _get_fred_anchor
+        self._fred_anchor = None
+        self._fred_anchor_retry_at = 0.0
         # 观测日 (RFC-190 第三轮): 缓存里的 timestamp 是"写入时刻", 不是"数据观测日"。
         #   FRED VIXCLS 日频, 写入时刻可以是 T-2 收盘之后 ⇒ 读数面只有 timestamp
         #   时无法标注 as-of。这里记录**数据本身的日期**, 取不到则 None (不猜)。
@@ -234,12 +245,44 @@ class VIXMonitor:
             from app.data.fred_series import latest_valid_observation
             as_of, vix = latest_valid_observation(resp.text)
             if as_of is not None and vix is not None and vix > 0:
+                self._fred_fail_streak = 0
                 self._last_as_of = as_of
                 logger.debug("VIX (FRED): %.2f (as of %s)", vix, self._last_as_of)
                 return vix
         except Exception as e:
-            logger.warning("FRED VIX 获取失败: %s", e, exc_info=True)
+            # 失败必须保持 WARNING 可见 (vix_source 失败可见性棘轮); 但连续失败
+            # 不再重复打全栈 —— 首次带栈, 后续单行 (2026-12-11 降噪)。
+            self._fred_fail_streak += 1
+            if self._fred_fail_streak == 1:
+                logger.warning("FRED VIX 获取失败: %s", e, exc_info=True)
+            else:
+                logger.warning("FRED VIX 获取失败 (连续第%d次): %s",
+                               self._fred_fail_streak, e)
         return None
+
+    def _get_fred_anchor(self) -> Optional[float]:
+        """_live_estimate 专用 FRED T-1 锚: 1h 槽位缓存 + 失败冷却 1h。
+
+        日频序列每 5min 重取无信息增量; 缓存命中/失败都如实返回 (不拿陈旧值
+        冒充新锚, 不兜底)。get_vix 主链与 get_term_structure 不走本槽位。
+        """
+        now = time.time()
+        if self._fred_anchor is not None:
+            value, as_of, fetched_at = self._fred_anchor
+            if now - fetched_at < FRED_ANCHOR_TTL_S:
+                self._last_as_of = as_of
+                return value
+        if now < self._fred_anchor_retry_at:
+            logger.debug("[VIX] FRED 锚失败冷却中 (%.0fs 后重试)",
+                         self._fred_anchor_retry_at - now)
+            return None
+        value = self._fetch_vix_fred()
+        if value is not None:
+            self._fred_anchor = (value, self._last_as_of, now)
+            self._fred_anchor_retry_at = 0.0
+        else:
+            self._fred_anchor_retry_at = now + FRED_ANCHOR_RETRY_S
+        return value
 
     def _fetch_vix_alphavantage(self) -> Optional[float]:
         if not self.api_key:
@@ -416,7 +459,7 @@ class VIXMonitor:
         try:
             from app.data.vix_source import fetch_vixy_quote_via_opend, live_vixy_price
             from app.data.vix_estimator import estimate_level, change_pct, describe
-            prev_truth = self._fetch_vix_fred()
+            prev_truth = self._get_fred_anchor()
             prev_as_of = getattr(self, "_last_as_of", None)
             quote = fetch_vixy_quote_via_opend()
             live = live_vixy_price(quote)

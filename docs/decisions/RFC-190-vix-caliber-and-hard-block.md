@@ -259,3 +259,14 @@ DEB §59 的 FRED 最近有效观测、全源 as-of、同日利差、动态经�
 **验证**：原仓严格隔离10文件 **539 passed /43.93s /exit0**，`/tmp/regime-caliber-20261126-k1wfp6l1/final-integrated-v2.log`，受保护边界尝试为空；5保护SHA、7关键AST与5函数 if 序列一致，范围限制见 DEB。Kimi 核心代码只读审查无严重/必须修项，未独立重跑测试。
 
 **状态**：未提交/推送/部署/重启；不改数值、0.85、源优先级、TTL、任何风险/方向门、RFC-216/217 判据或 DA prompt。标签准确不等于代理准确、新鲜或有edge；没有证明利润改善。A2 真值注入、代理标定、换源/阈值及 Phase B 仍需各自证据与授权，不能由本轮代批。
+
+## 14. 第九轮（2026-12-11）：取数频率审计与日志降噪（零口径变更）
+
+用户问「VIX 获取是否过频、有无必要」，实测后按建议动手。完整实证/改动/验证见
+`docs/debates/DEB-20261211-vix-fetch-frequency-and-log-dedup.md`。
+
+- **盘中 60s 不动**：硬拒门（playbook_service→VIXGuard）、regime 仓位乘数、止损 ATR×VIX 缩放三链真实消费盘中值（2026-06-21 修复要保的新鲜度）。
+- **已实施（观测面/频率，非口径）**：①重复成功取数日志降 DEBUG（值/级别变化才 INFO），失败 WARNING 次次可见、全栈只打首次；②`_live_estimate` 的 FRED T-1 锚改 1h 槽位缓存+失败冷却 1h（照 market_state 日频槽位先例；过期/失败如实 None，不拿陈旧值冒充）；③盘前恒等观测 record-only 计数（n/distinct 每小时汇总），**不改频率**。
+- **待另批**：盘前预热 VIX 腿降频（取证条件=完整盘前窗 distinct=1）；改读 `pre_price` 仍属口径变更须本 RFC 裁决。
+- **新观察项（不修）**：本机 FRED 恒不可达 ⇒ 第六轮跳变告警的 prev_truth 结构性 None，跳变告警在本机实际从未触发；锚源替换须另裁。
+- 测试：新增 10 例 + VIX 十文件 120P + router/regime/prewarm 七文件 117P；test_playbook_service 8 红经干净 HEAD worktree 复证为既存红。**未重启未部署**（app/ 有他人 WIP）。

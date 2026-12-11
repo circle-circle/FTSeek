@@ -52,6 +52,7 @@
 """
 import logging
 import os
+import threading
 from contextvars import ContextVar
 from typing import Optional
 
@@ -70,6 +71,24 @@ logger = logging.getLogger(__name__)
 
 # 经验代理系数，不是 ETF 价格与现货指数的恒等关系；误差可双向。
 VIXY_CONTANGO_FACTOR = 0.85
+
+# OpenD 直连取数日志降噪 (2026-12-11): 值未变 → DEBUG, 变化才 INFO。
+# 失败告警不在此列 —— 下方 warning 保持原样 (失败可见性棘轮)。
+_opend_log_lock = threading.Lock()
+_last_logged_opend_vix: Optional[float] = None
+
+
+def _log_opend_vix_read(vix: float, vixy_price: float) -> None:
+    global _last_logged_opend_vix
+    with _opend_log_lock:
+        changed = _last_logged_opend_vix != vix
+        _last_logged_opend_vix = vix
+    if changed:
+        logger.info("[vix_source] VIX (Futu VIXY 实时): VIXY=$%.2f → VIX≈%.2f",
+                    vixy_price, vix)
+    else:
+        logger.debug("[vix_source] VIX 未变 (Futu VIXY 实时): VIXY=$%.2f → VIX≈%.2f",
+                     vixy_price, vix)
 
 
 def vixy_to_vix(vixy_price: Optional[float]) -> Optional[float]:
@@ -255,8 +274,7 @@ def fetch_vixy_via_opend(host: Optional[str] = None,
             vix = vixy_to_vix(snap.iloc[0].get("last_price", 0))
             if vix is None:
                 return None
-            logger.info("[vix_source] VIX (Futu VIXY 实时): VIXY=$%.2f → VIX≈%.2f",
-                        float(snap.iloc[0].get("last_price", 0) or 0), vix)
+            _log_opend_vix_read(vix, float(snap.iloc[0].get("last_price", 0) or 0))
             return vix
         finally:
             try:
