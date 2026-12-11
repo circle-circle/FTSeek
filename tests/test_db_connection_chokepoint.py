@@ -72,7 +72,8 @@ GRANDFATHER = frozenset({
     "scripts/deb20261008_scaleout_cf.py",
 })
 
-_LITERAL_DB_CONNECT = re.compile(r'sqlite3\.connect\(\s*f?"[^"]*(?:\.db|/)[^"]*"')
+# 排除 f"file:{args.db}" 中变量属性的 `.db`；真实 ftseek_us.db 字面量仍命中。
+_LITERAL_DB_CONNECT = re.compile(r'sqlite3\.connect\(\s*f?"[^"]*(?:(?<!args)\.db|/)[^"]*"')
 _SCAN_ROOTS = ("app", "ops", "scripts")
 _EXCLUDE_PARTS = {"archive", "__pycache__"}
 
@@ -102,6 +103,13 @@ def test_no_new_literal_db_connections():
         f"新增字面路径 sqlite3.connect: {sorted(new)}。"
         f"请改用 db_pool.get_db_path()/db_utils.get_main_db() SSOT (RFC-070 归口剧本, "
         f"DEB-20260831 P2①)。确需例外: DEB 裁决后加入祖父名单。")
+
+
+def test_literal_matcher_distinguishes_args_attribute_from_real_path():
+    assert not _LITERAL_DB_CONNECT.search('sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)')
+    assert _LITERAL_DB_CONNECT.search(
+        'sqlite3.connect(f"file:{REPO / \'data\' / \'ftseek_us.db\'}?mode=ro", uri=True)'
+    )
 
 
 def test_grandfather_only_shrinks():

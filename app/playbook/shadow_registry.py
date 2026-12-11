@@ -4905,9 +4905,9 @@ REGISTRY: list[ShadowItem] = [
                             "无结论自动 KILLED, 不 retroactive 延长。即便 PASS 转正/放大须用户另批 + 四锁 + "
                             "EXT 放大另立门 (KR6 是 DA 专用); SIM≠live, 转实盘须明确授权。",
         eval_script="scripts/settle_ext_revival_forward.py",
-        eval_on_demand=True,
+        eval_on_demand=False,
         created="2026-12-03",
-        stale_expected=True,
+        stale_expected=False,
         intent="ext_revival_forward",
         notes="**KR4 临时豁免** (用户 2026-12-03 裁「批临时豁免」): 承认 KR4<=5 早已超编 (~40 活跃, "
               "DEB-20261114-KR4-consolidation §8 24 条 A 类全命中活跃消费方未能退役), 允许本项豁免编额注册; "
@@ -4915,7 +4915,9 @@ REGISTRY: list[ShadowItem] = [
               "RFC-220 §5 (eod_mfe_gate_shadow 已 KILLED 不占编额 + 与 eod_depth_gate 同载体生产消费方, 退役 STOP)。"
               "M2 净+32.72bps 是 SIM 乐观上界 (入场 0% 不利/出场偏有利), M3 实盘保真扣减前不得宣称可转正; "
               "M3 入场追价 bps 专用落库单独批。env 供给恢复 EXT_RESEARCH_ARM_UNTIL+EXT_RESEARCH_SOURCE_UNTIL="
-              "2027-02-28 (新死线不延长旧 11-13 窗), timed 窗起点>=12-08。回滚: 删本条目 + env 死线改回 + 产物留档。",
+              "2027-02-28 (新死线不延长旧 11-13 窗), timed 窗起点>=12-08。"
+              "2026-12-11 整改：系统 cron 07:03 CST 工作日日结，见 CONTROL-LOOP-LEDGER §16；"
+              "回滚: 删本条目 + env 死线改回 + 产物留档。",
     ),
     ShadowItem(
         id="afterhours_da_lane",
@@ -5631,6 +5633,75 @@ REGISTRY: list[ShadowItem] = [
               "判停)。ADR 映射与 app/catalyst/sources/hkex_source.py::HK_STOCK_MAPPING 同源 "
               "(刻意不 import 防新闻面重依赖, parity 契约钉死)。cron fresh-import 无需重启; "
               "本注册表属 app/ 随批重启生效。回滚=删 cron 两行; 产物留档。",
+    ),
+    # ── 2026-12-11 更新闭环整改：已激活的数据源等价仪器补注册；只呈裁，不自动切换 ──
+    ShadowItem(
+        id="exit_monitor_atr_source_equivalence",
+        name="ExitMonitor ATR 双源等价影子 (D1 后半, record-only)",
+        status=ShadowStatus.OBSERVING,
+        description="SDK 直连日K vs MarketDataRouter 共享日K 的同式 ATR+floor 对照。"
+                    "写方 app/risk/position_exit_monitor.py::_atr_source_shadow；OK/ERROR 均落行，"
+                    "记录 last_bar_sdk/shared、same_last_bar、same_bar_count、diff_bps。"
+                    "统一产物=data/shadow/exit_monitor_atr_source_shadow.jsonl；主 ATR 判定零变更。",
+        data_path="data/shadow/exit_monitor_atr_source_shadow.jsonl",
+        config_key=None,
+        min_n=30,
+        count_mode="lines",
+        graduation_criteria="scripts/settle_data_source_equivalence.py 预注册门：>=5 ET 日 ∧ >=30 有效行 ∧ "
+                            "有效覆盖>=95% ∧ 每有效行 same_last_bar=true ∧ same_bar_count=true ∧ "
+                            "|diff_bps| p95<=5。旧行缺 last_bar_sdk/status 不得计有效。全过仅为 "
+                            "ELIGIBLE_FOR_USER_REVIEW；任何生产数据源切换须用户另批，失败/到期不得降门。",
+        eval_script="scripts/settle_data_source_equivalence.py",
+        eval_on_demand=False,
+        created="2026-12-11",
+        no_adjudication_reason="USER_ADJUDICATION: 等价通过只消除工程替代障碍，不自动授权生产切换。",
+        intent="exit_monitor_atr_source_equivalence",
+        notes="真实停采=EXIT_MONITOR_ATR_SOURCE_SHADOW=0 + 重启（env 非 config_key，勿按 config_key 判停）。"
+              "回滚=env 置0+重启；产物留档。2026-12-11 前误写 app/data/shadow 的 8 行迁移后保留为 "
+              "legacy 不对齐样本，不计有效等价窗。日结载体见 CONTROL-LOOP-LEDGER §16。",
+    ),
+    ShadowItem(
+        id="entry_confirm_quote_path_equivalence",
+        name="Entry-confirm 报价路径双源等价影子 (D2, record-only)",
+        status=ShadowStatus.OBSERVING,
+        description="entry-confirm 现行 full-context last vs router.get_quote cheap price 对照；"
+                    "30s/标的节流，记录双报价、diff_bps、legacy_ts/cheap_ts、book_status。"
+                    "主入场确认判定仍走原 full-context，零订单/门槛/尺寸变化。",
+        data_path="data/shadow/entry_confirm_quote_path_shadow.jsonl",
+        config_key=None,
+        min_n=90,
+        count_mode="lines",
+        graduation_criteria="scripts/settle_data_source_equivalence.py 预注册门：>=3 ET 日 ∧ >=90 有效行 ∧ "
+                            "有效覆盖>=95% ∧ 双报价时间可解析且相差<=30s ∧ |diff_bps| p95<=5。"
+                            "全过仅为 ELIGIBLE_FOR_USER_REVIEW；生产报价路径切换须用户另批。",
+        eval_script="scripts/settle_data_source_equivalence.py",
+        eval_on_demand=False,
+        created="2026-12-11",
+        no_adjudication_reason="USER_ADJUDICATION: 等价通过不构成生产路径切换授权。",
+        intent="entry_confirm_quote_path_equivalence",
+        notes="真实停采=ENTRY_CONFIRM_QUOTE_PATH_SHADOW=0 + 重启；产物留档。无入场确认事件时 NO_DATA "
+              "不等于通过；异常由写方日志/等价日结 invalid_n 披露。日结载体见 CONTROL-LOOP-LEDGER §16。",
+    ),
+    ShadowItem(
+        id="night_slot_memory_observer",
+        name="夜间 settler 并发窗内存观测 (A1-P5, PERMANENT_MEASURE)",
+        status=ShadowStatus.OBSERVING,
+        description="06:28–06:46 CST 每30s采集宿主可用内存、服务 VmRSS/VmSwap/VmHWM/"
+                    "MemoryCurrent 与实际 settler RSS。OK/失败均带 errors/sample_ok，"
+                    "heavy_empty 不等于无负载；供 P5 内存帽/并发闸人工裁决，不驱动交易。",
+        data_path="data/shadow/night_slot_memory_observer.jsonl",
+        config_key=None,
+        min_n=90,
+        count_mode="lines",
+        graduation_criteria="PERMANENT_MEASURE：至少3个自然采集日供 A1-P5 设计复核；无自动内存帽/"
+                            "并发闸/交易行为变更。零样本或关键样本失败 rc1；缺失/超龄由注册表检查披露。",
+        eval_script="scripts/night_slot_memory_observer.py",
+        eval_on_demand=False,
+        created="2026-12-11",
+        no_adjudication_reason="PERMANENT_MEASURE: 仅资源观测，任何 P5 生产限制须另批。",
+        intent="night_slot_memory_observation",
+        notes="真实停采=删 CONTROL-LOOP-LEDGER §16 对应 cron 行；产物留档。timeout1200，"
+              "错误详见每行 errors 与 logs/night_slot_memory_observer.log。",
     ),
 ]
 

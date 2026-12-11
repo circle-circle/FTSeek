@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import sqlite3
 import zlib
@@ -19,6 +20,7 @@ from app.event_stream.models import CanonicalEvent, RawEvent
 # 不动); 压缩只动 raw_artifact 列。回滚 = EVENT_STREAM_COMPRESS=0 (写侧停压) +
 # 回填脚本 --decompress (无损可逆, 逐行 payload_hash 校验)。
 _COMPRESS_PREFIX = "z64:"
+logger = logging.getLogger(__name__)
 
 
 def compress_enabled() -> bool:
@@ -35,7 +37,8 @@ def encode_artifact(text: str) -> str:
             decode_artifact(text)
             return text  # 真已压缩 → 幂等
         except Exception:
-            pass  # 明文恰以 z64: 开头 → 正常压缩
+            # 明文恰好带前缀是预期兼容分支，但必须留痕，不能新增静默吞异常。
+            logger.warning("raw_artifact 的 z64 前缀无法解码，按明文重新压缩", exc_info=True)
     if not compress_enabled():
         return text
     return _COMPRESS_PREFIX + base64.b64encode(zlib.compress(text.encode("utf-8"), 6)).decode("ascii")

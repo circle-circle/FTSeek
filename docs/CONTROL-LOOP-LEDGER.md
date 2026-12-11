@@ -456,3 +456,13 @@ cohort 窗 — 全窗已不可逆有 4 个哈希, 按全窗字面判必 BROKEN; 
 |---|---|---|
 | `refresh_daily_bars.py`＋`app/data/{daily_bar_cohort,kline_error_policy}.py` | 中环数据生产·quota分类与优先级刷新 | 同一错误策略供provider/refresh使用；quota=7日历史额度，瞬时窗口满/频率高=transient。刷新顺序=POSITION→MANUAL→未过期PLAN/SCAN/INTRADAY→其他研究/基准票；冷票仍保留不删除。活池坏→字母序+warning栈。quota当夜不重试；pangan step0走同一`--cron`门并显式传PYTHONPATH。失效=配额未恢复仍DEGRADED，不宣称成功；当前每日404全量与租约容量仍待后续。 |
 | `futu_lv3_provider.py::get_daily_kline`＋`data_freshness_watchdog.py` D5 | 快环读取/监控·真实错误与逐票覆盖 | provider取第二返回值data作错误正文（第三=page_req_key）；quota取消2s退避/第二请求，其他错误保留有界重试。D5 required=POSITION+MANUAL+有效计划，双存储逐票last_bar；latest原子写、dry不覆盖；配额/坏池/全存储坏JSON显式DEGRADED，状态变化才走hub推送。13:05 CST主服务重启MainPID185097、冒烟8/8、持仓不变。证据=DEB §11–13。 |
+
+## 16. 2026-12-11 更新闭环整改：观测与只读结算载体（用户「按照建议执行补充优化完善」）
+
+| 载体 | 层级/角色 | 给定值与失效模式 |
+|---|---|---|
+| `crontab-night-slot-memory-observer` → `scripts/night_slot_memory_observer.py` | 元环·06:28–06:46 settler 并发窗内存观测 | 系统 crontab `28 6 * * 2-6`，timeout 1200；宿主 Mem.available + 服务 VmRSS/VmSwap/VmHWM/MemoryCurrent + 实际窗内 settler RSS 落 `data/shadow/night_slot_memory_observer.jsonl`。`HEAVY` 对齐 06:25–06:44 实际任务；`/proc`、systemctl、free、写盘失败均留 errors，host/服务关键字段缺失标 `sample_ok=false`；零写入或关键样本失败 rc1，`heavy_empty` 只作哨兵不冒充无负载。零订单/零交易 DB 写/零推送。回滚=删 cron 行，历史产物留档。 |
+| `crontab-ext-revival-forward-settle` → `scripts/settle_ext_revival_forward.py` | 中环·RFC-220 EXT 盘前新前瞻日结 | 系统 crontab `3 7 * * 2-6`（CST=ET 18:03 冬令时，收盘后，避开 06:30–06:44 settler 簇），flock+timeout 300；三库不碰，仅交易库 mode=ro，原子覆盖 `data/shadow/ext_revival_forward_latest.json`。预注册人群/样本门/2027-02-28 死线逐字不动；无自动复活/放大/REAL。失效=DB/产物异常非零且日志可见；陈旧不再由 `stale_expected` 隐藏。回滚=删 cron 行，恢复按需人工结算须另写明确机械点。 |
+| `crontab-data-source-equivalence-settle` → `scripts/settle_data_source_equivalence.py` | 中环·D1 ATR 与 D2 quote-path 双源等价日结 | 系统 crontab `5 7 * * 2-6`，flock+timeout 120；只读两份 JSONL，原子覆盖 `data/shadow/data_source_equivalence_latest.json`。ATR 门=5 ET 日/30 有效/覆盖95%/last-bar+bar-count 对齐/p95≤5bps；D2 门=3 ET 日/90 有效/覆盖95%/双报价时差≤30s/p95≤5bps。NO_DATA 不是 PASS；ELIGIBLE_FOR_USER_REVIEW 也只呈裁，绝不自动切源。零 DB/订单/config 写。回滚=删 cron 行，采集开关另行关闭。 |
+
+证据：`DEB-20261211-update-optimization-closure-review.md` 及其实施追加节；守卫 `tests/test_control_loop_ledger.py`、`tests/test_data_source_equivalence.py`、`tests/test_night_slot_memory_observer.py`。
