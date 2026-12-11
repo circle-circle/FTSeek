@@ -1,6 +1,6 @@
-# DEB-20261211 · VIX 取数频率审计与日志降噪批(①②已实施 / ③record-only 观测中)
+# DEB-20261211 · VIX 取数频率审计与日志降噪批(①②已部署 / ③record-only 观测中)
 
-- 状态: ①②③代码已提交,**未重启未部署**(app/ 有他人 WIP,重启前核不过);③降频切换另批
+- 状态: ①②③代码已提交并**已重启部署**(用户裁「照重启,含他人WIP」);③降频切换另批
 - 裁决入口: 用户 2026-12-11「按建议动手」(本会话);口径问题挂 RFC-190(见其 §14)
 - 关联: RFC-190-vix-caliber-and-hard-block、DEB-20260914(VIX 单一真源)、2026-11-03 全链审计 P0-2(market_state 60s/30min 分档先例)
 
@@ -40,11 +40,13 @@ fail-close 语义、`vix_data.json` 的 vix/source/as_of 字段、任何下单/�
 - 新增 `tests/test_vix_log_dedup_and_fred_anchor.py` 10 例(降噪/失败可见性/锚 TTL/失败冷却/无陈旧兜底/盘前计数)。
 - 复跑:VIX 十文件 **120 passed**;router/regime/prewarm 七文件 **117 passed**;四改动模块 import ok。
 - `tests/test_playbook_service.py` 8 failed 为**既存红**:干净 HEAD worktree 复跑同 8 例失败(TestDirectionGateC,与本批无 import 交集),非本批引入。
-- **未验证**:生产自然窗(未重启);盘前恒等汇总行的自然产出;降噪后日志占比实测。
+- **部署凭据(2026-12-11 19:15 CST)**:用户明确裁决含他人 WIP 重启(entry_confirm_gate/position_exit_monitor/shadow_registry/event_stream store 四文件未提交 WIP 随批加载,其自然窗未验)。`systemctl restart ftseek-us` → MainPID **554492**,启动冒烟 **8/8 exit0**,journal 重启段 error/traceback **0**,持仓 AAPL/PDD 与重启前一致、在途出场 0(exit_ledger 空)。
+- **降噪自然窗初验(19:15–19:18)**:VIX INFO 行恒为 8 条(初始化+首取+首级别),19:16–19:18 两个 prewarm 周期**零重复 INFO**;重启段 FRED 超时 WARNING **0**。
+- **未验证**:完整盘前窗恒等汇总行(首条预期 ~20:15 CST,n=60);他人 WIP 四文件的自然窗行为;降噪后全天日志占比复测。
 
 ## 4. 部署与回滚
 
-- 部署:待 app/ 他人 WIP 落定后 `systemctl restart ftseek-us` + 启动冒烟(军规)。本批不重启。
+- 部署:**已部署**(19:15 CST,MainPID 554492,冒烟 8/8;用户裁含他人 WIP,见 §3 凭据)。
 - 回滚:还原四文件本批 hunk + 删新测试文件;②回滚后 FRED 恢复每 5min 直打(行为回到修前)。
 
 ## 5. 后续批(未授权,不得自动续做)

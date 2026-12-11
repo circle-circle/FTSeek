@@ -269,4 +269,4 @@ DEB §59 的 FRED 最近有效观测、全源 as-of、同日利差、动态经�
 - **已实施（观测面/频率，非口径）**：①重复成功取数日志降 DEBUG（值/级别变化才 INFO），失败 WARNING 次次可见、全栈只打首次；②`_live_estimate` 的 FRED T-1 锚改 1h 槽位缓存+失败冷却 1h（照 market_state 日频槽位先例；过期/失败如实 None，不拿陈旧值冒充）；③盘前恒等观测 record-only 计数（n/distinct 每小时汇总），**不改频率**。
 - **待另批**：盘前预热 VIX 腿降频（取证条件=完整盘前窗 distinct=1）；改读 `pre_price` 仍属口径变更须本 RFC 裁决。
 - **新观察项（不修）**：本机 FRED 恒不可达 ⇒ 第六轮跳变告警的 prev_truth 结构性 None，跳变告警在本机实际从未触发；锚源替换须另裁。
-- 测试：新增 10 例 + VIX 十文件 120P + router/regime/prewarm 七文件 117P；test_playbook_service 8 红经干净 HEAD worktree 复证为既存红。**未重启未部署**（app/ 有他人 WIP）。
+- 测试：新增 10 例 + VIX 十文件 120P + router/regime/prewarm 七文件 117P；test_playbook_service 8 红经干净 HEAD worktree 复证为既存红。**已部署**（19:15 CST 用户裁含他人 WIP 重启，MainPID 554492 冒烟 8/8；降噪初验 19:16–19:18 零重复 INFO、FRED 超时 0；完整盘前恒等窗待验）。
