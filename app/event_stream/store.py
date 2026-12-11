@@ -1,13 +1,51 @@
 from __future__ import annotations
 
+import base64
 import json
+import os
 import sqlite3
+import zlib
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Iterable, List, Optional
 
 from app.event_stream.models import CanonicalEvent, RawEvent
+
+# A3-E2 写侧无损压缩 (2026-12-11, DEB-20261211-arch-batch §3.1, 用户授权).
+# raw_artifact 整份响应体均 ~503KB/行 (GOOGLE RSS), 窗内 636MB。zlib+base64 存
+# `z64:` 前缀 (TEXT 安全, 不改列类型), 实测 ~28% 原大小。读侧按前缀解码, 无前缀
+# fail-open 当纯文本 (旧行/回填前兼容)。payload_hash 仍对**原文**计算 (dedup 基座
+# 不动); 压缩只动 raw_artifact 列。回滚 = EVENT_STREAM_COMPRESS=0 (写侧停压) +
+# 回填脚本 --decompress (无损可逆, 逐行 payload_hash 校验)。
+_COMPRESS_PREFIX = "z64:"
+
+
+def compress_enabled() -> bool:
+    return os.environ.get("EVENT_STREAM_COMPRESS", "1") != "0"
+
+
+def encode_artifact(text: str) -> str:
+    """写侧: 原文 → z64:base64(zlib)。空串原样; 已压缩幂等 (kimi 修复: 明文恰以
+    z64: 开头不得误判已压缩, 须验证可解压才幂等返回)。"""
+    if not text:
+        return text
+    if text.startswith(_COMPRESS_PREFIX):
+        try:
+            decode_artifact(text)
+            return text  # 真已压缩 → 幂等
+        except Exception:
+            pass  # 明文恰以 z64: 开头 → 正常压缩
+    if not compress_enabled():
+        return text
+    return _COMPRESS_PREFIX + base64.b64encode(zlib.compress(text.encode("utf-8"), 6)).decode("ascii")
+
+
+def decode_artifact(stored: str) -> str:
+    """读侧: z64: 前缀 → 解压原文; 无前缀 fail-open 原样返回 (旧行兼容)。"""
+    if not stored or not stored.startswith(_COMPRESS_PREFIX):
+        return stored
+    return zlib.decompress(base64.b64decode(stored[len(_COMPRESS_PREFIX):])).decode("utf-8")
 
 
 class EventStore:
@@ -142,7 +180,7 @@ class EventStore:
                     raw.source_published_at,
                     raw.fetched_at,
                     raw.payload_hash,
-                    raw.raw_artifact,
+                    encode_artifact(raw.raw_artifact),
                     raw.parse_status,
                     raw.error,
                 ),

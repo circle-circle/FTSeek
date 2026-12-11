@@ -11,6 +11,12 @@ from types import SimpleNamespace
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+import pytest  # noqa: E402
+from tests.helpers.prod_db_seal import prod_db_seal  # noqa: F401,E402 (fixture)
+
+# 生产库写入密封 (2026-12-11 全量归因: P1-6cap 经 trail_store 直写生产 trail_state.db)
+pytestmark = pytest.mark.usefixtures("prod_db_seal")
+
 
 # ── P1-13: 期权解锁密码不再硬编码 ────────────────────────────────────────
 

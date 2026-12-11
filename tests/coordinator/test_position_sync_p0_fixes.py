@@ -234,9 +234,14 @@ def test_p0_3_portfolio_drawdown_excludes_ghost_and_pending(monkeypatch):
     assert res is None
 
 
-def test_p0_3_portfolio_drawdown_with_profit_returns_none():
-    """P0-3: 浮盈不应触发 portfolio drawdown."""
+def test_p0_3_portfolio_drawdown_with_profit_returns_none(monkeypatch):
+    """P0-3: 浮盈不应触发 portfolio drawdown.
+
+    2026-12-11 密封修复: 原未 stub capital_safety, 读真实锁存 trip 态
+    (FLAT_ALL) 随生产状态/污染顺序红绿 — 与兄弟测试同型病灶, 补同款 stub."""
     from app.risk.position_exit_monitor import ExitMonitor
+
+    _stub_capital_safety(monkeypatch)
 
     class FakePos:
         symbol = "US.WINNER"; avg_entry_price = 100; size = 10

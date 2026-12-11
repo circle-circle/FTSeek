@@ -6,6 +6,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.helpers.prod_db_seal import prod_db_seal  # noqa: F401 (fixture)
+
+# 生产库写入密封 (2026-12-11 全量归因: 本模块经 pdt_guard 直写生产 pdt_state/pdt_trades)
+pytestmark = pytest.mark.usefixtures("prod_db_seal")
+
 from app.playbook import pipeline
 from app.playbook.db import PlaybookDB
 from app.storage.trade_store import TradeStore

@@ -71,6 +71,13 @@
 
 ---
 
+## 2026-12-11 · 【用户「继续优化可落地方案」】A3-E2 写侧无损压缩已实施（2025行213.7→63.5MB）＋夜间内存观测器已挂 cron＋生产写入密封五域推广归零
+
+- **结论**：**E2** event_stream raw_artifact 中央压缩（store 唯一写入点覆盖 5 源，z64:base64(zlib)，payload_hash/raw_id dedup 基座不动，EVENT_STREAM_COMPRESS=0 回滚开关）＋回填脚本（keyset 分页/逐行 roundtrip+哈希校验/--decompress 无损回滚）：实跑 **2025/2025 零跳过、213.7→63.5MB（29.7%）、15.8s**，行 16176/canonical 全保留，三源抽样 OK，**写侧自然 tick 已验**（00:39UTC 摄取行先于回填已压缩）；文件 733MB 待周日 VACUUM 还盘；交易进程零 import⇒零重启。kimi 三处反例修复（z64: 明文误判/latin-1 哈希回退/limit 精确+noop 单列）各配回归，71 绿。**观测器** night_slot_memory_observer cron `28 6 * * 2-6`（06:28–06:46 每 30s 采样，≥3 自然日供 A1-P5 决策），冒烟 3 样本 OK。**密封推广**：第二轮全量归因 27 次命中→coordinator/execution/web_dashboard 三域 conftest＋playbook compensation/batch_f 定点＝**五域 748 passed 零写入命中**；附带修复 1 未密封测试（drawdown_with_profit 读真实锁存态随污染顺序红绿）。
+- **凭据**：`app/event_stream/store.py`＋`scripts/event_stream_compress_backfill.py`（新）＋`scripts/night_slot_memory_observer.py`（新）＋`tests/test_event_stream_compress.py`（新11例）＋3 域 conftest（新）＋3 测试文件密封/stub＋DEB-20261211 §10＋DEB-20261210 §12.2 推广注＋本条；crontab 备份 /tmp/crontab_backup_*；他人 WIP 未碰；零交易服务重启。
+- **验证**：`PYTHONPATH=. ./venv/bin/python -m pytest tests/test_event_stream_compress.py tests/test_event_stream_retention.py tests/test_event_stream_phase1.py -q`＝71 passed；五域合跑 748 passed 零命中；kimi E2 两轮（三反例修复 CONFIRMED 可提交）＋密封推广审（在途/见更新）。
+- **未验证/待裁**：周日 VACUUM 还盘自然窗；观测器 ≥3 自然日样本；conftest 豁免清单待第三轮全量复核后移除（棘轮）；D2/ATR 等价窗、A1 方向、A2 批1/2、P5 帽值仍待裁/待自然窗。回滚：E2＝env 置0＋--decompress；观测器＝删 cron 行；密封＝git checkout 本批测试文件。**最后更新：2026-12-11。**
+
 ## 2026-12-11 · 【用户「从顶级工程架构及项目真正受益角度继续优化修复」】测试完整性批（3既存失败修复＋生产库写入密封归零）＋D1后半ATR双源仪器已激活
 
 - **结论**：**尺子完整性**——①tests/risk 3 既存失败归因修复（pre_trade_check 两测试随真实 SPY<MA200 市况红绿＝P1门未密封，与既有 PDT stub 同型；SymbolLock 并发测试被后加账户级 guard 先拒＝层序变更未跟上），修后 **415 passed**；补 P1_SPY_BEAR 负向门测试（kimi 指出全仓原无该门用例）。②**测试污染实盘 capital_state/trail_state 通道密封**：conftest 命中记录补 nodeid 归因→新共享夹具 prod_db_seal（sqlite backup 一致性副本＋全解析缝重定向＋单例双向密封＋for_arm 动态委托契约），tests/risk 模块级全域 autouse；**生产写入命中 15→0**、读语义不变、无跨域泄漏（kimi 两轮反例修复：单例预热绕封/tmp 泄漏、委托链断裂致 ACB 11 红）。③全量套件 117F/12E 归因＝**既存**（pipeline 棘轮 3842>3700 在档、其余簇未触碰文件；early_dead 1758 行历史污染守卫如实报红，数据修复须六面审计另批）。**额度止血推进**——D1 后半 ATR 双源对照仪器（SDK直连 vs router共享日K，record-only 300s节流）已部署，与 D2 报价对照仪器同批激活（.env.us 本地键，等价窗 ≥3ET日/≥5交易日结算后切换另批＋用户裁）。

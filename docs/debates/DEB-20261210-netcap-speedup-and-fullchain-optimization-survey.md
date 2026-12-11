@@ -182,6 +182,7 @@ P1 EntryContextBatch／P2 指令状态遥测／RFC-226 冷票分流／provider �
 - **密封域**：`tests/risk/conftest.py` 模块级 autouse 全域（单例是进程级全局，定点密封随创建顺序漂移归因＝打地鼠；模块级而非会话级防补丁泄漏域外）。三肇事模块 pytestmark 保留作文档。
 - 验证：tests/risk **415 passed**（含新 P1_SPY_BEAR 负向门测试——kimi 指出全仓原无该门用例）＋test_production_data_write_isolation 合跑 424 passed、**生产写入命中归零**（原 15 次）、无跨域干扰。唯一失败 test_early_dead_shadow_has_no_fixture_rows＝**既存生产数据污染**（early_dead 表 1758 行历史测试伪造，守卫如实报红；数据修复须六面审计另批，非本批）。
 - 全量套件归因（12,488 tests，18m49s）：117 failed/12 errors 均既存——pipeline_size_ratchet 3842>3700 为 handoff 在档既存红（并行 hotfix 批引入）；其余簇在本批未触碰文件；本批相关面（risk/仪器/守卫）全绿。豁免清单暂保留（其余测试域命中按同模式逐域推广密封后移除——棘轮纪律）。
+- **逐域推广（2026-12-11 第二轮全量归因 27 次命中→0）**：coordinator/execution/web_dashboard 三域 conftest 全域密封＋playbook/test_compensation_entry_repair 与 test_batch_f_contracts 模块级定点（pdt_state/pdt_trades/idempotency_keys/trail_state 写入点全堵）。附带修复 1 个未密封测试（coordinator drawdown_with_profit 读真实锁存 FLAT_ALL 态随污染顺序红绿→补兄弟同款 capital stub）。验证：五域合跑 **748 passed 零写入命中**。conftest 豁免清单待第三轮全量复核确认后移除（棘轮）。
 
 ### 12.3 D1 后半 ATR 双源影子仪器（已部署已激活）
 - `position_exit_monitor._atr_source_shadow`：env `EXIT_MONITOR_ATR_SOURCE_SHADOW=1` 时对照 router.get_daily_bars(320) 同式 ATR+floor vs SDK 直连值，落 `data/shadow/exit_monitor_atr_source_shadow.jsonl`（diff_bps/n/last_bar），300s 节流，全异常隔离，主 ATR 路径零改动。

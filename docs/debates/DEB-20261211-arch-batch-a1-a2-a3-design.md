@@ -425,3 +425,18 @@ P1：`git checkout app/core/memory_manager.py`＋重启＋冒烟。P2：删 Herm
 ### 7.5 A2 批0 点4 llm_validator · 核验后降级批2（2026-12-11，未实施）
 - 实测：最近 5 笔查询全量 **220 symbol** 核验，**25 个旧票有差**（AEHL/BIDU/CTNT/DIA/IWM 等 era 前整段被剔，如 AEHL 2→0）；活跃 12 票零差。
 - 按 H-A2-1 门「有差⇒降级」：prompt 输入属批2（LLM 输入变化＝行为相邻），须影子双跑 ≥5 ET 日（A5）＋用户裁。llm_validator.py 零改动。
+
+## 10. A3-E2 写侧压缩＋夜间观测器 · 已实施（2026-12-11，用户「继续优化可落地方案」）
+
+### 10.1 E2 实施凭据
+- 改动：`app/event_stream/store.py` 中央压缩（唯一写入点 append_raw_event，覆盖全部 5 源）——`encode_artifact`（z64:base64(zlib-6)，空串/已压缩幂等，`EVENT_STREAM_COMPRESS=0` 停压开关）＋`decode_artifact`（无前缀 fail-open 原样，legacy 兼容）；**payload_hash/raw_id 源侧先算不受影响（dedup 基座不动）**。交易进程零 import event_stream（grep 复核）⇒零交易服务重启。
+- 回填：`scripts/event_stream_compress_backfill.py`——keyset 分页（修死循环 bug：跳过行仍匹配 WHERE）、逐行 roundtrip＋payload_hash startswith 校验（兼容 [:20] 截断）才 UPDATE、--decompress 无损回滚、--dry-run/--limit、busy_timeout 30s。
+- 实跑（2026-12-11 08:42 CST）：dry-run 首批 18.2→5.4MB（29.8%）→全量 **2025/2025 转换零跳过、213.7→63.5MB（29.7%）、15.8s**；行 16176/canonical 全保留；三源（GOOGLE/FINNHUB/SEC）抽样 roundtrip+hash OK。
+- **写侧自然 tick 已验**：00:39 UTC 摄取行（早于回填）已 z64: 压缩＝ingest cron 新代码自然写入。文件 733MB 页进 freelist，周日 02:50 VACUUM 还盘（既有 cron）。
+- 测试：tests/test_event_stream_compress.py 11 例＋retention 6＋phase1 54＝71 绿。
+- **kimi 审查三处修复**：a) 明文恰以 z64: 开头误判已压缩→encode 先试 decode 验证才幂等；b) 非 UTF-8 源哈希误跳→_hash_ok 补 latin-1 回退（requests ISO-8859-1 语义）；c) limit 按批不精确＋kill-switch no-op 误计 converted→fetch_n 精确到行＋skipped_noop 单列不 UPDATE。各配回归测试。生产已回填 2025 行不受影响（修复只影响未来运行）。
+- 回滚：写侧＝EVENT_STREAM_COMPRESS=0（cron ingest 下次运行生效，无重启）；存量＝--decompress（逐行校验无损还原）。
+
+### 10.2 夜间并发窗内存观测器（H-A3-3 证据采集）
+- `scripts/night_slot_memory_observer.py`＋cron `28 6 * * 2-6`（timeout 1200）：06:28–06:46 每 30s 采样宿主可用内存/服务 MemoryCurrent/VmRSS/VmSwap/重型 settler 进程 RSS → `data/shadow/night_slot_memory_observer.jsonl`；record-only 零推送零交易写；冒烟 3 样本全字段 OK。
+- 用途：连续 ≥3 自然日证据供 A1-P5 并发闸与内存帽决策（H-A1-1 已证 v1 backport 真节流且剧烈，帽值须留余量）。回滚＝删 cron 行（crontab 备份 /tmp/crontab_backup_*）。
