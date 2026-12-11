@@ -1725,7 +1725,9 @@ class USPositionSync:
                 trd_side = str(order.get('trd_side', ''))
                 # BUY = LONG开仓 or SHORT平仓; SELL = SHORT开仓 or LONG平仓
                 # 简化处理：记录所有已成交委托，后续用 direction 匹配
-                price = float(order.get('price', 0))
+                # 2026-12-12 UBER 事件修复 B①: MARKET 单 price=0, 成交价必须取
+                # dealt_avg_price (原取 price → 外部平仓检测 _exit_price>0 恒假 → 误判幽灵)
+                price = float(order.get('dealt_avg_price', 0) or 0) or float(order.get('price', 0))
                 order_id = str(order.get('order_id', ''))
                 create_time = str(order.get('create_time', ''))
                 
@@ -2980,6 +2982,28 @@ class USPositionSync:
                             logger.warning(f"[US Sync] 外部平仓通知发送失败 {symbol}: {_e}")
                 
                 else:
+                    # 2026-12-12 UBER 事件修复 B②: 今日补录的未平 trade 存在时不得判真幽灵 —
+                    # 删仓位行会与未平 trade 形成 split-brain (幻影退出/漏账/无推送)。
+                    # 跳过删除, 交退出链与 RFC-128 释放对账; 检查失败保持原行为 (fail-open)。
+                    _open_trade_today = False
+                    try:
+                        from app.utils.timezone import now_et as _now_et_ghost
+                        _today_et = _now_et_ghost().strftime('%Y-%m-%d')
+                        import sqlite3 as _sqlite3g
+                        _cg = _sqlite3g.connect(f"file:{_get_db_path()}?mode=ro", uri=True)
+                        _open_trade_today = _cg.execute(
+                            "SELECT 1 FROM trade_records WHERE symbol=? "
+                            "AND (exit_time IS NULL OR exit_time='') "
+                            "AND substr(entry_time,1,10)=? LIMIT 1",
+                            (symbol, _today_et)).fetchone() is not None
+                        _cg.close()
+                    except Exception:
+                        _open_trade_today = False
+                    if _open_trade_today:
+                        logger.warning(
+                            f"[US Sync] {symbol} broker 无持仓但存在今日补录未平 trade — "
+                            f"跳过真幽灵清理 (防 split-brain, 交退出链对账)")
+                        continue
                     # ── 真幽灵仓: 静默移除，不发通知，不写 trade_record ──
                     logger.info(f"🧹 [US Sync] 清理真幽灵仓 {symbol} (broker 无持仓且无今日成交记录)")
                     # 从 open_positions DB 移除

@@ -704,6 +704,23 @@ class ExitMonitor:
                     f"[组合止损·trigger] action={action} drawdown={drawdown*100:+.2f}% "
                     f"equity=${equity:.0f} total_cost=${total_cost:.0f} total_pnl=${total_pnl:+.0f} positions=[{detail}]"
                 )
+                # 2026-12-12 UBER 事件修复 C: FLAT_ALL 硬停经 hub 推送 (原仅日志,
+                # 用户看不到触发)。kimi 审查修复: hub dedup TTL 仅 60s, 30min 桶 key
+                # 不构成真去重 → 实例级 30min 节流 (与冷却锁存同节奏); 异常隔离。
+                if action == "FLAT_ALL" and positions:
+                    _now_push = time.time()
+                    if _now_push - getattr(self, "_flat_all_push_ts", 0.0) >= 1800:
+                        self._flat_all_push_ts = _now_push
+                        try:
+                            from app.push import get_push_hub, PushMessage, Level, Category
+                            get_push_hub().push(PushMessage(
+                                title="🚨 组合止损 FLAT_ALL 触发",
+                                body=(f"回撤 {drawdown*100:+.2f}% | 净值 ${equity:.0f} | "
+                                      f"持仓浮亏 ${total_pnl:+.0f}\n全平: {detail}"),
+                                level=Level.HIGH, category=Category.RISK_ALERT,
+                                dedup_key=f"portfolio:flat_all:{int(_now_push)}"))
+                        except Exception as _push_e:
+                            logger.warning(f"[组合止损] FLAT_ALL 推送失败 (不影响平仓): {_push_e}")
             except Exception as _silent_e:
                 logger.warning(f"[silent_except:position_exit_monitor.py] {_silent_e}")
         return action

@@ -41,6 +41,47 @@ from app.utils.timezone import now_et, now_utc
 
 logger = logging.getLogger(__name__)
 
+
+def _entry_portfolio_state_shadow(symbol: str, target_env: str) -> None:
+    """D 仪器 (2026-12-12 UBER 事件, record-only): 入场执行时采样组合回撤态。
+
+    ENTRY_PORTFOLIO_STATE_SHADOW=1 时落 jsonl — 量化"组合已处硬停区仍开新仓"
+    (入场闸查 capital_safety 水位, 不查出场环组合回撤态, 两车道状态不共享)。
+    默认关=零变更; 任何异常不得影响下单主链。入场闸共享回撤态=行为变更,
+    须等价窗结算后另批+用户裁。
+    """
+    try:
+        import os
+        if os.environ.get("ENTRY_PORTFOLIO_STATE_SHADOW") != "1":
+            return
+        import json
+        import sqlite3
+        import time
+        from app.core.paths import get_data_dir
+        data_dir = get_data_dir()
+        # kimi 审查修复: 按 target_env 读对应账户态 (0=real, 1=sim), 不硬读 SIM
+        _tenv = 0 if str(target_env).lower() in ("real", "live") else 1
+        conn = sqlite3.connect(f"file:{data_dir / 'ftseek_us.db'}?mode=ro", uri=True)
+        row = conn.execute(
+            "SELECT drawdown_pct, max_drawdown_pct, current_equity, peak_equity, "
+            "water_level, is_locked FROM capital_state WHERE trade_env=? "
+            "ORDER BY id DESC LIMIT 1", (_tenv,)).fetchone()
+        conn.close()
+        rec = {"ts": time.time(), "symbol": symbol, "target_env": target_env,
+               "drawdown_pct": row[0] if row else None,
+               "max_drawdown_pct": row[1] if row else None,
+               "current_equity": row[2] if row else None,
+               "peak_equity": row[3] if row else None,
+               "water_level": row[4] if row else None,
+               "is_locked": row[5] if row else None}
+        out = data_dir / "shadow" / "entry_portfolio_state_shadow.jsonl"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with out.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
 # Singleton
 _service_instance = None
 
@@ -1633,6 +1674,7 @@ class PlaybookService:
         take_profit, position_size, mos_direction, matched_decision_id, target_env,
         archetype_route=None, reprice_from=None,
     ):
+        _entry_portfolio_state_shadow(symbol, target_env)
         from app.risk.sim_entry_budget import sim_entry_account_guard, defer
         with sim_entry_account_guard(target_env) as guard:
             if guard is not None and not guard.acquired:

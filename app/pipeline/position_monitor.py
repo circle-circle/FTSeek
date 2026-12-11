@@ -25,6 +25,26 @@ from app.risk.position_exit_monitor import get_exit_monitor
 
 logger = logging.getLogger(__name__)
 
+# 退出原因归因映射 (2026-12-12 提为模块级供契约测试; UBER 事件修复 E:
+# 组合止损原因不再 fallback 冒 TRAILING_STOP)
+_EXIT_REASON_MAP = {
+    "FLASH_EXIT": ExitReason.FLASH_EXIT, "HARD_STOP": ExitReason.HARD_STOP,
+    "ATR_STOP": ExitReason.TRAILING_STOP, "CHANDELIER": ExitReason.TRAILING_STOP,
+    "BREAKEVEN": ExitReason.BREAKEVEN_STOP, "TIME_STOP": ExitReason.TIME_STOP,
+    "DAY_TRADE_TP": ExitReason.DAY_TRADE_TP,
+    "DAY_TRADE_TIMEOUT": ExitReason.DAY_TRADE_TIMEOUT,
+    "DAY_TRADE": ExitReason.DAY_TRADE_TIMEOUT,  # fallback
+    "SCALE_OUT": ExitReason.SCALE_OUT, "PRE_CLOSE_EXIT": ExitReason.PRE_CLOSE_EXIT,
+    "PRE_CLOSE_EXIT_PARTIAL": ExitReason.PRE_CLOSE_EXIT,
+    "TECHNICAL_BREACH": ExitReason.STRUCTURE_EXIT,
+    # RFC-061 (2026-06-24): 新增退出原因正确归因 (否则 fallback 到 TRAILING_STOP)
+    "MAX_HOLD_T5": ExitReason.MAX_HOLD_T5, "TIME_EXIT": ExitReason.TIME_EXIT,
+    "SL_ATR_STOP": ExitReason.TRAILING_STOP, "EOD_FORCE_CLOSE": ExitReason.TIME_STOP,
+    "OVERNIGHT_GAP_STOP": ExitReason.OVERNIGHT_GAP_STOP,
+    "PORTFOLIO_DRAWDOWN_HARD_STOP": ExitReason.HARD_STOP,
+    "PORTFOLIO_DRAWDOWN_REDUCE": ExitReason.RISK_CUT,
+}
+
 
 # ── P0 (2026-06-02): 退出屏障 — 防止闪退后立即再入场 ──
 # 退出执行成功后，同一标的在 barrier_seconds 内禁止开仓
@@ -878,20 +898,7 @@ def _check_positions(scheduler):
             return False
 
         try:
-            reason_map = {"FLASH_EXIT": ExitReason.FLASH_EXIT, "HARD_STOP": ExitReason.HARD_STOP,
-                "ATR_STOP": ExitReason.TRAILING_STOP, "CHANDELIER": ExitReason.TRAILING_STOP,
-                "BREAKEVEN": ExitReason.BREAKEVEN_STOP, "TIME_STOP": ExitReason.TIME_STOP,
-                "DAY_TRADE_TP": ExitReason.DAY_TRADE_TP,
-                "DAY_TRADE_TIMEOUT": ExitReason.DAY_TRADE_TIMEOUT,
-                "DAY_TRADE": ExitReason.DAY_TRADE_TIMEOUT,  # fallback
-                "SCALE_OUT": ExitReason.SCALE_OUT, "PRE_CLOSE_EXIT": ExitReason.PRE_CLOSE_EXIT,
-                "PRE_CLOSE_EXIT_PARTIAL": ExitReason.PRE_CLOSE_EXIT,
-                "TECHNICAL_BREACH": ExitReason.STRUCTURE_EXIT,
-                # RFC-061 (2026-06-24): 新增退出原因正确归因 (否则 fallback 到 TRAILING_STOP)
-                "MAX_HOLD_T5": ExitReason.MAX_HOLD_T5, "TIME_EXIT": ExitReason.TIME_EXIT,
-                "SL_ATR_STOP": ExitReason.TRAILING_STOP, "EOD_FORCE_CLOSE": ExitReason.TIME_STOP,
-                "OVERNIGHT_GAP_STOP": ExitReason.OVERNIGHT_GAP_STOP}
-            er = reason_map.get(reason.get("reason", ""), ExitReason.TRAILING_STOP)
+            er = _EXIT_REASON_MAP.get(reason.get("reason", ""), ExitReason.TRAILING_STOP)
             cp = reason.get("exit_price", pos.avg_entry_price)
             close_qty = reason.get("close_qty", 0)
             if close_qty > 0 and close_qty < pos.size:

@@ -5143,6 +5143,22 @@ def _close_position(scheduler, position: Position, current_price: float, exit_re
                     _mkt_result = scheduler.execution_engine.submit_order(_mkt_order)
                     _mkt_id = getattr(_mkt_result, 'futu_order_id', '') or ''
                     logger.info(f"[平仓·降级] {position.symbol} MARKET 兜底单已提交: {_mkt_id}")
+                    # 2026-12-12 UBER 事件修复 A: 兜底单必须注册 OrderTracker —
+                    # 原只注册 LIMIT, MARKET 成交无人追踪 → 出场不入账无推送。
+                    # 追踪指针切到 MARKET; 原 LIMIT 状态由 tracker 扫描自然终态化。
+                    if _mkt_id:
+                        try:
+                            tracker.register_order(
+                                futu_order_id=_mkt_id,
+                                symbol=position.symbol,
+                                direction=position.direction.value,
+                                quantity=position.size,
+                                exit_reason=exit_reason.value,
+                                is_after_hours=is_after_hours,
+                            )
+                            close_futu_id = _mkt_id
+                        except Exception as _reg_err:
+                            logger.warning(f"[平仓·降级] {position.symbol} MARKET 单注册追踪失败: {_reg_err}")
 
                     # 快速确认 MARKET 单 (4s)
                     for _mkt_attempt in range(2):
@@ -5155,6 +5171,12 @@ def _close_position(scheduler, position: Position, current_price: float, exit_re
                             if 'FILLED' in _mkt_status or 'DEALT' in _mkt_status:
                                 order_confirmed = True
                                 close_futu_id = _mkt_id
+                                # kimi 审查修复: 账本 close id 与 tracker 状态同步到 MARKET 单
+                                meta["close_futu_order_id"] = _mkt_id
+                                try:
+                                    tracker.update_order_state(_mkt_id, OrderState.FILLED)
+                                except Exception:
+                                    pass
                                 logger.info(f"[平仓·降级] {position.symbol} MARKET 单已成交 ✓")
                                 break
                 except Exception as _mkt_err:
@@ -5177,6 +5199,7 @@ def _close_position(scheduler, position: Position, current_price: float, exit_re
                     meta['_close_order_unconfirmed'] = True
                     meta['_close_order_submitted'] = True
                     meta['_close_futu_order_id'] = close_futu_id
+                    meta['close_futu_order_id'] = close_futu_id
                     meta['_close_exit_reason'] = exit_reason.value
                     meta['_close_pnl'] = pnl
                     meta['_close_pnl_pct'] = pnl_pct

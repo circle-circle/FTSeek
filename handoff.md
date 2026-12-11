@@ -71,6 +71,13 @@
 
 ---
 
+## 2026-12-12 · 【用户「核查 UBER 2分钟卖出买入无推送」→「如无误执行优化落地」】事件核查＋账务修复已执行＋执行链修复批已实施（部署待并行 WIP 协调）
+
+- **结论**：实际为 **31 秒往返**（09:54:06 ET SHORT 64 入场@60.52 → 09:54:37 组合回撤 −4.29% FLAT_ALL → LIMIT 8s 未确认撤单 → MARKET 兜底 8459448 成交@60.58）。无推送根因＝**兜底单未注册 OrderTracker→成交不入账**；PositionSync 误判真幽灵删仓位行（MARKET price=0＋缓存时点）→幻影空单（preflight fail-closed 遏制，**无裸多**）。**账务已修复**（用户批准）：券商证据现查 fail-closed→trade 2023 补录净 **−$8.30**（初估−75 系按未成交 LIMIT 价推算，勘误）→hub 补推成功→幻影意图经 RFC-128 release_unsettled 归档释放。**代码修复 A/B/C/E＋D 仪器已实施**：A 兜底单注册＋账本/tracker 同步 M1；B dealt_avg_price＋真幽灵认今日未平 trade；C FLAT_ALL hub 推送（实例级 30min 节流，kimi 修正 hub TTL 仅 60s）；D 入场组合态仪器（默认关，按 target_env 读对应账户）；E 原因映射 HARD_STOP/RISK_CUT 不冒 TRAILING_STOP。**440 测试绿**（risk 415＋新 10＋棘轮 15）；kimi 两轮审查反例全修（A 账本 id/C 真去重/D REAL 读/R7 豁免收窄 id=2023 单行）。
+- **凭据**：app 4 文件（position_sync/order_executor/position_monitor/playbook_service）＋position_exit_monitor **仅 C hunk**（部分暂存）＋tests/test_uber_roundtrip_fixes.py（新10例）＋tests/risk/test_r7_playbook_exclusivity.py（单行审计豁免）＋scripts/repair_uber_2023_exit.py（新）＋DEB-20261212-uber-roundtrip＋本条；账务修复备份 data/backups/pre_uber2023_repair_*.db。
+- **⚠️ 部署待协调**：**并行会话在途 WIP 与本批共享文件**（position_exit_monitor 的 ATR 仪器扩展 sdk_last_bar/OK-ERROR 落行＋entry_confirm_gate/shadow_registry/store/observer 等非本批改动在工作区未提交）——按红线**本批未重启**（重启会顺带部署他人 WIP）。本批已提交部分随下次协调重启生效；事件已遏制（账平/意图释放/无裸多风险），复发预防待部署。
+- **未验证/待裁**：部署后自然窗；**F 竞态根因**（FLAT_ALL 补录空窗平 playbook 仓，R7 如实抓到）修法提案在 DEB §2，行为变更须影子＋裁；D 门变更（入场闸共享回撤态）仪器采样后另批；test_playbook_service 8 失败＝既存 DirectionGateC 簇（批前在档）。回滚＝git checkout 本批文件＋重启＋冒烟。**最后更新：2026-12-12。**
+
 ## 2026-12-11 · 【用户「继续优化可落地方案」】A3-E2 写侧无损压缩已实施（2025行213.7→63.5MB）＋夜间内存观测器已挂 cron＋生产写入密封五域推广归零
 
 - **结论**：**E2** event_stream raw_artifact 中央压缩（store 唯一写入点覆盖 5 源，z64:base64(zlib)，payload_hash/raw_id dedup 基座不动，EVENT_STREAM_COMPRESS=0 回滚开关）＋回填脚本（keyset 分页/逐行 roundtrip+哈希校验/--decompress 无损回滚）：实跑 **2025/2025 零跳过、213.7→63.5MB（29.7%）、15.8s**，行 16176/canonical 全保留，三源抽样 OK，**写侧自然 tick 已验**（00:39UTC 摄取行先于回填已压缩）；文件 733MB 待周日 VACUUM 还盘；交易进程零 import⇒零重启。kimi 三处反例修复（z64: 明文误判/latin-1 哈希回退/limit 精确+noop 单列）各配回归，71 绿。**观测器** night_slot_memory_observer cron `28 6 * * 2-6`（06:28–06:46 每 30s 采样，≥3 自然日供 A1-P5 决策），冒烟 3 样本 OK。**密封推广**：第二轮全量归因 27 次命中→coordinator/execution/web_dashboard 三域 conftest＋playbook compensation/batch_f 定点＝**五域 748 passed 零写入命中**；附带修复 1 未密封测试（drawdown_with_profit 读真实锁存态随污染顺序红绿）。
