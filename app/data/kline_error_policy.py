@@ -52,12 +52,19 @@ class _DailyKQuotaGuard:
         self.open_count = 0
         self.fallback_count = 0
         self.probe_count = 0
+        # 自最近一次 quota_breaker_open 起的 episode 计数（成功解除不清零，留作收尾核对；
+        # 再次 open 时重置）。单位：调用次数（计数），非标的数。
+        self.episode_fallback_count = 0
+        self.last_fallback_log_at = 0.0
 
 
 _GUARDS = {}
 _GUARDS_LOCK = threading.Lock()
 _QUOTA_COOLDOWN_SEC = 300.0
 _PROBE_FAILURE_COOLDOWN_SEC = 30.0
+# B3（DEB-20261212 §15.4）：fallback 聚合 INFO 节流窗——episode 首笔立即落日志，
+# 其后同账户至多每 60s 一条聚合摘要，避免 806 标的冷却期逐调用刷屏。
+_FALLBACK_AGG_LOG_SEC = 60.0
 
 
 def _guard_enabled() -> bool:
@@ -82,10 +89,19 @@ def daily_kline_before(host: str, port: int, now=None) -> dict:
             return {**token, "action": "allow"}
         if now < state.blocked_until or state.probe_inflight:
             state.fallback_count += 1
+            state.episode_fallback_count += 1
+            if now - state.last_fallback_log_at >= _FALLBACK_AGG_LOG_SEC:
+                state.last_fallback_log_at = now
+                _log.info(
+                    "[DailyKQuota] quota_breaker_fallback account=%s:%s generation=%s "
+                    "remaining=%ss episode_fallback=%s total_fallback=%s total_open=%s total_probe=%s",
+                    host, port, state.generation, int(max(0.0, state.blocked_until - now)),
+                    state.episode_fallback_count, state.fallback_count,
+                    state.open_count, state.probe_count)
             return {**token, "action": "fallback"}
         state.probe_inflight = True
         state.probe_count += 1
-        _log.info("[DailyKQuota] 冷却到期，允许 single-flight 恢复探测 account=%s:%s generation=%s",
+        _log.info("[DailyKQuota] quota_breaker_probe 冷却到期，允许 single-flight 恢复探测 account=%s:%s generation=%s",
                   host, port, state.generation)
         return {**token, "action": "probe"}
 
@@ -103,6 +119,8 @@ def record_daily_kline_quota(host: str, port: int, error: object, now=None) -> N
         state.generation += 1
         state.last_error = str(error or "")[:500]
         state.open_count += 1
+        state.episode_fallback_count = 0
+        state.last_fallback_log_at = 0.0
         _log.warning("[DailyKQuota] quota_breaker_open account=%s:%s cooldown=%ss: %s",
                      host, port, int(_QUOTA_COOLDOWN_SEC), state.last_error)
 
@@ -130,14 +148,18 @@ def daily_kline_after(token: dict, outcome: str, error: object = None, now=None)
             state.blocked_until = 0.0
             state.last_error = ""
             state.generation += 1
-            _log.info("[DailyKQuota] 恢复探测成功，解除账户日 K 冷却 account=%s:%s", host, port)
+            _log.info("[DailyKQuota] 恢复探测成功，解除账户日 K 冷却 account=%s:%s "
+                      "episode_fallback=%s total_open=%s total_fallback=%s total_probe=%s",
+                      host, port, state.episode_fallback_count,
+                      state.open_count, state.fallback_count, state.probe_count)
         else:
             # 非额度失败也限制重试频率；绝不能因此向所有等待者放行。
             state.blocked = True
             state.blocked_until = now + _PROBE_FAILURE_COOLDOWN_SEC
             state.last_error = str(error or outcome)[:500]
-            _log.warning("[DailyKQuota] 恢复探测失败，保持冷却并短退避 30s account=%s:%s: %s",
-                         host, port, state.last_error)
+            _log.warning("[DailyKQuota] 恢复探测失败，保持冷却并短退避 30s account=%s:%s "
+                         "episode_fallback=%s: %s",
+                         host, port, state.episode_fallback_count, state.last_error)
 
 
 def daily_kline_quota_snapshot(host: str, port: int, now=None) -> dict:
@@ -153,6 +175,7 @@ def daily_kline_quota_snapshot(host: str, port: int, now=None) -> dict:
             "open_count": state.open_count,
             "fallback_count": state.fallback_count,
             "probe_count": state.probe_count,
+            "episode_fallback_count": state.episode_fallback_count,
             "last_error": state.last_error,
         }
 

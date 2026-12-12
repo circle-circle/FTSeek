@@ -1,4 +1,6 @@
 """账户级日 K quota breaker / single-flight 契约（DEB-20261212 §12 A1）。"""
+import logging
+
 import pandas as pd
 import pytest
 
@@ -131,3 +133,72 @@ def test_successful_probe_reopens_real_provider_path():
     snap = daily_kline_quota_snapshot("127.0.0.1", 11111)
     assert snap["blocked"] is False
     assert daily_kline_before("127.0.0.1", 11111)["action"] == "allow"
+
+
+# ---- B3 观测补齐契约（DEB-20261212 §15.4/§15.6）：fallback 在 INFO 级可测 ----
+
+def _quota_logs(caplog, token):
+    return [r.getMessage() for r in caplog.records
+            if "DailyKQuota" in r.getMessage() and token in r.getMessage()]
+
+
+def test_fallback_aggregate_info_throttle_and_episode_totals(caplog):
+    """episode 首笔 fallback 立即 INFO；60s 节流窗内静默计数；收尾带 episode 总量。"""
+    host, port = "127.0.0.1", 11111
+    caplog.set_level(logging.INFO, logger="app.data.kline_error_policy")
+    record_daily_kline_quota(host, port, QUOTA, now=1000.0)
+
+    assert daily_kline_before(host, port, now=1001.0)["action"] == "fallback"
+    first = _quota_logs(caplog, "quota_breaker_fallback")
+    assert len(first) == 1 and "episode_fallback=1" in first[0]
+
+    # 节流窗内 59 笔：计数累加但不再落 INFO（防 806 标的刷屏）
+    for t in range(1002, 1061):
+        assert daily_kline_before(host, port, now=float(t))["action"] == "fallback"
+    assert len(_quota_logs(caplog, "quota_breaker_fallback")) == 1
+    assert daily_kline_quota_snapshot(host, port, now=1060.0)["fallback_count"] == 60
+
+    # 跨窗聚合第二条，episode 计数连续
+    daily_kline_before(host, port, now=1061.0)
+    second = _quota_logs(caplog, "quota_breaker_fallback")
+    assert len(second) == 2 and "episode_fallback=61" in second[1]
+
+    probe = daily_kline_before(host, port, now=1300.0)
+    assert probe["action"] == "probe"
+    assert len(_quota_logs(caplog, "quota_breaker_probe")) == 1
+    daily_kline_after(probe, "success", now=1301.0)
+    close = _quota_logs(caplog, "恢复探测成功")
+    assert len(close) == 1 and "episode_fallback=61" in close[0]
+
+    snap = daily_kline_quota_snapshot(host, port, now=1301.1)
+    assert snap["fallback_count"] == 61
+    assert snap["episode_fallback_count"] == 61  # 成功不清零，留作收尾核对
+    assert snap["open_count"] == 1 and snap["probe_count"] == 1
+
+
+def test_new_quota_error_starts_new_episode_and_first_fallback_logs(caplog):
+    """冷却期内再撞 quota＝新 episode：计数清零、首笔 fallback 不受上一 episode 节流。"""
+    host, port = "127.0.0.1", 11111
+    caplog.set_level(logging.INFO, logger="app.data.kline_error_policy")
+    record_daily_kline_quota(host, port, QUOTA, now=1000.0)
+    daily_kline_before(host, port, now=1001.0)
+    daily_kline_before(host, port, now=1002.0)  # 节流窗内，episode=2 不落日志
+
+    record_daily_kline_quota(host, port, QUOTA, now=1100.0)
+    daily_kline_before(host, port, now=1101.0)
+    logs = _quota_logs(caplog, "quota_breaker_fallback")
+    assert len(logs) == 2
+    assert "episode_fallback=1" in logs[0]
+    assert "episode_fallback=1" in logs[1] and "total_fallback=3" in logs[1]
+    snap = daily_kline_quota_snapshot(host, port, now=1101.0)
+    assert snap["fallback_count"] == 3 and snap["episode_fallback_count"] == 1
+    assert snap["open_count"] == 2
+
+
+def test_kill_switch_emits_no_quota_telemetry(caplog, monkeypatch):
+    host, port = "127.0.0.1", 11111
+    caplog.set_level(logging.INFO, logger="app.data.kline_error_policy")
+    monkeypatch.setenv("FUTU_DAILY_K_QUOTA_BREAKER", "0")
+    record_daily_kline_quota(host, port, QUOTA, now=1000.0)
+    assert daily_kline_before(host, port, now=1001.0)["action"] == "allow"
+    assert _quota_logs(caplog, "DailyKQuota") == []
