@@ -71,6 +71,13 @@
 
 ---
 
+## 2026-12-12 · 【用户「同意重启部署；正确拦截不放宽；回看拦截数据是否可用」】UBER 修复批已部署＋D 仪器激活＋拦截回看数据可用性盘点
+
+- **结论**：**部署完成**（用户批准，含并行 WIP 先例 09caa063f）：重启 07:56 CST MainPID **637662** 冒烟 **8/8**、journal 0 Traceback/CRITICAL、AAPL7 不变、在途 0；UBER 修复 A/B/C/E 生效＋`ENTRY_PORTFOLIO_STATE_SHADOW=1` 激活（D2/ATR 仪器已在采样：32/9 行）。**门禁不放宽**（用户裁：正确拦截不合理交易即保持）。**拦截回看数据＝可用且已有预注册日结闭环**：①事件层 trigger_miss_telemetry 46,886 行（07-13→12-11 活跃）＋vwap_gate_ab 539 行（A/B 臂台账）＋blocked_exit_opportunity 813 行（出场侧）；②结果层 **da_blocked_cf_history 每日 06:15 cron 结算**（预注册 B14：主窗 T+1/n≥50/±0.15% 费用线/单侧 p≤0.05）——最新 n_signals=423/n_eval=381，**T+1 mean+0.258% WR50.1% p=0.5 → KEEP_SAMPLING**；一致性披露 **T+5 mean−1.25% p_under=0.0008（被拦信号 5 日显著亏＝拦截方向正确）**；shadow_pnl 12 月 VWAP 被拦指令 12/12 全填充；eval_vwap_gate.py 离线 BUY/SHORT 分列评估器在库。
+- **凭据**：.env.us 增 ENTRY_PORTFOLIO_STATE_SHADOW=1（本地未跟踪）；重启凭据如上；数据盘点只读（schema/覆盖/日期范围实测）。
+- **验证**：冒烟 8/8；da_blocked_cf_eval 今晨 06:15 自然 tick 已产出（generated_at 2026-12-12T06:15）；D2/ATR jsonl 行数实测。
+- **未验证/局限（如实）**：预注册主窗 T+1 未显著→**尚无毕业裁决**，T+3/T+5 仅一致性披露不得翻判；censored no_bars=38（额度耗尽吃样本，12-15 释放后加速）；falsification_gate_shadow.jsonl **09-25 起停更**（被 telemetry 取代，勿作现势源）；shadow_pnl 为 bar 收盘近似（A 变体同款已知偏差）；并行 WIP（store/entry_confirm_gate/shadow_registry/ATR 扩展/observer）随本次重启部署，其自然窗归该会话验证。回滚：仪器＝env 置 0＋重启；代码＝git checkout＋重启＋冒烟。**最后更新：2026-12-12。**
+
 ## 2026-12-12 · 【用户「核查 UBER 2分钟卖出买入无推送」→「如无误执行优化落地」】事件核查＋账务修复已执行＋执行链修复批已实施（部署待并行 WIP 协调）
 
 - **结论**：实际为 **31 秒往返**（09:54:06 ET SHORT 64 入场@60.52 → 09:54:37 组合回撤 −4.29% FLAT_ALL → LIMIT 8s 未确认撤单 → MARKET 兜底 8459448 成交@60.58）。无推送根因＝**兜底单未注册 OrderTracker→成交不入账**；PositionSync 误判真幽灵删仓位行（MARKET price=0＋缓存时点）→幻影空单（preflight fail-closed 遏制，**无裸多**）。**账务已修复**（用户批准）：券商证据现查 fail-closed→trade 2023 补录净 **−$8.30**（初估−75 系按未成交 LIMIT 价推算，勘误）→hub 补推成功→幻影意图经 RFC-128 release_unsettled 归档释放。**代码修复 A/B/C/E＋D 仪器已实施**：A 兜底单注册＋账本/tracker 同步 M1；B dealt_avg_price＋真幽灵认今日未平 trade；C FLAT_ALL hub 推送（实例级 30min 节流，kimi 修正 hub TTL 仅 60s）；D 入场组合态仪器（默认关，按 target_env 读对应账户）；E 原因映射 HARD_STOP/RISK_CUT 不冒 TRAILING_STOP。**440 测试绿**（risk 415＋新 10＋棘轮 15）；kimi 两轮审查反例全修（A 账本 id/C 真去重/D REAL 读/R7 豁免收窄 id=2023 单行）。
