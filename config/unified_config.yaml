@@ -2300,10 +2300,8 @@ risk:
       #   退回无滞回 (放行线=触发线) — 宁可抖动也不把闸门焊死。
       #   回滚: 本键改成与 daily_loss_threshold 同值 (-0.03) 即等效旧行为, 热载生效。
       daily_loss_release_threshold: -0.02
-      # ⚠️ 仍为死键 (2026-08-27 审计): 小时亏损熔断无消费方. 未随 P1 接线 —
-      #   需净值滚动窗口基线 (当前仅日基线), 且 pause_duration 恢复状态机超 P1 范围.
-      #   需要时另立批次接线, 或按死键清理惯例删除.
-      hourly_loss_threshold: -0.02
+      # 小时亏损熔断键已于 2026-12-12 按零消费死键退役（六面核查）；
+      # pause_duration 仍是活跃恢复配置，不随死键删除。
       pause_duration: 1800
   global_blacklist:
   - US.QCOM

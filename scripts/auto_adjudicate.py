@@ -27,6 +27,7 @@ import argparse
 import json
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -90,29 +91,40 @@ def _verdict_code(d: dict | None) -> str:
 
 def _run_script(script: str, timeout: int) -> dict:
     """确定性实跑 eval_script (subprocess; 同输入同输出, 零 LLM)。"""
+    started_at = time.time()
     try:
         r = subprocess.run(
             [sys.executable, script], cwd=REPO, capture_output=True, text=True, timeout=timeout)
-        return {"rc": r.returncode, "stdout_tail": r.stdout[-500:], "stderr_tail": r.stderr[-300:]}
+        return {"rc": r.returncode, "stdout_tail": r.stdout[-500:], "stderr_tail": r.stderr[-300:],
+                "started_at": started_at, "finished_at": time.time()}
     except subprocess.TimeoutExpired:
-        return {"rc": -1, "stdout_tail": "", "stderr_tail": f"timeout after {timeout}s"}
+        return {"rc": -1, "stdout_tail": "", "stderr_tail": f"timeout after {timeout}s",
+                "started_at": started_at, "finished_at": time.time()}
     except Exception as e:                                        # noqa: BLE001
-        return {"rc": -2, "stdout_tail": "", "stderr_tail": f"{type(e).__name__}: {e}"}
+        return {"rc": -2, "stdout_tail": "", "stderr_tail": f"{type(e).__name__}: {e}",
+                "started_at": started_at, "finished_at": time.time()}
 
 
-def _classify(row: dict, spec_artifact: str | None, exec_result: dict | None) -> str:
+def _classify(row: dict, spec_artifact: str | None, exec_result: dict | None,
+              *, execute: bool = False) -> str:
     if not row.get("eval_script"):
         return "NO_EVAL_SCRIPT"
-    # 顺序 (P2 修复 2026-10-08): ① 有 verdict 产物即证明脚本曾跑出结论 ⇒ VERDICT_ARTIFACT
-    # (产物是证据, 与脚本文件当下是否存在无关); ② 真跑过且 rc≠0 ⇒ SCRIPT_FAILED (实跑结果
-    # 是权威证据, 优先于文件存在性推断); ③ read-only 且脚本文件缺失 ⇒ SCRIPT_MISSING
-    # (不得假称「能跑」— 文件存在性不执行也能确定性判定); ④ 脚本在但无 verdict ⇒
-    # COLLECTOR_ONLY (采集器≠结算器)。
-    artifact = _load_artifact(spec_artifact)
-    if _verdict_code(artifact):
-        return "VERDICT_ARTIFACT"
+    # 本次执行是最高优先级证据：历史 verdict 绝不能覆盖本次失败。
     if exec_result is not None and exec_result.get("rc", 0) != 0:
         return "SCRIPT_FAILED"
+    artifact = _load_artifact(spec_artifact)
+    if execute and _verdict_code(artifact):
+        # execute 模式的新鲜度绑定：rc=0 但没有刷新 verdict ⇒ 旧产物不可冒充本次结论。
+        started_at = float(exec_result.get("started_at") or 0.0)
+        try:
+            artifact_mtime = Path(spec_artifact).stat().st_mtime if Path(
+                spec_artifact).is_absolute() else (REPO / spec_artifact).stat().st_mtime
+        except OSError:
+            artifact_mtime = 0.0
+        if started_at and artifact_mtime < started_at:
+            return "STALE_VERDICT_ARTIFACT"
+    if _verdict_code(artifact):
+        return "VERDICT_ARTIFACT"
     if not (REPO / row["eval_script"]).exists():
         return "SCRIPT_MISSING"
     return "COLLECTOR_ONLY"
@@ -151,7 +163,7 @@ def evaluate(rows: list[dict], *, execute: bool = False, timeout: int = _TIMEOUT
         if execute and row.get("eval_script"):
             exec_result = _run_script(row["eval_script"], timeout)
         artifact = _load_artifact(artifact_path)
-        cls = _classify(row, artifact_path, exec_result)
+        cls = _classify(row, artifact_path, exec_result, execute=execute)
         items.append({
             "id": row["id"],
             "status": row["status"],
@@ -173,10 +185,15 @@ def evaluate(rows: list[dict], *, execute: bool = False, timeout: int = _TIMEOUT
             "exec_result": exec_result,
             "verdict_era": row.get("verdict_era"),
         })
+    classifications = {}
+    for item in items:
+        classifications[item["classification"]] = classifications.get(item["classification"], 0) + 1
+    failed = classifications.get("SCRIPT_FAILED", 0) + classifications.get("STALE_VERDICT_ARTIFACT", 0)
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "mode": "execute" if execute else "read-only",
         "pending_count": len(pending),
+        "summary": {**classifications, "failed": failed, "ok": failed == 0},
         "items": items,
     }
 
@@ -224,6 +241,8 @@ def render(report: dict) -> str:
             L.append(f"  ⚠️ 缺口: eval_script 文件不存在 ({it.get('eval_script')}) — read-only 未实跑, 仅文件存在性判定")
         elif cls == "NO_EVAL_SCRIPT":
             L.append("  ⚠️ 缺口: 无 eval_script (有入口无出口, 须补结算器或降纯观察)")
+        elif cls == "STALE_VERDICT_ARTIFACT":
+            L.append("  ⚠️ 陈旧 verdict: 本次执行未刷新产物，旧结论不得冒充本次成功")
         elif cls == "SCRIPT_FAILED":
             L.append(f"  ⚠️ 实跑失败: rc={it['exec_result']['rc']} — {it['exec_result']['stderr_tail'][:120]}")
         # P3 修复 (2026-10-08 复查批): era 三态分开印, 不把 fail-open(applies=None)
@@ -251,16 +270,19 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     rows = pending_adjudications()
     report = evaluate(rows, execute=args.execute, timeout=args.timeout)
+    report["exit_code"] = int(bool(report["summary"]["failed"]))
     if args.json_only:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         print(render(report))
     if not args.dry:
         OUT_LATEST.parent.mkdir(parents=True, exist_ok=True)
-        OUT_LATEST.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp = OUT_LATEST.with_suffix(".tmp")
+        tmp.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(OUT_LATEST)
         if not args.json_only:
             print(f"  报告已落盘: {OUT_LATEST}")
-    return 0
+    return report["exit_code"]
 
 
 if __name__ == "__main__":

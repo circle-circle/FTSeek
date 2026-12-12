@@ -36,7 +36,6 @@ _AUDIT_ITEMS: List[Tuple[str, str, str]] = [
     ("risk.position.max_total", "MAX_TOTAL_POSITION", "总仓位上限"),
     # 熔断器
     ("risk.circuit_breaker.strategy.consecutive_losses", "CB_CONSECUTIVE_LOSSES", "连续亏损熔断"),
-    ("risk.circuit_breaker.strategy.hourly_loss_threshold", "CB_HOURLY_LOSS_THRESHOLD", "小时亏损熔断"),
     ("risk.circuit_breaker.strategy.pause_duration", "CB_PAUSE_DURATION", "熔断暂停时长"),
     # 调度器
     # (scheduler.min_confidence removed 2026-07-26 — 已废弃, SSOT=risk.signal_quality.min_confidence

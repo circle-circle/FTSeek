@@ -1330,62 +1330,11 @@ def _print_card(v2_summary):
         print(ln)
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--date", default="")
-    ap.add_argument("--from-date", default="", help="多日窗口起 (含); 与 --to-date 同用")
-    ap.add_argument("--to-date", default="", help="多日窗口止 (含)")
-    ap.add_argument("--json", default="")
-    ap.add_argument("--verbose", action="store_true", help="输出完整summary与逐行明细（默认仅receipt）")
-    args = ap.parse_args()
-
-    db = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
-    db.row_factory = sqlite3.Row
-
-    # ── 多日窗口模式: 写独立文件 (fresh, 可重跑幂等), 不动 cron 的 OUT_JSONL/OUT_LATEST ──
-    if args.from_date or args.to_date:
-        dates = _dates_in_range(db, args.from_date or "0000-01-01",
-                                args.to_date or "9999-12-31")
-        all_rows, all_pairs = [], []
-        per_day = {}
-        for d in dates:
-            res, pairs, _shadow_ok, _bad = build_rows(db, d)
-            if not res:
-                continue
-            all_rows.extend(res)
-            all_pairs.extend(pairs)
-            per_day[d] = summarize_v2(res, pairs)
-        summary = summarize_v2(all_rows, all_pairs) if all_rows else {"n_rows": 0}
-        summary["window"] = {"from": args.from_date, "to": args.to_date,
-                             "dates_with_rows": sorted(per_day)}
-        summary["per_day"] = per_day
-        OUT_V2_JSONL.write_text(
-            "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in all_rows),
-            encoding="utf-8")
-        OUT_V2_LATEST.write_text(json.dumps({"summary": summary, "rows": all_rows},
-                                            ensure_ascii=False, indent=1), encoding="utf-8")
-        if args.verbose:
-            print(json.dumps(summary, ensure_ascii=False, indent=1))
-            _print_card(summary)
-        else:
-            print("[cf_replay] " + json.dumps({
-                "output": str(OUT_V2_LATEST), "window": summary["window"],
-                "n_rows": len(all_rows), "n_pairs": len(all_pairs),
-            }, ensure_ascii=False))
-        if args.json:
-            Path(args.json).write_text(json.dumps(all_rows, ensure_ascii=False, indent=1))
-        return
-
-    date = args.date or (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
-    results, fidelity_pairs, shadow_collected, bad_raw = build_rows(db, date)
-
+def _single_day_summary(date, results, fidelity_pairs, shadow_collected):
     n = len(results)
     entered = [x for x in results if x.get("status") == "entered"]
     expired = [x for x in results if x.get("status") == "expired_unfilled"]
     executed = [x for x in results if x.get("actual_executed")]
-    # 2026-09-02 (议题二): 影子未采集 (文件缺失或当日零行) → n_chase_cap_violated=null
-    #   非 0 — 9/1 首日 trigger 影子全灭 (json.loads(dict) bug, 修复 7e4d51cb 于盘中),
-    #   报告输出 0 会被判读为"零违例", 与"采到零违例"语义相反。
     note = ("v1 臂保留供历史对照 (毛额/仅SL+EOD近似, 不可与净额混算); "
             "判读一律用 v2 (双臂同尺、均净额)")
     if not shadow_collected:
@@ -1406,12 +1355,19 @@ def main():
     }
     if results:
         summary["v2"] = summarize_v2(results, fidelity_pairs)
+    return summary
+
+
+def _write_single_day_outputs(date, results, summary, verbose):
     with OUT_JSONL.open("a", encoding="utf-8") as f:
         for x in results:
             f.write(json.dumps(x, ensure_ascii=False) + "\n")
     OUT_LATEST.write_text(json.dumps({"summary": summary, "rows": results},
                                      ensure_ascii=False, indent=1))
-    if args.verbose:
+    entered_n = sum(x.get("status") == "entered" for x in results)
+    expired_n = sum(x.get("status") == "expired_unfilled" for x in results)
+    executed_n = sum(bool(x.get("actual_executed")) for x in results)
+    if verbose:
         print(json.dumps(summary, ensure_ascii=False, indent=1))
         for x in results:
             st = x.get("status")
@@ -1431,10 +1387,71 @@ def main():
     else:
         print("[cf_replay] " + json.dumps({
             "output": str(OUT_LATEST), "date": date, "n_rows": len(results),
-            "n_cf_entered": len(entered), "n_expired_unfilled": len(expired),
-            "n_actually_executed": len(executed),
+            "n_cf_entered": entered_n, "n_expired_unfilled": expired_n,
+            "n_actually_executed": executed_n,
             "actual_net_sum": summary["actual_net_sum"], "cf_net_sum": summary["cf_net_sum"],
         }, ensure_ascii=False))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--date", default="")
+    ap.add_argument("--from-date", default="", help="多日窗口起 (含); 与 --to-date 同用")
+    ap.add_argument("--to-date", default="", help="多日窗口止 (含)")
+    ap.add_argument("--json", default="")
+    ap.add_argument("--verbose", action="store_true", help="输出完整summary与逐行明细（默认仅receipt）")
+    ap.add_argument("--with-latest", action="store_true",
+                    help="多日窗口内复用最新一天结果同时产 v1，不重复 build_rows")
+    args = ap.parse_args()
+
+    db = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+    db.row_factory = sqlite3.Row
+
+    # ── 多日窗口模式: 写独立文件 (fresh, 可重跑幂等), 不动 cron 的 OUT_JSONL/OUT_LATEST ──
+    if args.from_date or args.to_date:
+        dates = _dates_in_range(db, args.from_date or "0000-01-01",
+                                args.to_date or "9999-12-31")
+        all_rows, all_pairs = [], []
+        per_day = {}
+        per_day_raw = {}
+        for d in dates:
+            res, pairs, _shadow_ok, _bad = build_rows(db, d)
+            if not res:
+                continue
+            all_rows.extend(res)
+            all_pairs.extend(pairs)
+            per_day[d] = summarize_v2(res, pairs)
+            per_day_raw[d] = (res, pairs, _shadow_ok)
+        summary = summarize_v2(all_rows, all_pairs) if all_rows else {"n_rows": 0}
+        summary["window"] = {"from": args.from_date, "to": args.to_date,
+                             "dates_with_rows": sorted(per_day)}
+        summary["per_day"] = per_day
+        OUT_V2_JSONL.write_text(
+            "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in all_rows),
+            encoding="utf-8")
+        OUT_V2_LATEST.write_text(json.dumps({"summary": summary, "rows": all_rows},
+                                            ensure_ascii=False, indent=1), encoding="utf-8")
+        if args.verbose:
+            print(json.dumps(summary, ensure_ascii=False, indent=1))
+            _print_card(summary)
+        else:
+            print("[cf_replay] " + json.dumps({
+                "output": str(OUT_V2_LATEST), "window": summary["window"],
+                "n_rows": len(all_rows), "n_pairs": len(all_pairs),
+            }, ensure_ascii=False))
+        if args.json:
+            Path(args.json).write_text(json.dumps(all_rows, ensure_ascii=False, indent=1))
+        if args.with_latest and per_day_raw:
+            latest = max(per_day_raw)
+            latest_rows, latest_pairs, latest_shadow = per_day_raw[latest]
+            latest_summary = _single_day_summary(latest, latest_rows, latest_pairs, latest_shadow)
+            _write_single_day_outputs(latest, latest_rows, latest_summary, args.verbose)
+        return
+
+    date = args.date or (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+    results, fidelity_pairs, shadow_collected, bad_raw = build_rows(db, date)
+    summary = _single_day_summary(date, results, fidelity_pairs, shadow_collected)
+    _write_single_day_outputs(date, results, summary, args.verbose)
     if args.json:
         Path(args.json).write_text(json.dumps(results, ensure_ascii=False, indent=1))
 

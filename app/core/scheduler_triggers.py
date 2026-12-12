@@ -344,129 +344,13 @@ def _check_recommendation_accuracy(scheduler):
 
 
 def _trigger_eod_agent_review(scheduler, review: dict):
-    """
-    通过 Agent 桥接触发盘后全链路归因分析
-    
-    收集全天数据（交易、信号、拒绝、资金轨迹）写入 Agent 请求
-    修复 2026-04-25: 传递真实决策数据 + 消费 Agent 响应更新记忆
-    """
-    try:
-        bridge = scheduler.agent_bridge
-        
-        # 收集全天交易
-        trades = []
-        try:
-            from app.storage.trade_store import TradeStore
-            db = str(get_project_root() / "data" / "ftseek_us.db")
-            ts = TradeStore(db)
-            # P0 修复 (2026-05-02): 使用ET日期查询DB，避免UTC日期在00:00-04:00 ET窗口与trade_date错位
-            # EOD在16:00+ ET触发，此时ET日期=交易日期，trade_date与之一致
-            today_str = datetime.now(ET).date().isoformat()
-            trades = ts.query_by_date(today_str)
-        except Exception as e:
-            logger.warning(f"[EOD Review] trades 数据收集失败: {e}")
-            pass
-        
-        # 收集真实决策漏斗数据
-        signal_data = {"total_decisions": 0, "by_direction": {}}
-        try:
-            import sqlite3
-            db_path = str(get_decisions_db())
-            if os.path.exists(db_path):
-                conn = sqlite3.connect(db_path)
-                today_str = datetime.now(ET).date().isoformat()
-                total = conn.execute(
-                    "SELECT COUNT(*) FROM decisions WHERE date(created_at) = ?",
-                    (today_str,)
-                ).fetchone()[0]
-                signal_data["total_decisions"] = total
-                
-                by_dir = {}
-                rows = conn.execute(
-                    "SELECT direction, final_strength, COUNT(*) as cnt FROM decisions "
-                    "WHERE date(created_at) = ? GROUP BY direction, final_strength",
-                    (today_str,)
-                ).fetchall()
-                for r in rows:
-                    by_dir[f"{r[0]}(s={r[1]})"] = r[2]
-                signal_data["by_direction"] = by_dir
-                conn.close()
-        except Exception as e:
-            logging.getLogger("ftseek_us.agent_bridge").debug(f"收集决策数据失败: {e}")
-        
-        # 拒绝统计
-        rejections = {}
-        try:
-            from app.storage.rejection_logger import get_rejection_logger
-            rl = get_rejection_logger()
-            rejections = rl.get_today_summary()
-        except Exception as e:
-            logger.warning(f"[EOD Review] 拒绝统计收集失败: {e}")
-            pass
-        
-        # 资金轨迹
-        capital = {}
-        try:
-            from app.risk.capital_safety import get_capital_safety_system
-            cs = get_capital_safety_system()
-            if cs._state:
-                capital = {
-                    "start_equity": getattr(cs._state, 'initial_capital', 0),
-                    "end_equity": getattr(cs._state, 'current_equity', 0),
-                    "max_drawdown": getattr(cs._state, 'max_drawdown_pct', 0),
-                }
-        except Exception as e:
-            logger.warning(f"[EOD Review] 资金轨迹收集失败: {e}")
-            pass
-        
-        # 作战计划 — 2026-08-01 断线: battle plan 07-11 冻结, 陈旧 rationale 喂 LLM 系误导。
-        battle_plan = {}
-        try:
-            search_terms = []
-            for t in trades:
-                search_terms.append(t.get("symbol", ""))
-                search_terms.append(t.get("exit_reason", ""))
-            query = " ".join(search_terms[:10])
-            if query.strip():
-                bridge.search_lessons(query, top_k=3)
-        except Exception as _silent_e:
-            logger.debug(f"[silent_except:scheduler_triggers.py] {_silent_e}")
+    """已退役的 EOD 异步队列入口（DEB-20261212-simplification §7.4）。
 
-        # 写入 Agent 请求
-        request = bridge.generate_eod_review(
-            trades=trades,
-            signals=signal_data,
-            rejections=rejections,
-            capital=capital,
-            battle_plan=battle_plan
-        )
-        
-        logging.getLogger("ftseek_us.agent_bridge").info(
-            f"[Agent] EOD 归因请求已写入 | trades={len(trades)} | "
-            f"decisions={signal_data['total_decisions']} | "
-            f"rejections={rejections.get('total', 0)}"
-        )
-        
-        # 消费 Agent 响应 (更新记忆)
-        # P1 修复 (2026-05-03): 异步消费，不再阻塞 scheduler 主线程 600s
-        def _consume_eod_async():
-            try:
-                eod_review = bridge._check_eod_response(request_id=request['id'], poll_seconds=600)
-                if eod_review:
-                    logging.getLogger("ftseek_us.agent_bridge").info(
-                        f"[Agent] EOD 归因响应已消费 | lessons={len(eod_review.get('lessons', []))}"
-                    )
-            except Exception as e:
-                logging.getLogger("ftseek_us.agent_bridge").debug(f"消费 EOD 响应失败: {e}")
-        
-        import threading
-        threading.Thread(target=_consume_eod_async, daemon=True, name="eod-response-consumer").start()
-            
-    except Exception as e:
-        import logging
-        logging.getLogger("ftseek_us.agent_bridge").debug(
-            f"[Agent] EOD 归因触发异常: {e}"
-        )
+    requests 每日增长而 responses 自 2026-06-13 停更，且 search_lessons 返回值
+    从未消费。保留 agent_bridge 其他活路径、queue DB 与历史证据，不再收集
+    全量数据、写 generate_eod_review 或启动 600s 死响应线程。
+    """
+    return None
 
 
 def check_daily_review(scheduler: 'TradingScheduler'):

@@ -4,7 +4,7 @@ FTSeek-US 复盘改进闭环系统 (v2.0)
 架构:
   盘后复盘 → IssueDetector 自动分类 (P0/P1/P2)
       ↓
-  ActionExecutor 执行自动修复 (L0/L1) → ConfigWriter 持久化
+  ActionExecutor 执行修复/生成建议 (L0/L1) → ConfigWriter 人工门保护持久化
       ↓
   ReviewEffectTracker 验证修复效果 + 自动回滚
       ↓
@@ -387,6 +387,13 @@ class ActionExecutor:
         self.notifier = notifier
         self._action_log = []
         self._lock = threading.Lock()
+
+    def _notify_advisory(self, msg: str) -> None:
+        """建议通知统一走 PushHub；通知本身永远不代表修复成功。"""
+        logger.info(msg)
+        if self.notifier:
+            from app.push import Category, Level, push_text_safe
+            push_text_safe(msg, level=Level.NORMAL, category=Category.REVIEW_DAILY)
     
     def execute(self, issue: DetectedIssue, context: Dict = None) -> ActionResult:
         """执行自动修复"""
@@ -431,17 +438,15 @@ class ActionExecutor:
         if any(kw in desc for kw in ["止损", "stop", "收紧止损"]):
             return self._tighten_stoploss(issue, context)
         
-        # 无法自动修复 → 推送通知
-        msg = f"⚠️ [LLM 辩论 Issue] {issue.title}\n💡 建议: {issue.suggested_action[:200]}"
-        logger.info(msg)
-        if self.notifier:
-            self.notifier.send_text(msg)
-        
+        # 仅提供建议：不代表已经修复，也不得驱动 registry.mark_resolved。
+        msg = f"💡 [LLM 建议] {issue.title}\n{issue.suggested_action[:200]}"
+        self._notify_advisory(msg)
+
         return ActionResult(
             issue_id=issue.issue_id,
-            action_taken=f"LLM 建议 (需人工确认): {issue.title}",
-            success=True,
-            details=f"已推送通知: {issue.suggested_action[:100]}"
+            action_taken="仅通知建议（未执行修复）",
+            success=False,
+            details=f"建议通知: {issue.suggested_action[:100]}"
         )
     
     def _execute_change_proposal(self, issue: DetectedIssue, context: Dict) -> ActionResult:
@@ -516,14 +521,12 @@ class ActionExecutor:
             symbols = re.findall(r'([A-Z]{2,5})', issue.title)
         
         if symbols:
-            msg = f"🚫 [自动修复] 将 {', '.join(f'US.{s}' for s in symbols[:3])} 加入 Restricted List"
-            logger.info(msg)
-            if self.notifier:
-                self.notifier.send_text(msg)
+            msg = f"💡 [建议] 将 {', '.join(f'US.{s}' for s in symbols[:3])} 加入 Restricted List（未执行写盘）"
+            self._notify_advisory(msg)
             return ActionResult(
                 issue_id=issue.issue_id,
-                action_taken=f"Restricted: {', '.join(symbols[:3])}",
-                success=True,
+                action_taken="仅通知限制名单建议（未执行写盘）",
+                success=False,
                 details=msg
             )
         
@@ -674,22 +677,13 @@ class ActionExecutor:
     def _increase_bypass_threshold(self, issue: DetectedIssue, context: Dict) -> ActionResult:
         """提高计划外交易门槛 (L1)"""
         try:
-            msg = f"🔧 [自动修复] 提高计划外交易门槛 (原因: {issue.title})"
-            logger.info(msg)
-            if self.notifier:
-                self.notifier.send_text(msg)
-            
-            with self._lock:
-                self._action_log.append({
-                    "action": "increase_bypass_threshold",
-                    "issue_id": issue.issue_id,
-                    "timestamp": datetime.now().isoformat(),
-                })
-            
+            msg = f"💡 [建议] 提高计划外交易门槛 (原因: {issue.title}；未执行修复)"
+            self._notify_advisory(msg)
+
             return ActionResult(
                 issue_id=issue.issue_id,
-                action_taken="提高计划外交易门槛",
-                success=True,
+                action_taken="仅通知计划外交易门槛建议（未执行修复）",
+                success=False,
                 details=msg
             )
         except Exception as e:
@@ -1030,7 +1024,7 @@ def run_review_loop(report: Dict, notifier=None, context: Dict = None) -> Dict:
                 logger.info(f"[ReviewLoop] 注入 LLM Issue: [{llm_issue.severity}] {llm_issue.title[:60]}")
         logger.info(f"[ReviewLoop] 注入 {len(llm_issues)} 个 LLM Issue, 总计 {len(unique_issues)} 个")
     
-    # 2. 执行自动修复 (P0/P1)
+    # 2. 执行经门禁的修复或生成建议；仅真实修复成功可 resolved，通知不算成功。
     results = []
     for issue in unique_issues:
         if issue.severity in (IssueSeverity.P0, IssueSeverity.P1) and issue.auto_fix_available:
