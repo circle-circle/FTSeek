@@ -22,6 +22,7 @@ import math
 import os
 import sqlite3
 import sys
+import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -1358,12 +1359,57 @@ def _single_day_summary(date, results, fidelity_pairs, shadow_collected):
     return summary
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    """唯一 tmp + os.replace；失败保留旧文件，不静默截断证据。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _existing_jsonl_excluding_date(path: Path, date: str) -> list[str]:
+    """按 row.date 幂等：删同 date 旧行、保留其他日期原始行。
+
+    malformed / 缺 date 的历史行无法安全归属，fail-closed 保留原文件，
+    不静默丢证据 (DEB-20261212 §11.1E)。
+    """
+    if not path.exists():
+        return []
+    kept = []
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"malformed JSONL {path}:{lineno}; refuse to rewrite") from exc
+        if not isinstance(row, dict) or not isinstance(row.get("date"), str) or not row["date"]:
+            raise ValueError(f"missing/invalid date in JSONL {path}:{lineno}; refuse to rewrite")
+        if row["date"] != date:
+            kept.append(line)
+    return kept
+
+
 def _write_single_day_outputs(date, results, summary, verbose):
-    with OUT_JSONL.open("a", encoding="utf-8") as f:
-        for x in results:
-            f.write(json.dumps(x, ensure_ascii=False) + "\n")
-    OUT_LATEST.write_text(json.dumps({"summary": summary, "rows": results},
-                                     ensure_ascii=False, indent=1))
+    for i, x in enumerate(results):
+        if not isinstance(x, dict) or x.get("date") != date:
+            raise ValueError(f"result row {i} missing/mismatched date for {date}; refuse to write")
+    kept = _existing_jsonl_excluding_date(OUT_JSONL, date)
+    lines = kept + [json.dumps(x, ensure_ascii=False) for x in results]
+    # 先 v1 后 latest；双文件整体仍非原子，latest 失败可重跑幂等恢复。
+    _atomic_write_text(OUT_JSONL, "\n".join(lines) + ("\n" if lines else ""))
+    _atomic_write_text(OUT_LATEST, json.dumps({"summary": summary, "rows": results},
+                                              ensure_ascii=False, indent=1))
     entered_n = sum(x.get("status") == "entered" for x in results)
     expired_n = sum(x.get("status") == "expired_unfilled" for x in results)
     executed_n = sum(bool(x.get("actual_executed")) for x in results)
@@ -1401,36 +1447,37 @@ def main():
     ap.add_argument("--json", default="")
     ap.add_argument("--verbose", action="store_true", help="输出完整summary与逐行明细（默认仅receipt）")
     ap.add_argument("--with-latest", action="store_true",
-                    help="多日窗口内复用最新一天结果同时产 v1，不重复 build_rows")
+                    help="按 --to-date/昨日 target 复用或补建一次结果同时产 v1，不重复 build_rows")
     args = ap.parse_args()
 
     db = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
 
-    # ── 多日窗口模式: 写独立文件 (fresh, 可重跑幂等), 不动 cron 的 OUT_JSONL/OUT_LATEST ──
+    # ── 多日窗口模式: 写独立文件 (fresh, 可重跑幂等); --with-latest 才按 target 产 v1 ──
     if args.from_date or args.to_date:
         dates = _dates_in_range(db, args.from_date or "0000-01-01",
                                 args.to_date or "9999-12-31")
+        latest_target = args.to_date or (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
         all_rows, all_pairs = [], []
         per_day = {}
         per_day_raw = {}
         for d in dates:
             res, pairs, _shadow_ok, _bad = build_rows(db, d)
+            # 记录所有已 build 日期（含空 rows），target 命中时不得重复 build。
+            per_day_raw[d] = (res, pairs, _shadow_ok)
             if not res:
                 continue
             all_rows.extend(res)
             all_pairs.extend(pairs)
             per_day[d] = summarize_v2(res, pairs)
-            per_day_raw[d] = (res, pairs, _shadow_ok)
         summary = summarize_v2(all_rows, all_pairs) if all_rows else {"n_rows": 0}
         summary["window"] = {"from": args.from_date, "to": args.to_date,
                              "dates_with_rows": sorted(per_day)}
         summary["per_day"] = per_day
-        OUT_V2_JSONL.write_text(
-            "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in all_rows),
-            encoding="utf-8")
-        OUT_V2_LATEST.write_text(json.dumps({"summary": summary, "rows": all_rows},
-                                            ensure_ascii=False, indent=1), encoding="utf-8")
+        _atomic_write_text(OUT_V2_JSONL,
+                           "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in all_rows))
+        _atomic_write_text(OUT_V2_LATEST, json.dumps({"summary": summary, "rows": all_rows},
+                                                     ensure_ascii=False, indent=1))
         if args.verbose:
             print(json.dumps(summary, ensure_ascii=False, indent=1))
             _print_card(summary)
@@ -1440,12 +1487,15 @@ def main():
                 "n_rows": len(all_rows), "n_pairs": len(all_pairs),
             }, ensure_ascii=False))
         if args.json:
-            Path(args.json).write_text(json.dumps(all_rows, ensure_ascii=False, indent=1))
-        if args.with_latest and per_day_raw:
-            latest = max(per_day_raw)
-            latest_rows, latest_pairs, latest_shadow = per_day_raw[latest]
-            latest_summary = _single_day_summary(latest, latest_rows, latest_pairs, latest_shadow)
-            _write_single_day_outputs(latest, latest_rows, latest_summary, args.verbose)
+            _atomic_write_text(Path(args.json), json.dumps(all_rows, ensure_ascii=False, indent=1))
+        if args.with_latest:
+            # target 只决定 v1 日期；v2 窗口人群仍严格来自 _dates_in_range，不被 target 补建扩窗。
+            if latest_target not in per_day_raw:
+                res, pairs, _shadow_ok, _bad = build_rows(db, latest_target)
+                per_day_raw[latest_target] = (res, pairs, _shadow_ok)
+            latest_rows, latest_pairs, latest_shadow = per_day_raw[latest_target]
+            latest_summary = _single_day_summary(latest_target, latest_rows, latest_pairs, latest_shadow)
+            _write_single_day_outputs(latest_target, latest_rows, latest_summary, args.verbose)
         return
 
     date = args.date or (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
@@ -1453,7 +1503,7 @@ def main():
     summary = _single_day_summary(date, results, fidelity_pairs, shadow_collected)
     _write_single_day_outputs(date, results, summary, args.verbose)
     if args.json:
-        Path(args.json).write_text(json.dumps(results, ensure_ascii=False, indent=1))
+        _atomic_write_text(Path(args.json), json.dumps(results, ensure_ascii=False, indent=1))
 
 
 if __name__ == "__main__":

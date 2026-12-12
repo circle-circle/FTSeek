@@ -16,9 +16,11 @@ def _db(path: Path, rows):
         delivery_outcome TEXT, scheduled_instant TEXT, progress_at TEXT)""")
     for i, row in enumerate(rows):
         conn.execute("INSERT INTO executions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
-            str(i), row["job_id"], "builtin", "p", 1, 1, row["status"], "",
-            "", row["finished_at"], row.get("error"), 0, None,
-            row.get("delivery_outcome", "suppressed"), "", None))
+            str(i), row["job_id"], "builtin", "p", 1, 1, row["status"],
+            row.get("claimed_at", ""), row.get("started_at", ""),
+            row.get("finished_at"), row.get("error"), 0, None,
+            row.get("delivery_outcome", "suppressed"),
+            row.get("scheduled_instant", ""), row.get("progress_at")))
     conn.commit()
     conn.close()
 
@@ -78,3 +80,150 @@ def test_missing_receipt_db_runs_fallback(tmp_path, monkeypatch):
     monkeypatch.setattr("scripts.error_alert.run", lambda **kwargs: 0)
     assert fb.main(["--job-id", "alert", "--db", str(tmp_path / "missing.db"),
                     "--jobs", str(jobs), "--dry-run"]) == 0
+
+
+# ── DEB-20261212 §11.1B: 15-min SLO 相位 / hung / delivery 故障注入 ──
+
+def _health_at(db, jobs, now):
+    return fb.health("alert", now=now, db_path=db, jobs_path=jobs)
+
+
+def test_phase_15min_slo_detects_first_missed_tick(tmp_path):
+    """last success :00 → system :04 健康; :15 missed → :19 检出 (missed 后 4min)。"""
+    db = tmp_path / "exec.db"
+    t0 = datetime(2026, 12, 13, 0, 0, tzinfo=timezone.utc)
+    _db(db, [{"job_id": "alert", "status": "completed", "finished_at": t0.isoformat()}])
+    jobs = tmp_path / "jobs.json"
+    _jobs(jobs)
+    assert _health_at(db, jobs, t0 + timedelta(minutes=4))["state"] == "healthy"
+    assert _health_at(db, jobs, t0 + timedelta(minutes=14))["state"] == "healthy"
+    st = _health_at(db, jobs, t0 + timedelta(minutes=19))
+    assert st["state"] == "degraded" and st["reason"] == "receipt_stale"
+
+
+def test_fresh_running_does_not_mask_stale_completed(tmp_path):
+    db = tmp_path / "exec.db"
+    now = datetime.now(timezone.utc)
+    _db(db, [
+        {"job_id": "alert", "status": "completed",
+         "finished_at": (now - timedelta(minutes=20)).isoformat()},
+        {"job_id": "alert", "status": "running",
+         "started_at": (now - timedelta(seconds=30)).isoformat(),
+         "finished_at": None},
+    ])
+    jobs = tmp_path / "jobs.json"
+    _jobs(jobs)
+    st = _health_at(db, jobs, now)
+    assert st["state"] == "degraded" and st["reason"] == "receipt_stale"
+
+
+def test_newer_hung_running_degrades_even_with_fresh_completed(tmp_path):
+    db = tmp_path / "exec.db"
+    now = datetime.now(timezone.utc)
+    _db(db, [
+        {"job_id": "alert", "status": "completed",
+         "finished_at": (now - timedelta(minutes=5)).isoformat()},
+        {"job_id": "alert", "status": "running",
+         "claimed_at": (now - timedelta(seconds=240)).isoformat(),
+         "started_at": (now - timedelta(seconds=240)).isoformat(),
+         "finished_at": None},
+    ])
+    jobs = tmp_path / "jobs.json"
+    _jobs(jobs)
+    st = _health_at(db, jobs, now)
+    assert st["state"] == "degraded" and st["reason"] == "active_hung:running"
+
+
+def test_older_hung_active_not_masked_by_newer_fresh_active(tmp_path):
+    """预注册：不存在更新的 active 超 180s；较新 fresh active 不得掩盖另一条 hung。"""
+    db = tmp_path / "exec.db"
+    now = datetime.now(timezone.utc)
+    _db(db, [
+        {"job_id": "alert", "status": "completed",
+         "finished_at": (now - timedelta(minutes=5)).isoformat()},
+        {"job_id": "alert", "status": "running",
+         "started_at": (now - timedelta(seconds=240)).isoformat(), "finished_at": None},
+        {"job_id": "alert", "status": "running",
+         "started_at": (now - timedelta(seconds=30)).isoformat(), "finished_at": None},
+    ])
+    jobs = tmp_path / "jobs.json"
+    _jobs(jobs)
+    st = _health_at(db, jobs, now)
+    assert st["state"] == "degraded" and st["reason"] == "active_hung:running"
+    assert st["age_sec"] >= 240
+
+
+def test_newer_fresh_running_within_timeout_keeps_healthy(tmp_path):
+    db = tmp_path / "exec.db"
+    now = datetime.now(timezone.utc)
+    _db(db, [
+        {"job_id": "alert", "status": "completed",
+         "finished_at": (now - timedelta(minutes=4)).isoformat()},
+        {"job_id": "alert", "status": "running",
+         "started_at": (now - timedelta(seconds=60)).isoformat(),
+         "finished_at": None},
+    ])
+    jobs = tmp_path / "jobs.json"
+    _jobs(jobs)
+    assert _health_at(db, jobs, now)["state"] == "healthy"
+
+
+def test_zombie_active_older_than_fresh_completed_does_not_block(tmp_path):
+    """历史 orphan claimed (后续 run 已证明活性) 不造成永久 degraded。"""
+    db = tmp_path / "exec.db"
+    now = datetime.now(timezone.utc)
+    _db(db, [
+        {"job_id": "alert", "status": "claimed",
+         "claimed_at": (now - timedelta(hours=3)).isoformat(), "finished_at": None},
+        {"job_id": "alert", "status": "completed",
+         "finished_at": (now - timedelta(minutes=4)).isoformat()},
+    ])
+    jobs = tmp_path / "jobs.json"
+    _jobs(jobs)
+    assert _health_at(db, jobs, now)["state"] == "healthy"
+
+
+def test_delivery_failed_degrades(tmp_path):
+    db = tmp_path / "exec.db"
+    now = datetime.now(timezone.utc)
+    _db(db, [{"job_id": "alert", "status": "completed", "delivery_outcome": "failed",
+              "finished_at": (now - timedelta(seconds=30)).isoformat()}])
+    jobs = tmp_path / "jobs.json"
+    _jobs(jobs)
+    st = _health_at(db, jobs, now)
+    assert st["state"] == "degraded" and st["reason"] == "delivery_failed"
+
+
+def test_delivery_unknown_or_missing_fails_closed(tmp_path):
+    now = datetime.now(timezone.utc)
+    for i, outcome in enumerate(("weird", None)):
+        db = tmp_path / f"exec_unknown_{i}.db"
+        _db(db, [{"job_id": "alert", "status": "completed", "delivery_outcome": outcome,
+                  "finished_at": (now - timedelta(seconds=30)).isoformat()}])
+        jobs = tmp_path / "jobs.json"
+        _jobs(jobs)
+        st = _health_at(db, jobs, now)
+        assert st["state"] == "degraded" and st["reason"].startswith("delivery_unknown")
+
+
+def test_delivery_queued_disclosed_not_claimed_delivered(tmp_path):
+    db = tmp_path / "exec.db"
+    now = datetime.now(timezone.utc)
+    _db(db, [{"job_id": "alert", "status": "completed", "delivery_outcome": "queued",
+              "finished_at": (now - timedelta(seconds=30)).isoformat()}])
+    jobs = tmp_path / "jobs.json"
+    _jobs(jobs)
+    st = _health_at(db, jobs, now)
+    assert st["state"] == "healthy"
+    assert st["delivery_outcome"] == "queued" and "delivery_note" in st
+
+
+def test_delivery_suppressed_and_delivered_healthy(tmp_path):
+    now = datetime.now(timezone.utc)
+    for i, outcome in enumerate(("suppressed", "suppressed_acked", "delivered")):
+        db = tmp_path / f"exec_ok_{i}.db"
+        _db(db, [{"job_id": "alert", "status": "completed", "delivery_outcome": outcome,
+                  "finished_at": (now - timedelta(seconds=30)).isoformat()}])
+        jobs = tmp_path / "jobs.json"
+        _jobs(jobs)
+        assert _health_at(db, jobs, now)["state"] == "healthy"

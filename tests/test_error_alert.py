@@ -466,7 +466,11 @@ def test_rotated_sources_matches_daily_alert_summary_convention():
 
 
 def test_crontab_points_at_python_version():
-    """crontab 是挂载面之一: 必须已从 .sh 切到 .py, 否则重写等于没上线。"""
+    """crontab 是挂载面之一: 必须已从 .sh 切到 .py, 否则重写等于没上线。
+
+    DEB-20261212 §11: 接受两种载体 — 直调 error_alert.py, 或条件兜底
+    error_alert_fallback.py --job-id <id> (健康零业务扫描, 失鲜才接管全量扫描)。
+    """
     try:
         cur = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=30)
     except Exception as e:
@@ -477,7 +481,9 @@ def test_crontab_points_at_python_version():
               if ln.strip() and not ln.strip().startswith("#") and "error_alert" in ln]
     assert active, "crontab 里已无 error_alert 条目 ⇒ 告警面被静默摘除"
     for ln in active:
-        assert "error_alert.py" in ln, f"仍指向旧 .sh (六缺陷仍在): {ln}"
+        direct = "error_alert.py" in ln
+        fallback = "error_alert_fallback.py" in ln and "--job-id" in ln
+        assert direct or fallback, f"仍指向旧 .sh 或无有效载体 (六缺陷仍在): {ln}"
         assert "error_alert.log" in ln, f"stdout 未落盘 ⇒ 守卫自己崩了查不到: {ln}"
     assert len(active) >= 2, f"至少应覆盖盘中两条, 实际 {len(active)}: {active}"
 

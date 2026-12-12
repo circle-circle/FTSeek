@@ -31,6 +31,17 @@ WEEKLY_JOB_ID = "1e9c597b0262"
 # 仓库相对引用: 前面不是 '/' 或单词字符 (排除 /root/.hermes/skills/.../scripts/x.py)
 _REPO_SCRIPT = re.compile(r"(?<![/\w])scripts/([A-Za-z0-9_\-]+\.(?:py|sh))")
 _SQL_SELECT = re.compile(r"\bSELECT\b.{0,400}?\bFROM\b", re.S | re.I)
+_RUNBOOK_POINTER = re.compile(
+    r"/opt/ftseek/FTSeek-US/ops/hermes/runbooks/([A-Za-z0-9._-]+\.md)")
+
+
+def _runbook_text(prompt: str) -> str | None:
+    """有效仓内 runbook 指针即执行载体；缺失/坏指针不得冒充 runnable。"""
+    match = _RUNBOOK_POINTER.search(prompt)
+    if not match:
+        return None
+    path = REPO / "ops" / "hermes" / "runbooks" / match.group(1)
+    return path.read_text(encoding="utf-8") if path.is_file() else None
 
 
 @pytest.fixture(scope="module")
@@ -86,8 +97,10 @@ def test_enabled_job_has_something_to_run(jobs):
             continue
         pr = (j.get("prompt") or "").strip()
         script = j.get("script")
+        if j.get("no_agent") is False and _runbook_text(pr) is not None:
+            continue                      # 短指针 + 仓内版本化 runbook = agent 驱动
         if len(pr) >= 200:
-            continue                      # agent 驱动
+            continue                      # legacy 长 prompt
         if script:
             assert (LIVE_SCRIPT_DIR / script).exists(), (
                 f"{j['id']} ({j['name']}) 的 no_agent 脚本 {script} 在线上不存 — 空转")
@@ -99,16 +112,19 @@ def test_enabled_job_has_something_to_run(jobs):
 def test_weekly_review_step5_uses_repo_script(jobs):
     job = [j for j in jobs if j["id"] == WEEKLY_JOB_ID]
     assert job, f"周日复盘 job {WEEKLY_JOB_ID} 不见了 — 若已下线请同步删本测试"
-    pr = job[0]["prompt"]
+    pr = _runbook_text(job[0]["prompt"])
+    assert pr is not None, "周日复盘缺有效仓内 runbook 指针"
     assert "scripts/weekly_trade_summary.py" in pr
     assert "trade_records" not in pr, "Step 5 又把表名写回 prompt 了"
 
 
 def test_weekly_review_sections_do_not_self_push(jobs):
     """本 job 的最终消息即交付物; 章节脚本若自己再推一次飞书 = 同一内容每周两遍."""
-    pr = next(j for j in jobs if j["id"] == WEEKLY_JOB_ID)["prompt"]
+    prompt = next(j for j in jobs if j["id"] == WEEKLY_JOB_ID)["prompt"]
+    pr = _runbook_text(prompt)
+    assert pr is not None, "周日复盘缺有效仓内 runbook 指针"
     for name in ("ic_weekly_report.py", "symbol_performance_report.py"):
         calls = [l for l in pr.splitlines() if name in l and "python3" in l]
-        assert calls, f"prompt 里找不到 {name} 的调用 (章节被删? 同步本测试)"
+        assert calls, f"runbook 里找不到 {name} 的调用 (章节被删? 同步本测试)"
         for line in calls:
             assert "--no-push" in line, f"{name} 缺 --no-push, 会与本消息重复推送: {line.strip()}"

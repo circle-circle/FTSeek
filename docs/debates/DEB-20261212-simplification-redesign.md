@@ -1,7 +1,8 @@
 # DEB-20261212 · 历史规则、复杂工作流、Prompt 与 Skills 减法重设计
 
-> 状态：重设计提案，未实施。依据全文静态普查、关键文件阅读、生产日志/产物、crontab/Hermes jobs 与仓外 DA skill 核查。
-> 边界：本批不改代码/config/cron/prompt/DB，不重启；不把“旧”直接等同于“可删”，不新增平行 SSOT/证据平台。
+> 状态（2026-12-13 §11 更新）：§8/§9 两批已实施并合入 `main`；§10 独立复查确认的 A–F 缺口已按 §11 第三批最小修复——**A/B/D/E/F 闭环，C 仅 reliability 子集（runner 激活门仍 open）**。本批 scripts/tests/docs＋仓外 DA 两文件，不激活/不重启；自然窗待验。
+> 原提案状态（历史，已被 §8–§10 更新）：重设计提案，未实施。依据全文静态普查、关键文件阅读、生产日志/产物、crontab/Hermes jobs 与仓外 DA skill 核查。
+> 原提案边界（历史）：本批不改代码/config/cron/prompt/DB，不重启；不把“旧”直接等同于“可删”，不新增平行 SSOT/证据平台。
 > 现行约束：Playbook 唯一下单与持仓管理管线；`scan_loop` 的 housekeeping、遗留/手动仓退出、独立告警、原始有效影子采集不得误伤。
 
 ## 0. 总结论
@@ -505,3 +506,236 @@ cmp -s /root/.hermes/scripts/deb0815_stoploss_monitor.py ops/hermes/deb0815_stop
 - 本批 scripts/cron 改动不需要重启 app；MainPID 708684 不变。
 - **未实施**：`auto_adjudicate` cron 激活（NO_SPEC/COLLECTOR_ONLY 项仍需白名单/产物契约，不能全量执行）；DA 输入压缩/挑战者条件化、完整 skill 镜像、registry 包拆分、实时核心大重构。
 - 本批未 commit/未 push。最后更新：2026-12-12。
+
+## 10. 独立落地后复查与更新建议（2026-12-13，Codex）
+
+> 轮次边界：本轮只写回本 DEB 与 `handoff.md` 两个 `.md`；不改实现/config/cron/DB，不重启、不推送。验证均为只读或 `/tmp` 隔离；§0–§9 历史原文保留，顶部状态已按落地事实更新。
+
+### 10.1 总判定
+
+**大体落地，部分闭环；不能宣称全仓绿，也不能把 auto_adjudicate / error_alert / DA canonical 视为全部 P0 完成。** 减法方向保留：死队列、假 advisory success、重复调度、历史混放与备份混放已有实质收敛；但本轮独立重跑发现若干“已部署≠已验收”的缺口。
+
+已确认落地：
+
+- 实现 commit **`7ce5de52c6a3f32b06d28aa34439374d35d152c3`**（23 files，+7629/−6199）已是当前 `main` HEAD **`1dc65e6662e3cd4d76685b9bb5cf8a3fb3979afe`** 的 ancestor，`origin/main` 同 HEAD。§8.4/§9.3 与 handoff 旧条“未 commit/未 push”为 stale。
+- 服务 MainPID **708684**，active/running，自 2026-12-12 22:58:02 CST 起，NRestarts=0；独立启动冒烟 **8/8 exit=0**（23:46:16，日志 `/tmp/deb20261212_postimpl_startup_smoke.log`）。journal 自重启 `-p err..alert` 无条目，Traceback/CRITICAL/`] ERROR:` grep=0。
+- 只读 SQL：`data/ftseek_us.db` 未平仓仅 **US.AAPL LONG 7 PLAYBOOK_SIM**；`data/exit_ledger.db` exit_intents=0、exit_legs=0、nonBOOKED=0、unsettled=0。
+- 周一性能仪器未被本批改动：`git diff 04687451d HEAD -- app/data/kline_error_policy.py daily_kline_delta.py daily_kline_shared.py futu_lv3_provider.py` 为空；`.env.us` 无 `FUTU_DAILY_K_QUOTA_BREAKER`/`DAILY_KLINE_DELTA_SIDECAR`（缺省 ON）。quota/sidecar/B3 相关 **12P**（`/tmp/deb20261212_postimpl_quota_sidecar_b3.log`）。
+- registry 只读三视图各 **133 items / 30 terminal_mounted_candidates**，automatic_action=none；W7 `8a989cf4501d`、hard-stop `0104bac6e9fd`/`582b61f0e1a4` enabled=False；`data/deb0815_stoploss_state.json` tripped=True 保留。
+- EOD producer 已 stub：`scheduler_triggers._trigger_eod_agent_review` return None；`agent_bridge.py` 本批 diff=0。requests `eod_us_*.json`=170，最新 `eod_us_20261212_053435.json` mtime=2026-12-12T05:34:35+08:00；responses `eod_us_*.json`=68，最新 mtime=2026-06-13；queue DB `agent_requests`=349，`generate_eod_review`=257，max created_at=2026-12-12T05:34:35.361386（部署前）。**部署后暂无新 request，但下一 EOD 自然周期未验**。
+- DA skill 归档 MANIFEST 前轮已验：119 files / 9,915,513 bytes，hashes+sizes match，5 kept backups，remaining `.bak` not kept=0；manifest sha `778705fa83652daf6e52103958191c659f62574a4bccae9d7e7f1eb2db706fbc`。
+
+### 10.2 独立测试真实结果
+
+| 范围 | 结果 | 日志 | 分类 |
+|---|---:|---|---|
+| 7 个新测试，repo-default `PYTHONPATH=.` | **1F/20P** | `/tmp/deb20261212_postimpl_new_tests.log` | F=`ModuleNotFoundError: strategy_memory`，测试 import 顺序/可移植性 |
+| 同 7 个新测试，显式 skill path | **21P** | `/tmp/deb20261212_postimpl_new_tests_explicit_skill_path.log` | 上项非已证生产失败 |
+| 相关回归束 | **325P/5F** | `/tmp/deb20261212_postimpl_related_bundle.log` | 4F=本批 prompt/cron 指针化后旧契约未同步；1F=census pre-existing |
+| parent `508af609a` 隔离 census | **1F** | `/tmp/deb20261212_postimpl_parent_census.log` | 证明 census 3 violations 非本批引入 |
+| DA contract 束（显式 skill path） | **305P/4F** | `/tmp/deb20261212_postimpl_da_contract_bundle.log` | 4F=真实 checkpoint 字节对拍，research-age/cross-day 标注 vs 旧备份 |
+| 同 4F，`DA_RESEARCH_AGE_LABEL=0 DA_RESEARCH_CROSSDAY_MARK=0` | **4P** | `/tmp/deb20261212_postimpl_da_age_crossday_off.log` | 支持“pre-existing 标注差异，非本批 Gate/备份归档引入” |
+| quota/sidecar/B3 | **12P** | `/tmp/deb20261212_postimpl_quota_sidecar_b3.log` | 周一仪器未受本批扰动 |
+| error_alert timing/running/delivery 隔离 | 见 §10.4B | `/tmp/deb20261212_postimpl_fallback_timing_isolation.log` | 只调 `health()`，临时 DB/jobs，零推送 |
+| cf replay append/empty-latest 隔离 | 见 §10.4E | `/tmp/deb20261212_postimpl_cf_replay_isolation.log` | 临时 DB＋临时 OUT，零生产写 |
+
+关键复跑命令：
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. ./venv/bin/python -m pytest -p no:cacheprovider \
+  tests/test_da_canonical_gate_order.py tests/test_review_advisory_semantics.py \
+  tests/test_auto_adjudicate_p0.py tests/test_shadow_registry_views.py \
+  tests/test_hermes_runbook_pointers.py tests/test_error_alert_fallback.py \
+  tests/test_cf_pullback_replay_combined.py -q
+
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.:/root/.hermes/skills/deep-stock-analysis/scripts \
+  ./venv/bin/python -m pytest -p no:cacheprovider <同上 7 files> -q
+
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.:/root/.hermes/skills/deep-stock-analysis/scripts \
+  DA_RESEARCH_AGE_LABEL=0 DA_RESEARCH_CROSSDAY_MARK=0 \
+  ./venv/bin/python -m pytest -p no:cacheprovider \
+  tests/test_da_shortk_na.py::test_off_byte_identical_real_checkpoints \
+  tests/test_da_srcstatus_full.py::test_off_byte_identical_real_checkpoints \
+  tests/test_da_earnings_tristate.py::test_off_byte_identical_real_checkpoints \
+  tests/test_da_earnings_tristate.py::test_on_has_next_byte_identical_real_checkpoints -q
+
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. ./venv/bin/python \
+  /tmp/deb20261212_postimpl_fallback_timing_isolation.py
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. ./venv/bin/python \
+  /tmp/deb20261212_postimpl_cf_replay_isolation.py
+```
+
+相关回归束 5F 明细：
+
+- `test_config_key_census.py::test_gate_no_new_dead_keys`：3 violations=`default_method`、`simulated_mode_force_options`、`<self_check>:reasoning_effort`。parent 隔离同 F ⇒ pre-existing。线索：`scripts/da_model_ab_replay.py:295 body["reasoning_effort"]="high"` 翻活哨兵；另两键仅定义行。
+- `test_hermes_job_prompts.py` 3F：enabled agent 短指针被旧 `len(prompt)>=200` 判空转；weekly Step5/两个 report `--no-push` 旧契约仍查 prompt 字面。backup jobs 对照：旧契约 backup 全过、current 全失败 ⇒ 本批指针化后旧契约未同步，非已证生产空转（runbook 保留步骤）。
+- `test_error_alert.py::test_crontab_points_at_python_version`：旧契约要求所有 error_alert cron 直指 `error_alert.py`；current 4 行 fallback＋1 行其他，backup 5 行全 direct ⇒ 本批 fallback 替换后旧挂载契约未同步。
+
+作者自述的 157P/237P/293P/1F/17P/57P 未在本轮全部独立重跑，不作为本轮“全绿”凭据。
+
+### 10.3 状态与归档勘误
+
+- **commit/push**：已合入 `main` 且 `origin/main` 同 HEAD；旧“未 commit/未 push”作废。
+- **handoff 归档计数**：旧条“455 个 pre-Dec 日期段”错，实测 **456**（Oct 160＋Nov 296）。落地批后、本轮写回前快照：before/current/archive sections=582/128/456；bytes=1,803,375/363,677/1,443,118。
+- **归档 hash scope**：claimed sha `5cbf74420db8a0d3bcb034b16565116d27e397cc93b8c6f05179e40c374d8c17` 命中＝archive 从首个 `## 2026-`（offset 172）到末尾的 substring（1,442,946 bytes），即 join(old pre-Dec sections)；**不是 whole archive file hash**。whole archive sha=`f4f2970ce7e248db502bfa3ff438ea5a58462d6306ace18f3f565b6a8719c748`。
+- **落地批当时现役队列保留**：old prefix before first `## 2026-12-12` sha `782b2f7799eeb29e780f98d885f52ddeaf7519267283f6dab2bb0136bd28d319`＝当时 current 去掉插入归档指针后同 sha。本轮复查另新增 A 表 follow-up 行与 12-13 流水条，属本次 `.md` 更新，不改变该历史核验。
+- 证据日志：`/tmp/deb20261212_postimpl_final_state.log`、`/tmp/deb20261212_postimpl_eod_hermes_state.log`、`/tmp/deb20261212_postimpl_error_alert_receipts.log`。
+
+### 10.4 攻击点与更新建议
+
+#### A. DA canonical 主张过宽：fresh `run_full` 已修，但入口覆盖不全
+
+- fresh `run_full`：`_ftseek` 构造 ~1798 先于 Gate ~1822 ✅。
+- 但 bridge 仍 `_vr_pre=_adapter.to_voting_result(a)` ~2248、`vr=_adapter.to_voting_result(a)` ~2255；`run_analyze_only` Gate ~2663 先于 `_ftseek` ~2698。新测试只查 exact `adapter.to_voting_result(analysis)` 首现/计数，漏 `_adapter` 与 analyze-only。
+- adapter 文件是 `adapter.py`；`to_voting_result` 只读，但四视图不纯：`to_signal_score` uuid/time、`to_exit_meta` time、`to_ic_snapshot` time＋import `ic_writer`。前轮 321 重放 decision/tier/conf/pos 0 变化 ⇒ **测量完整性，非 live P0**。
+- 仓外 pipeline 不在本 commit；归档有历史 `pipeline.bak`，但**无本批 pre-change 备份**（current `pipeline.py` mtime 22:28:39；MANIFEST 历史 bak 最新 20261130/20261117 等）⇒ rollback/diff 证据缺口。
+
+**更新建议**：把“Gate/bridge/DB 共用 canonical view”钉到所有入口（`run_full`、bridge、`run_analyze_only`），每份 analysis 只构造一次；测试用 AST/入口级断言而非 exact string count。下一次仓外 DA 改动前先留版本化 pre-change 备份/diff。仍按测量完整性批次，不升级为交易 P0，除非后续消费方追踪证明 live decision/sizing/exit 受影响。
+
+#### B. error_alert fallback 违反 15-min 目标，且健康语义偏窄
+
+- `DEFAULT_MAX_AGE_SEC=1200`；Hermes `*/15`，system `:04/:19/:34/:49`。隔离模拟 last success :00：system :04 age4 healthy、:19 age19 healthy、:34 age34 degraded ⇒ **检出≈last success 后 34min / 首个 missed :15 后 19min**，不满足 §2.3 的 15-min 目标。
+- `health()` 只查最新 **finished** receipt（`finished_at IS NOT NULL ORDER BY datetime(finished_at) DESC LIMIT 1`），忽略更新 running/hung；隔离中 newer running `finished_at NULL`＋fresh finished ⇒ healthy。
+- 要求 `status=completed` 且无 error；`delivery_outcome` 不参与。隔离中 completed＋`delivery_outcome=failed` ⇒ healthy。历史四 job 570 条均 completed/suppressed（`/tmp/deb20261212_postimpl_error_alert_receipts.log`）。
+- 现有 5 测试不覆盖 timing/hung/delivery。健康只读；degraded 先 PushHub HIGH sync 再 `error_alert.run`。
+
+**更新建议**：在宣称“独立层 15min 内告警”前，预注册 max_age＋system 相位＋Hermes 周期的组合，并补 running/hung、delivery failure、receipt unreadable 的故障注入。区分“执行活性”和“交付成功”，不要把 completed/suppressed 一律等价于告警已交付。旧 `test_error_alert.py` 挂载契约须同步到 fallback，而不是假装绿。
+
+#### C. auto_adjudicate 只修了部分 runner reliability，P0 未闭环
+
+已修：rc≠0 优先、execute stale mtime→`STALE_VERDICT_ARTIFACT`、summary failed/ok＋rc=1、atomic `.tmp replace`。
+
+仍缺：lock/并发（固定 `.tmp` race）、自身 receipt、hash/run-id 绑定（仅 mtime）；`NO_EVAL_SCRIPT`/`SCRIPT_MISSING`/`COLLECTOR_ONLY`/`NO_SPEC` 不计 failed；due-surface/whitelist/spec completeness 未解；未挂 cron。默认 read-only 仍写 `OUT_LATEST` 除非 `--dry`；**本轮勿跑生产**。
+
+**更新建议**：继续归属 `DEB-20261210-evidence-factory-settlement-discipline.md` §13/§16 的修订门，不新建第二套结算器。激活前至少补并发锁、run-id/hash 绑定、自身活性 receipt、到期面/白名单/spec 完整性与 execute 自然失败反例。不得称 P0 complete。
+
+#### D. Runbook stale-OKR 检查太窄，weekly 仍过期
+
+- 新测试只拒 exact `11 月判分块尚未建设`/`当前阶段（2026-11）`。weekly runbook 仍含 `🎯 当前阶段 (OKR-2026-11) —— 全部原样抄 Step 2 的 11 月块`（line 81）＋旧 settlement/Kill-Pivot 语（line 34/83/84/99）；postmarket 已清成 handoff pointer。
+- 正面证据：三份 runbook 与旧 prompt bash blocks/`###` headings 逐字保留（postmarket 12/12、premarket 6/6、weekly 5/5），diff logs `/tmp/deb20261212_runbook_diff_{postmarket-comprehensive-review.md,premarket-preflight.md,weekly-comprehensive-review.md}.log`。steps/timeouts 保留，但 weekly 过期 OKR 未真正路由。
+- 旧 Hermes 契约 3F 需同步到 runbook 指针，而非恢复长 prompt。
+
+**更新建议**：weekly 输出格式改为“按 handoff 顶部现役队列＋当前 OKR/届期状态渲染”，删除机械抄 11 月块/旧 Kill-Pivot 指令；stale 检查覆盖 runbook 正文与语义变体，不只 exact prompt 字符串。同步 `test_hermes_job_prompts.py` 到 runbook 载体。
+
+#### E. cf combined 边界：空 latest、append 重复、非原子双写
+
+- `--with-latest` 用 `max(per_day_raw)`（仅有 rows 日期）；最新 calendar/requested date 无 rows 会发上一日 v1，不同于旧单日默认 yesterday。隔离：requested latest 2026-12-11 无 rows，v1 summary date=2026-12-10。
+- v1 `OUT_JSONL.open("a")` ⇒ rerun 重复历史行；隔离同日两次 1→2 行且 identical。v2 fresh overwrite；双产物写非原子。
+- 测试只覆盖两有 rows 日期。下一自然 tick pending（cron `47 5 * * 2-6`，next≈Tue 12-15 05:47 CST）。
+
+**更新建议**：先定义空 latest 语义（发空日 v1、跳过 v1、还是显式 no_rows receipt）与 v1 幂等/去重策略；双产物采用原子 publish 或至少失败可恢复。下一自然 tick 核 v1/v2 日期/行数/字段/receipt；若重复或空 latest 不可接受，回滚 cron 到旧双入口或修 writer，不静默改判据。
+
+#### F. 测试可移植性
+
+`test_da_canonical_gate_order.py` 在 `sys.path.insert(0, SKILL)` 前 import `strategy_memory`；repo-default 失败、显式 skill path 过。低优先测试卫生：先插 path 再 import，或显式 skip 外部依赖。
+
+#### G. 治理分离已大体成立，但计数/hash 须勘误
+
+registry 三视图、config 死键六面（仅 docs hits；cron/systemd/Hermes/hooks/dynamic/validator/audit/defaults 零）、skill 备份归档均已核。handoff 归档 count/hash scope 见 §10.3。不得把“455/whole-file hash”继续当事实。
+
+### 10.5 更新后的优先级与下一批
+
+| 优先级 | 批次 | 前置门 | 本轮边界 |
+|---|---|---|---|
+| 1 | **告警 SLO**：error_alert timing/hung/delivery | 预注册 max_age/相位；故障注入；旧挂载契约同步 | 不删最后独立告警人；健康不重复业务扫描 |
+| 2 | **DA canonical 完整性**：全入口一次构造 | 入口级/AST 测试；仓外 pre-change 备份；消费方追踪 | 测量完整性，非已证交易 P0 |
+| 3 | **runner 剩余 P0**：锁/receipt/run-id/到期面/白名单 | DEB-20261210 修订门；execute 自然失败反例 | 不新建证据平台；不自动翻注册表 |
+| 4 | **runbook/旧契约同步**：weekly stale OKR＋Hermes/cron 测试 | runbook 正文语义检查；backup/current 对照 | 保留 steps/timeouts；不恢复长 prompt |
+| 5 | **cf replay 语义**：空 latest/幂等/原子 | 下一自然 tick；隔离反例；判据不变 | 不静默改历史行口径 |
+| 6 | **测试卫生/归档勘误** | import 顺序；count/hash scope 写回 | 低优先，不占行为变更名额 |
+
+DA 输入压缩、挑战者条件化、完整 skill 镜像、registry 包拆分、实时核心大重构仍不在本轮；各自预注册影子＋一次一变量＋用户裁。
+
+### 10.6 未验证与不做
+
+**未验证**：下一 DA 批次 Gate 自然产物；下一 EOD 复盘周期无新 request；error_alert 下一自然健康/失鲜 tick；cf 下一自然 v1/v2；runner execute 自然失败；12-14 周一 RTH 性能验收；Hermes outage 真实注入；全仓 12k 测试；仓外 pipeline 本批 pre-change diff/rollback。
+
+**不做**：不改实现/config/cron/DB；不重启、不推送；不整体关闭 `scan_loop`、原始影子、遗留/手动仓退出；不清 tripped；不自动翻注册表；不让 LLM 自动改参；不新建第二套 SSOT/证据工厂/判分器/调度账本；不把本轮建议当作实施授权。
+
+## 11. 第三批：复查缺口最小修复（2026-12-13，用户「请根据问题确认无误存在执行优化修复」）
+
+### 11.1 预注册（实施前写死，2026-12-13 00:4x CST）
+
+**范围**：仅 `scripts/`、`tests/`、`docs/` ＋仓外 DA skill 两文件（`pipeline.py`/`adapter.py`）。不改 app/config/env/cron/交易门/四锁/注册表；不激活 auto_adjudicate/evidence factory；不整体 gate `scan_loop`；不真实推送；不跑生产 execute；scripts-only 不重启。§10 的 A–F 缺口已逐条对照源码再次确认成立后才实施。
+
+**A. DA canonical 全入口（测量完整性，非交易 P0）**
+- 判据：每份 analysis 的 `voting_result` 只构造一次；`run_full` 与 `run_analyze_only` 均在 `signal_gate.evaluate_signal` **之前**构造；Stage4 与 bridge 复用同一 canonical；bridge WARN confidence 覆盖只改局部 copy，不污染 canonical。
+- 方法：pipeline 模块级 `_ensure_ftseek_views(analysis)`（已有 voting_result 整组复用，缺才补四视图）；adapter `to_signal_score`/`to_exit_meta`/`analysis_to_instruction` 增可选 `voting_result=None`（有则复用否则自算）；**`to_voting_result` 签名不动**（外部 `test_fresh_event_origin.py` 单参 monkeypatch 兼容）；`to_ic_snapshot` 不加 kw（不用 vr）。
+- 不宣称：DB 全复用/full purity——`to_signal_score` uuid/time、`to_exit_meta` time、`to_ic_snapshot` time＋ic_writer 自算 decision_id/factors 仍在；cached 分支仍故意跳 Gate/IC/Obsidian，fallback 只补视图不重跑副作用。
+- 测试：AST/入口级断言替换 exact string count；import 顺序修复（先插 skill path 再 import）。
+- 备份：`/opt/ftseek/backups/da-skill-pre-20261213-canonical/`（pipeline＋adapter＋sha256 manifest），改前核 hash 未漂。
+
+**B. error_alert fallback SLO（15-min 目标）**
+- completed freshness **900s**；active（claimed/running）/hung 阈值 **180s**（=carrier timeout）。
+- activity 时刻 = 可解析的 finished_at/progress_at/started_at/claimed_at/scheduled_instant 之最新。
+- 健康 = 最新 completed ≤900s 且无 error 且 delivery 健康，**且**不存在更新的 active 超 180s；fresh running 不得掩盖已失鲜 completed。
+- 相位验证：last success :00 → Hermes :15 missed → system :19 检出（首个 missed 后 4min，满足 §2.3 15-min 目标）。
+- delivery 语义：`failed`→degraded；`suppressed`/`suppressed_acked`/`delivered`→健康；`queued`/`not_configured`→不算执行失败但披露 outcome（不冒充已交付）；**unknown/missing→degraded fail-closed**。
+- disabled 静默；unreadable degraded；degraded 先 PushHub HIGH sync 再 `error_alert.run`（不变）。
+- 旧 `test_error_alert.py` 挂载契约同步接受 fallback＋job-id（保留 log/coverage 断言）；`docs/CONTROL-LOOP-LEDGER.md` fallback 行同步新语义。
+
+**C. auto_adjudicate reliability 子集（不激活）**
+- `fcntl.flock` 非阻塞并发锁（锁文件在 OUT_LATEST.parent；busy→rc1，不执行不写 receipt，避免 clobber）。
+- main 生成顶层 `run_id`（放 main 不动 evaluate 确定性）。
+- execute 每项 artifact sha256/mtime（`artifact_evidence`）。
+- 原子自身 receipt `data/review/auto_adjudicate_receipt.json`（run_id/report hash/exit code/started/finished/summary）。
+- `gaps`（NO_EVAL_SCRIPT/SCRIPT_MISSING/COLLECTOR_ONLY/NO_SPEC）单列，`activation_ready=false`，不算 execution failure。
+- 原子写改 tempfile 唯一 tmp＋`os.replace`（避免固定 `.tmp` race）。
+- 仍缺（不宣称闭环）：due-surface/whitelist/spec completeness；DEB-20261210 D1–D9 未批、P1–P5 未启动；不挂 cron；不跑生产 execute；默认仍写 OUT_LATEST 除非 `--dry`。
+
+**D. weekly runbook 路由**
+- Step2 注释与输出格式改按 handoff 顶部现役队列＋ADJUDICATED＋当前/届期 OKR 状态渲染；删机械抄 11 月块/旧 Kill-Pivot/旧 settlement-runner 指令；**保留 5 个 bash steps/timeouts/no-push**。
+- stale 检查扩到 runbook 正文语义变体；`test_hermes_job_prompts.py` 同步到 runbook 载体（enabled agent 有有效 repo runbook 指针即 runnable，不再 `len(prompt)>=200`；weekly Step5/`--no-push` 从 runbook 检查）。
+- `scripts/okr_status.py` 自身仍标 2026-11 现行，本批不扩修脚本；runbook 按权威状态路由而非盲信标签。
+
+**E. cf replay 语义**
+- target date = `--to-date` 否则旧单日默认 yesterday（**非** max 有 rows 日期）；`--with-latest` 时 target 未 build 则 build once；空 target 也发 target-date 空 v1（显式空日语义）。
+- v1 JSONL 按 row `date` 幂等：删同 date 旧行、保留其他日期、append 当前、temp+replace；latest/v2 temp+replace。
+- 披露：双文件整体事务仍非原子（先 v1 后 latest；失败可恢复=重跑幂等）。
+- 判据不变；下一自然 tick **12-15 05:47 CST** 待验。
+
+**F. 测试卫生**：DA 测试 import 顺序；旧 Hermes/error_alert 契约同步；census 1F pre-existing 不在本批。
+
+**验证计划**：隔离 pytest 束（repo-default＋显式 skill path）、相关回归束、DA contract 束＋外部 fresh-event、quota/sidecar/B3、`check_undefined_names.py`、changed py_compile、`git diff --check`；不跑生产 execute/不推送/不重启。
+
+### 11.2 实施记录（2026-12-13，Codex）
+
+**授权与边界**：用户「请根据问题确认无误存在执行优化修复」。§10 A–F 缺口逐条对照源码再次确认成立后，按 §11.1 预注册实施。仅 `scripts/ tests/ docs/ ops/hermes/runbooks/`＋仓外 DA `pipeline.py/adapter.py`；不改 app/config/env/cron/交易门/四锁/注册表；不激活 auto_adjudicate/evidence factory；不整体 gate `scan_loop`；不真实推送；不跑生产 execute；scripts-only **不重启**。服务 MainPID **708684** 不变（active since 2026-12-12 22:58:02 CST，NRestarts=0）。
+
+**闭环状态**：A/B/D/E/F 已修；C 仅 reliability 子集，激活门仍 open。
+
+| 项 | 已修 | 仍 open / 披露 |
+|---|---|---|
+| A DA canonical | 模块级 `_ensure_ftseek_views()`；`run_full`/`run_analyze_only` Gate 前构造；Stage4/bridge 复用；adapter 三函数可选 `voting_result=None`；bridge WARN 用 `dict(_canonical_vr)` 局部 copy；`to_voting_result` 单参签名不动 | cached 分支已有 voting_result 整组复用是预注册故意行为；不宣称 DB 全复用/full purity（uuid/time/ic_writer 副作用仍在） |
+| B error_alert SLO | completed 900s；active/hung 180s；activity 取最新；扫描**全部** active（较新 fresh active 不得掩盖另一条 hung active）；delivery failed/unknown/missing degraded，queued/not_configured healthy＋note；15 tests | queued/not_configured 的 `delivery_note` 在 `health()` dict 披露；健康路径 main 仍静默 rc0，不新增推送 |
+| C runner reliability | flock 非阻塞、run_id、artifact sha256/mtime/size、唯一 tmp＋os.replace、自身 receipt、gaps 并列 NO_SPEC、`activation_ready=False` | due-surface/whitelist/spec completeness 仍 open；DEB-20261210 D1–D9 未批；不挂 cron、不跑生产 execute |
+| D weekly/旧契约 | weekly 只改注释/输出格式；5 bash blocks/6 headings 与改前逐字相等；stale 检查扩到 runbook 正文；`test_hermes_job_prompts`/`test_error_alert` 同步；回归额外暴露 `test_push_governance_20261018` 旧 literal 契约，同原则同步到 runbook 载体（test-only） | `scripts/okr_status.py` 自身仍标 2026-11 现行，本批不扩修脚本 |
+| E cf replay | target=`--to-date` 否则 yesterday；空 target 发空 v1；v1 按 row.date 幂等；malformed/缺 date fail-closed；temp+replace | 单文件原子，但多产物整体非原子（v2 两文件→v1 两文件），重跑幂等恢复；下一自然 tick **12-15 05:47 CST** 待验 |
+| F 测试隔离 | 删除 module-level `sys.path.insert`；adapter 用独立模块名 importlib 加载；Gate 行为改干净子进程（skill path 优先＋stub IO）；根因=仓内/DA 同名 `config` 模块缓存冲突 | census 1F pre-existing 不在本批修 |
+
+**DA 备份 / hash / diff**：`/opt/ftseek/backups/da-skill-pre-20261213-canonical/`（pipeline＋adapter＋pre-change-sha256.txt）。改前 pipeline `b17b2d3654126a52a86821c68c6bc2f7051589e80846433add71235e35037e8a`、adapter `f11e4c0912a92f38cf039b9a451b11eda0017c0638d65fed2e1f1e223ca4ef30`；改后 pipeline `5ef5c5f0d73da624a5f0b6a99ca54856f8f8f088280d9b5b6e288477190cffb5`、adapter `fe3520797b24b6a7863726679c1db55b2bee4c156a08c3a941f58bacc2f3b67e`；`ic_writer.py` `d5a51da8b28245105829d053e775ed79061fe599a635e6a18ab900632160b178` 不变。diff 已逐行核过，与 §11.1 一致。仓外 DA git root=`/root` broadly dirty，**DA 不 commit**，只留 backup/hash/diff；回滚=恢复该备份两文件。
+
+**真实测试 / 日志**：
+
+| 范围 | 结果 | 日志 |
+|---|---:|---|
+| canonical 单文件（隔离修复后） | **6P** | `/tmp/deb20261213_da_test_isolation.log` |
+| 主隔离束 11 files，repo-default | **117P** | `/tmp/deb20261213_main_bundle_repo_final.log` |
+| 主隔离束 11 files，显式 skill path | **117P** | `/tmp/deb20261213_main_bundle_skillpath_final.log` |
+| 相关回归束（显式 25 files，repo-default） | **309P/1F** | `/tmp/deb20261213_related_bundle_final.log` |
+| 同束 push_governance 同步前 | 308P/2F（census＋旧 literal） | `/tmp/deb20261213_related_bundle_final_pre_pushfix.log` |
+| push_governance 单文件同步后 | **16P** | `/tmp/deb20261213_push_governance_after_pointer_sync.log` |
+| DA contract 束 `tests/test_da_*.py`（显式 skill path） | **835P/4F** | `/tmp/deb20261213_da_contract_bundle_final.log` |
+| 同 4F 双关 research-age/crossday | **4P** | `/tmp/deb20261213_da_age_crossday_off.log` |
+| 外部 fresh-event（单参 monkeypatch 兼容） | **1P** | `/tmp/deb20261213_external_fresh_event.log` |
+| quota/sidecar/B3 | **12P** | `/tmp/deb20261213_quota_sidecar_b3_final.log` |
+| `check_undefined_names.py` | rc=0 | `/tmp/deb20261213_undefined_names_final.log` |
+| changed py_compile / `git diff --check` / weekly 结构 | OK / OK / 5 bash＋6 headings 逐字相等 | 本节命令可复跑 |
+
+主隔离束 11 files：`test_da_canonical_gate_order.py test_review_advisory_semantics.py test_auto_adjudicate.py test_auto_adjudicate_p0.py test_rfc139_review_fixes.py test_shadow_registry_views.py test_hermes_runbook_pointers.py test_hermes_job_prompts.py test_error_alert.py test_error_alert_fallback.py test_cf_pullback_replay_combined.py`。
+
+相关回归束显式 25 files（不精确复刻旧清单，以本列表为准）：上述 11 files＋`test_config_key_census.py test_config_container.py test_w456_log_hygiene_ratchet.py test_ops_scripts_sync.py test_cf_pullback_limit_replay_v2.py test_control_loop_ledger.py test_adjudicated_note_anchor.py test_production_data_write_isolation.py test_pipeline_size_ratchet.py test_quarantine_early_dead_empty_symbols.py test_criteria_registry_visibility.py test_config_key_reverse_census.py test_push_governance_20261018.py test_event_pipeline_p0.py`。
+
+唯一相关 F=`test_config_key_census.py::test_gate_no_new_dead_keys`（3 violations：`default_method`/`simulated_mode_force_options`/`<self_check>:reasoning_effort`），parent 隔离同 F（`/tmp/deb20261212_postimpl_parent_census.log`）⇒ pre-existing，不在本批修。DA 4F=`test_da_earnings_tristate` off/on、`test_da_shortk_na` off、`test_da_srcstatus_full` off 的真实 checkpoint 字节对拍（research-age/crossday 标注 vs 旧备份），双关后 4P ⇒ pre-existing 标注差异，非本批 Gate/备份归档引入。**披露**：DA contract 束含已登记存量测试写主库豁免（`test_da_trace_preservation` ×5，capital_state 等），非本批新增，未改该写入点。
+
+**未验证 / 不做**：下一 DA/EOD/error_alert/cf 自然 tick；runner execute 自然失败；**12-14 周一 RTH 性能验收**；Hermes outage 真实注入；全仓 12k。C 激活门仍 open；E 多产物整体非原子已披露；不激活/不重启/不推送/不跑生产 execute。回滚：仓内 git revert 本批；DA 恢复上述备份两文件（ic_writer 不变）。

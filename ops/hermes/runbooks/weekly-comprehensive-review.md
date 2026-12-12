@@ -31,7 +31,7 @@ ps aux | grep -E "(defunct|zombie)" | grep -v grep | head -5
 ```bash
 cd /opt/ftseek/FTSeek-US && timeout -k 30 300 venv/bin/python scripts/okr_status.py 2>&1
 ```
-(2026-11-30 更正: 「2026-11 判分块尚未建设」这条旧口径**已作废** —— 现行判分块 `scripts/okr_2026_11_scoring.py` 已建设, `okr_status.py` 直接输出 OKR-2026-11 现行块。仍成立的两条: ①必须 `venv/bin/python` 直调; ②文件顶部的 `OVERALL PROGRESS` 是 OKR-2026-08 (已 SUPERSEDED) 的续算值, 不得当现行进度展示。)
+(2026-12-13 时效更正: OKR-2026-11 已于 2026-11-30 届期，§5 已于 12-01 冻结 OFFICIAL；`okr_status.py` 的“现行”标签未随届期更新，不得盲信。本步输出只作原始读数，必须按 `handoff.md` 顶部现役队列 → `docs/ADJUDICATED-CRITERIA.md` → 当前有效或已届期 OKR 与原 DEB/RFC 路由。仍成立的两条: ①必须 `venv/bin/python` 直调; ②文件顶部的 `OVERALL PROGRESS` 是 OKR-2026-08 (已 SUPERSEDED) 的续算值, 不得当现行进度展示。)
 
 ### Step 3: IC 周报
 ```bash
@@ -78,10 +78,10 @@ cd /opt/ftseek/FTSeek-US && source venv/bin/activate && timeout -k 30 600 /opt/f
 - OKR pooled IC: T+1/T+3/T+5 的 pooled 值 **以及每个期限的日聚类 t/MDE/判定** (Step 2 IC METRICS 段原样带入); 三档符号一致但只有最长窗逼近显著性门时, 必须写出该 t 值, 不得统一写成「均不可分辨」
 - 影子组合行原样带入 (含中位数); 胜率与净额背离处保留「少数大笔主导」的限定语
 
-🎯 当前阶段 (OKR-2026-11) —— 全部原样抄 Step 2 的 11 月块
-- 主 KR (n / 净 bps / t / MDE80 / 判定) / KR2 / 三窗并列
-- Kill/Pivot 顺延日: 写「as_of=<日期>, 外推随 as-of 移动」
-- §5 结算日: 按**当前 ET 日期**说「今日/明日/已到期」, 不得机械抄「明天」
+🎯 当前阶段（按 handoff 顶部现役队列与权威 OKR 状态路由）
+- 先核对当前有效 OKR；若新 OKR 尚未批准，明确写“新 OKR 未批准，沿用四锁/预注册/影子先行”，不得用届期块填空
+- 若展示 OKR-2026-11，必须标 `as_of=2026-11-30 / 已届期 / OFFICIAL 冻结于 2026-12-01`，只作历史结算；不得把 rolling 重算冒充冻结快照
+- 当前有效 KR 按原 DEB/产物列 n / 净 bps / t / MDE80 / 判定与必要对照窗；现役实验和下一机械点按 handoff 顶部 A 表
 - 功效纪律: 点估计绝对值 < MDE80 时只能写「不可分辨」, 不得写「已回归/已改善/接近达标」
 
 🏆 标的表现
@@ -96,6 +96,6 @@ cd /opt/ftseek/FTSeek-US && source venv/bin/activate && timeout -k 30 600 /opt/f
 - 如果某脚本失败，标注失败原因继续下一步。
 - 禁止展示已过期的 overall_score。
 - **建议红线核对 (2026-10-04 加)**: 每条建议生成前必须核对 docs/ADJUDICATED-CRITERIA.md — ①已裁恒真红线不得重提; ②已有预注册影子覆盖的轴不得另发 RFC 改阈值; ③引用影子/门数字必须标窗口与 n; ④按 exit_reason 分桶的「全胜路径」是退出机制事后量, 不得提「扩量」类入场侧建议。
-- **建议不得与已落地载体重复 (2026-11-30 加)**: 提「准备/编写结算文档」这类动作前先核 `scripts/okr_2026_11_settlement_runner.py` 与最近 DEB 是否已落地同类物; 已落地就写成「按 <runbook/命令> 执行」而不是「需准备」。
+- **建议不得与已落地载体重复 (2026-12-13 更正)**: 提「准备/编写结算文档」这类动作前先核 `handoff.md` 顶部现役队列与最近相关 DEB/RFC 是否已落地同类物; 已落地就写成「按 <runbook/命令> 执行」而不是「需准备」。
 - **超时纪律 (2026-09-16 加)**: 上面每一步 python 命令都已带 `timeout -k 30 N` 前缀。**exit=124 = 超时**, 直接标注该步超时并继续/交付报告; **不得重跑任何一步**。
 - **死机制退出桶不得混入现役读数**: 出现 TIME_EXIT / MFE_STALL_EXIT / BROKER_GHOST_CLOSE / PATIENT_EXIT_* 等已退役桶时标注「仅历史」; 现役桶 = SL_BREAKEVEN / SL_TRAIL_LOCK / PRE_CLOSE_EXIT / DEAD_SIGNAL_EXIT / SL_INITIAL / OVERNIGHT_GAP_STOP / SL_CERT_LOCK / external_close。

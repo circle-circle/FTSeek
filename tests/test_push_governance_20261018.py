@@ -234,6 +234,7 @@ def test_daily_alert_summary_push_report_flags(monkeypatch):
 
 def test_daily_alert_summary_cli_has_no_feishu():
     from pathlib import Path
+    import re
 
     src = (Path(__file__).resolve().parents[1] / "scripts" / "daily_alert_summary.py").read_text(
         encoding="utf-8")
@@ -241,9 +242,29 @@ def test_daily_alert_summary_cli_has_no_feishu():
     hermes_jobs = Path("/root/.hermes/cron/jobs.json")
     if not hermes_jobs.exists():
         pytest.skip("Hermes jobs.json 不在本机 (仓外载体)")
-    assert "daily_alert_summary.py --no-feishu" in hermes_jobs.read_text(
-        encoding="utf-8"
-    ), "Hermes 盘后综合复盘未改用 --no-feishu ⇒ 飞书同通道双推仍在"
+    # DEB-20261212 §11: prompt 指针化后，命令载体可能在仓内 runbook，而非 jobs.json 字面。
+    # 仍钉住盘后综合复盘实际执行载体必须带 --no-feishu，防止同通道双推回归。
+    jobs = json.loads(hermes_jobs.read_text(encoding="utf-8"))["jobs"]
+    pointer = re.compile(r"/opt/ftseek/FTSeek-US/ops/hermes/runbooks/([A-Za-z0-9._-]+\.md)")
+    carriers = []
+    for job in jobs:
+        prompt = job.get("prompt") or ""
+        name = job.get("name") or ""
+        if not ("daily_alert_summary.py" in prompt
+                or "postmarket-comprehensive-review.md" in prompt
+                or "盘后综合复盘" in name):
+            continue
+        if "daily_alert_summary.py --no-feishu" in prompt:
+            carriers.append(prompt)
+        match = pointer.search(prompt)
+        if match:
+            runbook = (Path(__file__).resolve().parents[1] / "ops" / "hermes" / "runbooks"
+                       / match.group(1))
+            if runbook.is_file():
+                text = runbook.read_text(encoding="utf-8")
+                if "daily_alert_summary.py --no-feishu" in text:
+                    carriers.append(text)
+    assert carriers, "Hermes 盘后综合复盘未改用 --no-feishu ⇒ 飞书同通道双推仍在"
 
 
 # ══════════ ⑥ 配置面契约 ══════════

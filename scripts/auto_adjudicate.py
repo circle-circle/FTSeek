@@ -24,10 +24,15 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
+import hashlib
 import json
+import os
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -38,6 +43,8 @@ from app.review.criteria_spec import get_spec  # noqa: E402
 from app.review.criteria_status import pending_adjudications  # noqa: E402
 
 OUT_LATEST = REPO / "data" / "review" / "auto_adjudication_latest.json"
+# 自身活性 receipt (DEB-20261212 §11.1C): 与 OUT_LATEST 同目录, main 里按 OUT_LATEST.parent 派生
+RECEIPT_LATEST = REPO / "data" / "review" / "auto_adjudicate_receipt.json"
 
 # 产物 verdict json 里可抬读的数值键 (统一呈报, 不判分)
 _READOUT_KEYS = ("n", "n_settled", "n_days", "mean", "median", "sum", "ci95_lo", "ci95_hi",
@@ -87,6 +94,37 @@ def _verdict_code(d: dict | None) -> str:
         if isinstance(v, str) and v.strip():
             return v.strip()
     return ""
+
+
+def _artifact_evidence(path: str | None) -> dict | None:
+    """execute 模式的产物绑定证据: sha256+mtime (不只 mtime, 防同秒换内容)。"""
+    if not path:
+        return None
+    p = Path(path)
+    if not p.is_absolute():
+        p = REPO / p
+    try:
+        st = p.stat()
+        return {"sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+                "mtime": st.st_mtime, "size": st.st_size}
+    except OSError:
+        return None
+
+
+def _atomic_write_json(path: Path, payload: dict) -> None:
+    """唯一 tmp + os.replace (固定 .tmp 在并发下会互相 clobber)。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _run_script(script: str, timeout: int) -> dict:
@@ -164,7 +202,7 @@ def evaluate(rows: list[dict], *, execute: bool = False, timeout: int = _TIMEOUT
             exec_result = _run_script(row["eval_script"], timeout)
         artifact = _load_artifact(artifact_path)
         cls = _classify(row, artifact_path, exec_result, execute=execute)
-        items.append({
+        item = {
             "id": row["id"],
             "status": row["status"],
             "n": row.get("n"),
@@ -184,16 +222,30 @@ def evaluate(rows: list[dict], *, execute: bool = False, timeout: int = _TIMEOUT
             "eval_script": row.get("eval_script"),
             "exec_result": exec_result,
             "verdict_era": row.get("verdict_era"),
-        })
+        }
+        if execute:
+            item["artifact_evidence"] = _artifact_evidence(artifact_path)
+        items.append(item)
     classifications = {}
     for item in items:
         classifications[item["classification"]] = classifications.get(item["classification"], 0) + 1
     failed = classifications.get("SCRIPT_FAILED", 0) + classifications.get("STALE_VERDICT_ARTIFACT", 0)
+    # 缺口单列 (不算 execution failure): 有入口无出口/脚本缺失/采集器≠结算器/L1 spec 未收录。
+    # activation_ready 恒 False — due-surface/whitelist/spec completeness 未闭环,
+    # 激活仍走 DEB-20261210 修订门 (D1–D9 未批, P1–P5 未启动)。
+    gaps = []
+    for item in items:
+        if item["classification"] in ("NO_EVAL_SCRIPT", "SCRIPT_MISSING", "COLLECTOR_ONLY"):
+            gaps.append({"id": item["id"], "gap": item["classification"]})
+        if item.get("spec") is None:
+            gaps.append({"id": item["id"], "gap": "NO_SPEC"})
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "mode": "execute" if execute else "read-only",
         "pending_count": len(pending),
         "summary": {**classifications, "failed": failed, "ok": failed == 0},
+        "gaps": gaps,
+        "activation_ready": False,
         "items": items,
     }
 
@@ -268,21 +320,46 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json-only", action="store_true")
     ap.add_argument("--dry", action="store_true", help="只打印, 不写 OUT_LATEST")
     args = ap.parse_args(argv)
-    rows = pending_adjudications()
-    report = evaluate(rows, execute=args.execute, timeout=args.timeout)
-    report["exit_code"] = int(bool(report["summary"]["failed"]))
-    if args.json_only:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
-    else:
-        print(render(report))
-    if not args.dry:
-        OUT_LATEST.parent.mkdir(parents=True, exist_ok=True)
-        tmp = OUT_LATEST.with_suffix(".tmp")
-        tmp.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(OUT_LATEST)
-        if not args.json_only:
-            print(f"  报告已落盘: {OUT_LATEST}")
-    return report["exit_code"]
+    # 并发锁 (DEB-20261212 §11.1C): 非阻塞; busy → rc1, 不执行不写 receipt, 避免 clobber。
+    OUT_LATEST.parent.mkdir(parents=True, exist_ok=True)
+    lock_f = open(OUT_LATEST.parent / ".auto_adjudicate.lock", "w")
+    try:
+        fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("[auto_adjudicate] 另一实例持锁 — 本次不执行、不写 receipt (rc=1)")
+        lock_f.close()
+        return 1
+    try:
+        started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        run_id = uuid.uuid4().hex
+        rows = pending_adjudications()
+        report = evaluate(rows, execute=args.execute, timeout=args.timeout)
+        report["run_id"] = run_id
+        report["exit_code"] = int(bool(report["summary"]["failed"]))
+        if args.json_only:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            print(render(report))
+        if not args.dry:
+            _atomic_write_json(OUT_LATEST, report)
+            receipt = {
+                "run_id": run_id,
+                "started_at": started_at,
+                "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "mode": report["mode"],
+                "exit_code": report["exit_code"],
+                "report_sha256": hashlib.sha256(OUT_LATEST.read_bytes()).hexdigest(),
+                "summary": report["summary"],
+                "gaps": report["gaps"],
+                "activation_ready": False,
+            }
+            _atomic_write_json(OUT_LATEST.parent / RECEIPT_LATEST.name, receipt)
+            if not args.json_only:
+                print(f"  报告已落盘: {OUT_LATEST}")
+        return report["exit_code"]
+    finally:
+        fcntl.flock(lock_f, fcntl.LOCK_UN)
+        lock_f.close()
 
 
 if __name__ == "__main__":
