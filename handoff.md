@@ -68,6 +68,7 @@
 11 月 §5 待结算；旧 12-21「MAT vs EXT」固定竞争日程；**EXT RFC-220 的待签/待实施阶段（不含 12-08 起前瞻采样）**；M3 专用入场追价 bps 落库；OpenD/SDK 升级；财报夜门及该 C17 复活路径；第 N 夜日结；RFC-188 仪器与首轮自然验收；TCA 首次日结；隔夜对冲 Part A；已入库旧 push/merge。2026-12-04 新增关闭：C10 历史补库、capital full 付费回放、GC P3、eod_depth/S1/risk-size 前瞻转正路径；QCOM EXT 黑名单已激活。完整后续凭据见 `docs/debates/DEB-20261204-historical-debt-and-task-cleanup-audit.md`。
 
 2026-12-11 队列清理：B 区 12-04/12-05/12-08 已裁已实施项与日K P0 落地批移出，证据保留在下方日期流水；NVDA 新仓识别仅复发触发，不列主动开发；fee_gate staged 停采已于 12-07 执行，当前仅待 A 表 12-14 观察期满再议代码退役。
+2026-12-12 新增关闭：pipeline.py 行数棘轮（3842→3676）与 early_dead 空 symbol 测试污染（1758行可逆隔离、820有效行保留）均完成，见当日整改 DEB。
 
 ---
 
@@ -77,6 +78,13 @@
 - **凭据**：`DEB-20261211-update-optimization-closure-review.md §9`＋UBER/VIX原DEB完成节＋本条；observer latest `observation_days=1`；post-exit覆盖 **116/145=80%**、V2 judgeable=44、C1/C2仍负；冒烟日志 `/tmp/ftseek_restart_smoke_20261212_atr_failure_instrument.log`；未 commit/未 push。
 - **验证**：新修契约 **94P**；risk/VIX/registry/event **597P**；五域生产密封 **748P**；最终完整守卫 **136P＋2F**（仅原既存 pipeline 3842>3700、early_dead 1758行）；语义收尾 **34P**；ATR失败接线/风险可见性合跑 **65P**；语法/undefined-names/diff-check通过。各套件有重叠不累加。
 - **未验证/边界**：D2仍需≥3 ET日/90有效行且p95≤5bps；ATR需合格主线仓位恢复；VIX跨日24h重推/D口径行与UBER同类自然事件待观察；P5内存帽/并发闸另裁。pipeline拆分与early_dead生产历史数据隔离未借本授权贸然实施；未跑全量套件。**最后更新：2026-12-12。**
+
+## 2026-12-12 · 【用户「按建议执行」】pipeline 行数与 early_dead 生产污染整改完成＋全棘轮 143P 零失败
+
+- **结论**：两项独立修复均闭环。**early_dead**：2578行中1758个 `symbol=""` 且无结算字段的污染行已可逆隔离，保留有效820行（settled818/pending2）；原文件/污染行/有效行与manifest均在 `data/_quarantine/20261212_early_dead_empty_symbol/`，未改守卫。**pipeline**：三函数逐字迁到 `pipeline_parts/exit_primitives.py`，facade re-export与共享stall dict不变，3842→**3676行**，未上调BASELINE。零交易门/阈值/仓位/REAL/数据源变更。
+- **凭据**：`docs/debates/DEB-20261212-pipeline-and-early-dead-remediation.md`＋`scripts/quarantine_early_dead_empty_symbols.py`＋`app/playbook/pipeline_parts/exit_primitives.py`＋2新测试；原哈希 `09033cb1…f95a04515`、有效子集 `ecb5914a…b62574`、污染行 `e90eb659…f3b71`；最终 MainPID **681833**、冒烟日志 `/tmp/ftseek_restart_smoke_20261212_pipeline_early_dead.log`。
+- **验证**：隔离契约4P＋early_dead守卫绿；迁移相关 **96P**；完整棘轮/根锚点/生产隔离/控制环/DB/raw freshness/early_dead/quarantine **143P零失败**。扩大Playbook+risk=2117P/52F/12E，对照干净HEAD=2112P/54F/12E/3skip，唯一差集用例两树单跑均过，未发现迁移引入的持久新失败。部署 **8/8 exit0**，AAPL不变、nonBOOKED=0。
+- **未验证/边界**：扩大套件其它既存腐化失败未清理，不宣称全量绿；生产数据回滚须先合并后续新增有效行，禁止直接覆盖；pipeline后续新逻辑仍进parts不得回流。**本批未commit/未push。最后更新：2026-12-12。**
 
 ## 2026-12-12 · 【用户「修尺子」】dc双口径周报测量/文案修复已实施（零交易行为变更，未 commit）
 
