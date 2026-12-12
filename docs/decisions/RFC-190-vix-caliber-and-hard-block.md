@@ -273,4 +273,4 @@ DEB §59 的 FRED 最近有效观测、全源 as-of、同日利差、动态经�
 
 ## 15. 第十轮（2026-12-12）：级别告警防抖 + 口径透传（推送侧，零口径变更）
 
-FRED 恢复可达后真值 26.23（WARNING）与 VIXY 代理 18.13（NORMAL）因 FRED 间歇超时交替胜出，旧"级别跳变立即推 + NORMAL 重新武装"冷却被抖动击穿 ⇒ 一夜 8 条轰炸。用户裁「要动手」批 A+D：per-level 24h 冷却（短暂反向级别不重置，新级别仍即时）+ 告警附 source/as_of。契约测试重写（旧 NORMAL-rearm 契约即病灶）。完整实证/取舍/回滚见 `docs/debates/DEB-20261212-vix-alert-flap-dedup.md`。取数/源序/阈值/守卫未动；backwardation 代理低估与 T-2 滞后仍属本 RFC 既有议题留观。VIX 十文件 123P。**已部署**（09:29 CST MainPID 646275 冒烟 8/8；首轮 WARNING 检出推送 0，v1 冷却兼容读生效；抖动自然窗复核监控中）。
+FRED 恢复可达后真值 26.23（WARNING）与 VIXY 代理 18.13（NORMAL）因 FRED 间歇超时交替胜出，旧"级别跳变立即推 + NORMAL 重新武装"冷却被抖动击穿 ⇒ 一夜 8 条轰炸。用户裁「要动手」批 A+D：per-level 24h 冷却（短暂反向级别不重置，新级别仍即时）+ 告警附 source/as_of。契约测试重写（旧 NORMAL-rearm 契约即病灶）。完整实证/取舍/回滚见 `docs/debates/DEB-20261212-vix-alert-flap-dedup.md`。取数/源序/阈值/守卫未动；backwardation 代理低估与 T-2 滞后仍属本 RFC 既有议题留观。VIX 十文件 123P。**已部署并抖动自然窗复核通过**（09:29 CST MainPID 646275 冒烟 8/8；10:06 病灶序列 WARNING→NORMAL→WARNING 原样复现，推送 0）。
