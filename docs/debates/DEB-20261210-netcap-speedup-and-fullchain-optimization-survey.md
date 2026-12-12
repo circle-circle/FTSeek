@@ -190,3 +190,4 @@ P1 EntryContextBatch／P2 指令状态遥测／RFC-226 冷票分流／provider �
 - 等价窗：≥3 ET 日（D2）/≥5 交易日（ATR，行为相邻 A5）结算后，数据源切换另批＋用户裁。回滚＝两键置 0＋重启。
 - 测试：tests/test_atr_source_shadow.py 5 例＋D1 dedup 5＋D2/D3 仪器 7＝17 绿。
 - 注：ATR 仪器在 router 缓存 miss 时会经 provider 消耗历史额度槽（度量代价，窗口有限）；额度耗尽期拒绝请求不耗槽（hotfix ac05dfc32 已证）。
+- **12-11 闭环整改追加**：ATR 实际默认路径曾落到 `app/data/shadow`，已改统一 `get_data_dir()/shadow` 并迁移旧9行；ATR/D2 均补 OK/ERROR、注册表与只读日结。ATR 等价门补为 5 ET 日/30 有效/覆盖95%/双源 last-bar+bar-count 对齐/p95≤5bps，D2 补 3 ET 日/90 有效/覆盖95%/报价时差≤30s/p95≤5bps；旧行不计有效。详见 `DEB-20261211-update-optimization-closure-review.md §7`。最终 MainPID544320 冒烟8/8；仍零自动切源。

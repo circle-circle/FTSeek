@@ -61,8 +61,11 @@ def test_d2_instrument_exception_isolated(tmp_path, monkeypatch, scheduler):
     monkeypatch.setenv("ENTRY_CONFIRM_QUOTE_PATH_SHADOW", "1")
     ecg._QUOTE_SHADOW_LAST.clear()
     scheduler.data_router.get_quote.side_effect = RuntimeError("boom")
+    out = tmp_path / "d2.jsonl"
     ecg._quote_path_shadow(scheduler, "US.TEST", {"last": 100.0},
-                           _out_path=tmp_path / "d2.jsonl")  # 不得抛出
+                           _out_path=out)  # 不得抛出
+    rec = json.loads(out.read_text().splitlines()[0])
+    assert rec["status"] == "ERROR" and "RuntimeError" in rec["error"]
     q = ecg._current_quotes(scheduler, "US.TEST")
     assert q["last"] == 100.0
 

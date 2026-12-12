@@ -45,41 +45,49 @@ logger = logging.getLogger(__name__)
 def _entry_portfolio_state_shadow(symbol: str, target_env: str) -> None:
     """D 仪器 (2026-12-12 UBER 事件, record-only): 入场执行时采样组合回撤态。
 
-    ENTRY_PORTFOLIO_STATE_SHADOW=1 时落 jsonl — 量化"组合已处硬停区仍开新仓"
-    (入场闸查 capital_safety 水位, 不查出场环组合回撤态, 两车道状态不共享)。
-    默认关=零变更; 任何异常不得影响下单主链。入场闸共享回撤态=行为变更,
-    须等价窗结算后另批+用户裁。
+    ENTRY_PORTFOLIO_STATE_SHADOW=1 时落 jsonl。按 target_env 走账户库路径 SSOT，
+    OK/ERROR 均落行；任何异常只影响影子，不影响下单主链。门变更须另批+用户裁。
     """
+    import os
+    if os.environ.get("ENTRY_PORTFOLIO_STATE_SHADOW") != "1":
+        return
+    import json
+    import sqlite3
+    import time
+    from app.core.paths import get_data_dir, get_trade_records_db_for_arm
+    data_dir = None
+    rec = {"ts": time.time(), "symbol": symbol, "target_env": target_env, "status": "ERROR"}
     try:
-        import os
-        if os.environ.get("ENTRY_PORTFOLIO_STATE_SHADOW") != "1":
-            return
-        import json
-        import sqlite3
-        import time
-        from app.core.paths import get_data_dir
         data_dir = get_data_dir()
-        # kimi 审查修复: 按 target_env 读对应账户态 (0=real, 1=sim), 不硬读 SIM
-        _tenv = 0 if str(target_env).lower() in ("real", "live") else 1
-        conn = sqlite3.connect(f"file:{data_dir / 'ftseek_us.db'}?mode=ro", uri=True)
-        row = conn.execute(
-            "SELECT drawdown_pct, max_drawdown_pct, current_equity, peak_equity, "
-            "water_level, is_locked FROM capital_state WHERE trade_env=? "
-            "ORDER BY id DESC LIMIT 1", (_tenv,)).fetchone()
-        conn.close()
-        rec = {"ts": time.time(), "symbol": symbol, "target_env": target_env,
-               "drawdown_pct": row[0] if row else None,
-               "max_drawdown_pct": row[1] if row else None,
-               "current_equity": row[2] if row else None,
-               "peak_equity": row[3] if row else None,
-               "water_level": row[4] if row else None,
-               "is_locked": row[5] if row else None}
+        db_path = get_trade_records_db_for_arm(target_env)
+        rec["db_path"] = str(db_path)
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            _tenv = 0 if str(target_env).lower() in ("real", "live") else 1
+            row = conn.execute(
+                "SELECT drawdown_pct, max_drawdown_pct, current_equity, peak_equity, "
+                "water_level, is_locked FROM capital_state WHERE trade_env=? "
+                "ORDER BY id DESC LIMIT 1", (_tenv,)).fetchone()
+        finally:
+            conn.close()
+        rec.update({
+            "status": "OK", "drawdown_pct": row[0] if row else None,
+            "max_drawdown_pct": row[1] if row else None,
+            "current_equity": row[2] if row else None,
+            "peak_equity": row[3] if row else None,
+            "water_level": row[4] if row else None,
+            "is_locked": row[5] if row else None,
+        })
+    except Exception as exc:
+        rec["error"] = f"{type(exc).__name__}: {exc}"
+        logger.warning(f"[入场组合态影子] {symbol} 采集失败: {exc}", exc_info=True)
+    try:
         out = data_dir / "shadow" / "entry_portfolio_state_shadow.jsonl"
         out.parent.mkdir(parents=True, exist_ok=True)
         with out.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning(f"[入场组合态影子] {symbol} 写盘失败: {exc}", exc_info=True)
 
 
 # Singleton

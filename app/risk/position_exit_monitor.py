@@ -720,7 +720,7 @@ class ExitMonitor:
                                 level=Level.HIGH, category=Category.RISK_ALERT,
                                 dedup_key=f"portfolio:flat_all:{int(_now_push)}"))
                         except Exception as _push_e:
-                            logger.warning(f"[组合止损] FLAT_ALL 推送失败 (不影响平仓): {_push_e}")
+                            logger.warning(f"[组合止损] FLAT_ALL 推送失败 (不影响平仓): {_push_e}", exc_info=True)
             except Exception as _silent_e:
                 logger.warning(f"[silent_except:position_exit_monitor.py] {_silent_e}")
         return action
@@ -2540,6 +2540,7 @@ class ExitMonitor:
         """从日 K 线计算 ATR (14 周期) + 中位 TR 底限"""
         if not self._quote_ctx:
             self._warn_atr_failure(symbol, "quote_ctx 未就绪 (None/False)")
+            self._atr_source_shadow(symbol, 0.0, 0)
             return 0.0
 
         try:
@@ -2591,7 +2592,9 @@ class ExitMonitor:
                 except Exception as _silent_e:
                     logger.warning(f"[silent_except:position_exit_monitor.py] {_silent_e}")
 
-                self._atr_source_shadow(symbol, atr, len(data))
+                _last_bar = data.iloc[-1]
+                _sdk_last_bar = str(_last_bar.get("time_key", _last_bar.get("time", "")))[:10]
+                self._atr_source_shadow(symbol, atr, len(data), sdk_last_bar=_sdk_last_bar)
                 return atr
 
             self._warn_atr_failure(
@@ -2599,34 +2602,43 @@ class ExitMonitor:
                 f"日K未达可用条件 ret={ret} rows={0 if data is None else len(data)} "
                 f"msg={getattr(data, 'msg', None)} (需 ret=0 且 rows>=15)"
             )
+            _failed_last_bar = ""
+            if data is not None and len(data):
+                _last_failed = data.iloc[-1]
+                _failed_last_bar = str(_last_failed.get("time_key", _last_failed.get("time", "")))[:10]
+            self._atr_source_shadow(symbol, 0.0, len(data) if data is not None else 0,
+                                    sdk_last_bar=_failed_last_bar)
         except Exception as e:
             self._warn_atr_failure(symbol, f"日K请求异常 {type(e).__name__}: {e}")
+            self._atr_source_shadow(symbol, 0.0, 0)
 
         return 0.0
 
     def _atr_source_shadow(self, symbol: str, atr_sdk: float, n_sdk: int,
-                           _out_path=None) -> None:
+                           _out_path=None, sdk_last_bar=None) -> None:
         """D1 后半影子仪器 (2026-12-11, DEB-20261210-netcap-speedup §5.2 D1, record-only).
 
         EXIT_MONITOR_ATR_SOURCE_SHADOW=1 时对照 router 共享日K路径计算的 ATR 与
         现行 SDK 直连值, 落 jsonl 供复权/窗口等价窗结算; 默认关=零变更。
-        每标的 300s 节流 (与 _atr_cache TTL 对齐)。任何异常不得影响主判定。
-        切换数据源须等价窗过门后另批 + 用户裁。
+        每标的 300s 节流。OK/ERROR 均落行，防止只留成功样本造成覆盖率假绿；
+        任何异常只影响影子，不影响主判定。切换数据源须等价窗过门后另批 + 用户裁。
         """
+        import os
+        if os.environ.get("EXIT_MONITOR_ATR_SOURCE_SHADOW") != "1":
+            return
+        now = time.time()
+        if not hasattr(self, "_atr_src_shadow_ts"):
+            self._atr_src_shadow_ts = {}
+        if now - self._atr_src_shadow_ts.get(symbol, 0.0) < 300.0:
+            return
+        self._atr_src_shadow_ts[symbol] = now
+        rec = {"ts": now, "symbol": symbol, "status": "ERROR",
+               "last_bar_sdk": str(sdk_last_bar or "")[:10]}
         try:
-            import os
-            if os.environ.get("EXIT_MONITOR_ATR_SOURCE_SHADOW") != "1":
-                return
-            now = time.time()
-            if not hasattr(self, "_atr_src_shadow_ts"):
-                self._atr_src_shadow_ts = {}
-            if now - self._atr_src_shadow_ts.get(symbol, 0.0) < 300.0:
-                return
-            self._atr_src_shadow_ts[symbol] = now
             from app.data.market_data_router import get_market_data_router
             bars = get_market_data_router().get_daily_bars(symbol, count=320)
             if not bars or len(bars) < 15:
-                return
+                raise ValueError(f"共享日K不足: rows={0 if not bars else len(bars)}")
             import pandas as pd
             df = pd.DataFrame(bars)
             df['prev_close'] = df['close'].shift(1)
@@ -2638,25 +2650,37 @@ class ExitMonitor:
             try:
                 _coef = float((self._load_exit_policy_dict().get("progressive_trailing") or {}).get(
                     "atr_floor_coef", 0.85))
-            except Exception:
+            except Exception as exc:
+                logger.warning(f"[ATR双源影子] floor系数读取失败，使用0.85: {exc}", exc_info=True)
                 _coef = 0.85
             atr_shared = max(atr_shared, median_tr * _coef)
             diff_bps = (round((atr_shared - atr_sdk) / atr_sdk * 10000, 3)
                         if atr_sdk > 0 else None)
-            rec = {"ts": now, "symbol": symbol, "atr_sdk": round(atr_sdk, 6),
-                   "atr_shared": round(atr_shared, 6), "diff_bps": diff_bps,
-                   "n_sdk": n_sdk, "n_shared": len(bars),
-                   "last_bar_shared": str(bars[-1].get("time", ""))[:10]}
-            out = _out_path if _out_path else (
-                BASE_DIR / "data" / "shadow" / "exit_monitor_atr_source_shadow.jsonl")
-            from pathlib import Path as _P
-            out = _P(out)
+            last_shared = str(bars[-1].get("time", bars[-1].get("time_key", "")))[:10]
+            rec.update({
+                "status": "OK", "atr_sdk": round(atr_sdk, 6),
+                "atr_shared": round(atr_shared, 6), "diff_bps": diff_bps,
+                "n_sdk": n_sdk, "n_shared": len(bars),
+                "last_bar_shared": last_shared,
+                "same_last_bar": bool(rec["last_bar_sdk"] and rec["last_bar_sdk"] == last_shared),
+                "same_bar_count": n_sdk == len(bars),
+            })
+        except Exception as exc:
+            rec["error"] = f"{type(exc).__name__}: {exc}"
+            logger.warning(f"[ATR双源影子] {symbol} 采集失败: {exc}", exc_info=True)
+
+        try:
+            if _out_path:
+                out = Path(_out_path)
+            else:
+                from app.core.paths import get_data_dir
+                out = get_data_dir() / "shadow" / "exit_monitor_atr_source_shadow.jsonl"
             out.parent.mkdir(parents=True, exist_ok=True)
             with out.open("a", encoding="utf-8") as f:
                 import json as _json
                 f.write(_json.dumps(rec, ensure_ascii=False) + "\n")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning(f"[ATR双源影子] {symbol} 写盘失败: {exc}", exc_info=True)
 
     def _get_intraday_range(self, symbol: str) -> float:
         """获取当日盘中极差 (high - low), 用作实时波动底限 (2026-06-07)

@@ -50,3 +50,16 @@
 - **D 门变更**（入场闸共享组合回撤态）：仪器采样 ≥3 ET 日后结算等价/影响窗，另批＋用户裁。
 - 部署：systemctl restart＋冒烟 8/8（凭据见 handoff）；回滚＝git checkout 本批 app 文件＋重启＋冒烟。
 - 本批不产生 REAL/加仓/放宽风控授权；SIM 新仓制度不变。
+
+## 6. 收盘后独立复核追加（2026-12-12）
+
+- **账实已核**：trade2023 净 −$8.2967 与本 DEB 一致；当前仅 AAPL 一仓，exit_intents=535 全 BOOKED、无活动在途腿。部署后尚无同类自然事件，不能宣称复发预防已获实战证明。
+- **D REAL 路由仍未闭环**：`playbook_service.py:62-68` 虽选择 `_tenv=0/1`，连接却固定 `data_dir/'ftseek_us.db'`；REAL 会在 SIM 库查 trade_env=0。须改既有 `get_trade_records_db_for_arm(target_env)` 并钉 PRAGMA 实际连接文件，SIM 当前不受影响。
+- **A 链新增静默点**：`order_executor.py:5178-5179` 的 `tracker.update_order_state(...FILLED)` except:pass 可能使追踪状态更新失败再次不可见；`playbook_service.py:81-82` D 仪器也整段静默。当前 except-pass 棘轮 930→932。
+- **日志守卫**：A 注册失败 warning（`:5161`）与 C 推送失败 warning（`position_exit_monitor.py:722-723`）缺 exc_info；D 字面路径同时触发 DB chokepoint。当前相关复核 **52P/3F**，详见 `DEB-20261211-update-optimization-closure-review.md §8.3`。本复核只登记，未改代码/重启。
+
+## 7. 离场授权完成批（2026-12-12）
+
+- D 已改 `get_trade_records_db_for_arm(target_env)`，REAL 测试钉实际连接 `ftseek_us_live.db`；OK/ERROR落行并带实际db_path。A 注册与FILLED同步失败、C推送失败均补exc_info，FILLED except:pass已清除；D整段异常改为ERROR落行。
+- 新增 REAL 路由、ERROR样本与生产库密封回归；UBER套件 **11 passed**，risk/VIX/registry/event合跑 **597 passed**，完整守卫 **113P/2F（仅原既存pipeline/early_dead）**。
+- 最终 MainPID **663694**、冒烟8/8，AAPL不变、nonBOOKED=0。完整凭据见 `DEB-20261211-update-optimization-closure-review.md §9`；未commit/push。

@@ -58,3 +58,14 @@ HIGH/CRITICAL 不受此限。
 - **C 另批**:VIX 监控循环在 AFTER_HOURS/OVERNIGHT 的跑/推策略(守卫行为变更,影响面大)。
 - **口径议题留观**(RFC-190 既有):backwardation 下代理低估、FRED T-2 滞后、盘前
   last_price vs prev_close 差异 —— 均不属本批。
+
+## 6. 收盘后独立复核追加（2026-12-12）
+
+- 09:29 重启 MainPID646275 与10:06 WARNING→NORMAL→WARNING 推送0的自然证据仍成立；FRED 后续仍有间歇10s超时，防抖有效不等于外部源恢复，跨日24h重推和D口径行仍待自然窗。
+- **W6 契约冲突**：`vix_monitor.py:259-260` 连续失败单行 warning 不带 exc_info，是降噪设计的一部分，但与 W6「告警必须带栈」现行判定直接冲突，当前守卫实红。须统一「首次带栈、重复单行是否允许」的契约并修代码/测试，不得仅靠基线豁免或宣称全绿。
+- 详见 `DEB-20261211-update-optimization-closure-review.md §8.3`；本复核只登记，未改代码/重启。
+
+## 7. 离场授权完成批：W6 契约统一（2026-12-12）
+
+- 连续失败不再以无栈 WARNING 绕过 W6：首次仍 WARNING+exc_info；重复改 **INFO+streak** 并注明首警已带栈。测试明确1 WARNING+1 INFO，保留失败可见性且不重复全栈。
+- 相关定向 **94 passed**；risk/VIX/registry/event **597 passed**；完整守卫 **113P/2F（仅原既存pipeline/early_dead）**。最终 MainPID663694、冒烟8/8。详见 `DEB-20261211-update-optimization-closure-review.md §9`；未commit/push。

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
+from tests.helpers.prod_db_seal import prod_db_seal  # noqa: F401
 import pytest
 
 from app.core.models import Direction, ExitReason
@@ -130,13 +131,34 @@ def test_d_flag_on_records_state(tmp_path, monkeypatch):
     c.execute("INSERT INTO capital_state VALUES (1,-0.0429,-0.046,95712,99999,'green',0,1)")
     c.commit(); c.close()
     from app.playbook import playbook_service as ps
-    with patch("app.core.paths.get_data_dir", return_value=tmp_path):
+    with patch("app.core.paths.get_data_dir", return_value=tmp_path), \
+         patch("app.core.paths.get_trade_records_db_for_arm", return_value=db):
         ps._entry_portfolio_state_shadow("US.UBER", "sim")
     lines = (tmp_path / "shadow" / "entry_portfolio_state_shadow.jsonl").read_text().splitlines()
     rec = json.loads(lines[0])
     assert rec["symbol"] == "US.UBER"
     assert rec["drawdown_pct"] == pytest.approx(-0.0429)
-    assert rec["peak_equity"] == 99999
+    assert rec["peak_equity"] == 99999 and rec["status"] == "OK"
+    assert rec["db_path"] == str(db)
+
+
+def test_d_real_uses_live_database(tmp_path, monkeypatch):
+    monkeypatch.setenv("ENTRY_PORTFOLIO_STATE_SHADOW", "1")
+    live_db = tmp_path / "ftseek_us_live.db"
+    c = sqlite3.connect(live_db)
+    c.execute("""CREATE TABLE capital_state (id INTEGER, drawdown_pct REAL,
+        max_drawdown_pct REAL, current_equity REAL, peak_equity REAL,
+        water_level TEXT, is_locked INTEGER, trade_env INTEGER)""")
+    c.execute("INSERT INTO capital_state VALUES (1,-0.02,-0.03,98000,100000,'red',1,0)")
+    c.commit(); c.close()
+    from app.playbook import playbook_service as ps
+    with patch("app.core.paths.get_data_dir", return_value=tmp_path), \
+         patch("app.core.paths.get_trade_records_db_for_arm", return_value=live_db) as route:
+        ps._entry_portfolio_state_shadow("US.UBER", "real")
+    route.assert_called_once_with("real")
+    rec = json.loads((tmp_path / "shadow" / "entry_portfolio_state_shadow.jsonl").read_text())
+    assert rec["status"] == "OK" and rec["current_equity"] == 98000
+    assert rec["db_path"].endswith("ftseek_us_live.db")
 
 
 def test_d_exception_isolated(tmp_path, monkeypatch):
@@ -144,6 +166,14 @@ def test_d_exception_isolated(tmp_path, monkeypatch):
     from app.playbook import playbook_service as ps
     with patch("app.core.paths.get_data_dir", side_effect=RuntimeError("boom")):
         ps._entry_portfolio_state_shadow("US.TEST", "sim")  # 不得抛出
+    # 解析缝本身失败时允许零文件；数据库失败由下一用例钉 ERROR 行。
+    db = tmp_path / "ftseek_us.db"
+    sqlite3.connect(db).execute("CREATE TABLE capital_state (id INTEGER)").close()
+    with patch("app.core.paths.get_data_dir", return_value=tmp_path), \
+         patch("app.core.paths.get_trade_records_db_for_arm", return_value=db):
+        ps._entry_portfolio_state_shadow("US.TEST", "sim")
+    rec = json.loads((tmp_path / "shadow" / "entry_portfolio_state_shadow.jsonl").read_text())
+    assert rec["status"] == "ERROR" and "error" in rec
 
 
 # ── A: MARKET 兜底单注册 OrderTracker ────────────────────────────────────────
@@ -188,6 +218,7 @@ def test_a_market_fallback_registered_in_tracker(monkeypatch):
     registered = [c.kwargs.get("futu_order_id") for c in tracker.register_order.call_args_list]
     assert "L1" in registered and "M1" in registered, registered  # 兜底单必须注册
 
+@pytest.mark.usefixtures("prod_db_seal")
 def test_a_market_confirmed_syncs_ledger_and_tracker(monkeypatch):
     """kimi 修复钉死: MARKET 快速确认成功 → 账本 close id 与 tracker FILLED 同步到 M1."""
     import app.pipeline.order_executor as oe

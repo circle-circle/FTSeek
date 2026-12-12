@@ -250,14 +250,14 @@ class VIXMonitor:
                 logger.debug("VIX (FRED): %.2f (as of %s)", vix, self._last_as_of)
                 return vix
         except Exception as e:
-            # 失败必须保持 WARNING 可见 (vix_source 失败可见性棘轮); 但连续失败
-            # 不再重复打全栈 —— 首次带栈, 后续单行 (2026-12-11 降噪)。
+            # 首次 WARNING 带栈；连续重复用 INFO+streak 保持可见，避免重复全栈，
+            # 同时满足 W6「except 内 warning/error/critical 必须带栈」契约。
             self._fred_fail_streak += 1
             if self._fred_fail_streak == 1:
                 logger.warning("FRED VIX 获取失败: %s", e, exc_info=True)
             else:
-                logger.warning("FRED VIX 获取失败 (连续第%d次): %s",
-                               self._fred_fail_streak, e)
+                logger.info("FRED VIX 获取失败 (连续第%d次，首警已带栈): %s",
+                            self._fred_fail_streak, e)
         return None
 
     def _get_fred_anchor(self) -> Optional[float]:

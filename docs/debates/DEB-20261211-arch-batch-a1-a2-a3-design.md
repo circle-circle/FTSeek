@@ -440,3 +440,8 @@ P1：`git checkout app/core/memory_manager.py`＋重启＋冒烟。P2：删 Herm
 ### 10.2 夜间并发窗内存观测器（H-A3-3 证据采集）
 - `scripts/night_slot_memory_observer.py`＋cron `28 6 * * 2-6`（timeout 1200）：06:28–06:46 每 30s 采样宿主可用内存/服务 MemoryCurrent/VmRSS/VmSwap/重型 settler 进程 RSS → `data/shadow/night_slot_memory_observer.jsonl`；record-only 零推送零交易写；冒烟 3 样本全字段 OK。
 - 用途：连续 ≥3 自然日证据供 A1-P5 并发闸与内存帽决策（H-A1-1 已证 v1 backport 真节流且剧烈，帽值须留余量）。回滚＝删 cron 行（crontab 备份 /tmp/crontab_backup_*）。
+
+### 10.3 闭环复查整改追加（2026-12-11）
+- **勘误**：「交易进程零 import⇒零交易服务重启」不覆盖 G-02 按 app 文件 mtime 自愈。`logs/deploy_freshness.log:23` 实测 09:09 因 store.py 自动重启至 PID504019；该历史冒烟缺失不得回填成通过。后续 app 改动一律把 G-02 纳入发布检查。
+- 本轮 store.py 的明文 z64 解码失败分支已补 warning+exc_info；observer 补真实 settler 名单、结构化 errors/sample_ok、关键失败 rc1，并注册 `night_slot_memory_observer`＋入 CONTROL-LOOP-LEDGER §16。
+- 最终整改部署为 18:00:06 CST MainPID **544320**，启动冒烟 **8/8 exit0**（`/tmp/ftseek_restart_smoke_20261211_review_fix_final.log`），AAPL/PDD 不变、nonBOOKED=0。完整整改凭据见 `DEB-20261211-update-optimization-closure-review.md §7`。

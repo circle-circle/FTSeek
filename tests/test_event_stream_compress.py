@@ -5,6 +5,7 @@ fail-open/ env 回滚开关/回填双向+坏哈希跳过不死循环。
 """
 import hashlib
 import sqlite3
+from unittest.mock import patch
 
 import pytest
 
@@ -60,6 +61,14 @@ def test_env_kill_switch(tmp_path, monkeypatch):
     stored = conn.execute("SELECT raw_artifact FROM raw_events").fetchone()[0]
     conn.close()
     assert stored == "plain body"
+
+
+def test_env_kill_switch_skips_z64_probe_and_warning(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("EVENT_STREAM_COMPRESS", "0")
+    body = "z64: this is plain text"
+    with patch("app.event_stream.store.decode_artifact", side_effect=AssertionError("不得 probe")):
+        assert encode_artifact(body) == body
+    assert not caplog.records
 
 
 @pytest.fixture()

@@ -7,7 +7,7 @@
 
 守四件:
   1. 值未变的重复成功取数 → DEBUG; 值变化 → INFO (router 与 vix_source 两腿);
-  2. 失败保持 WARNING 可见 (失败可见性棘轮), 但连续失败不重复打全栈;
+  2. 首次失败 WARNING 带栈；连续失败 INFO+streak 保持可见且不重复全栈（W6 同轴）;
   3. FRED T-1 锚 1h 槽位: TTL 内不重取, 失败冷却 1h, 不拿陈旧/兜底值冒充;
   4. 盘前恒等观测 record-only: 只计数打汇总, 不改取数频率/取值。
 
@@ -64,23 +64,25 @@ def test_opend_same_value_logs_debug_then_info_on_change(caplog):
     assert len(debugs) == 1
 
 
-# ── 2. 失败可见性不降, 全栈只打一次 ──────────────────────────────
+# ── 2. 首警 WARNING 带栈，重复 INFO 可见且不重复全栈 ──────────────────────────
 
-def test_fred_failure_stays_warning_stack_only_first(monkeypatch, caplog):
+def test_fred_failure_stack_first_repeat_info(monkeypatch, caplog):
+    monkeypatch.setattr(vm.VIXMonitor, "_load_cache", lambda self: {})
     m = vm.VIXMonitor()
 
     def _boom(*a, **k):
         raise RuntimeError("fred unreachable")
 
     monkeypatch.setattr(vm.requests, "get", _boom)
-    with caplog.at_level(logging.WARNING, logger="ftseek_us.risk.vix_monitor"):
+    with caplog.at_level(logging.INFO, logger="ftseek_us.risk.vix_monitor"):
         assert m._fetch_vix_fred() is None
         assert m._fetch_vix_fred() is None
     warns = [x for x in caplog.records if x.levelno == logging.WARNING]
-    assert len(warns) == 2                      # 失败必须次次可见
+    infos = [x for x in caplog.records if x.levelno == logging.INFO]
+    assert len(warns) == 1 and len(infos) == 1
     assert warns[0].exc_info is not None        # 首次带栈
-    assert warns[1].exc_info is None            # 连续失败单行
-    assert "连续第2次" in warns[1].getMessage()
+    assert infos[0].exc_info is None            # 连续重复 INFO 单行
+    assert "连续第2次" in infos[0].getMessage()
 
 
 def test_fred_success_resets_fail_streak(monkeypatch, caplog):

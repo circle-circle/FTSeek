@@ -14,7 +14,8 @@ import pathlib
 import re
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
-BASELINE = 932  # 2026-12-09 等价校准 (897→932), 只校准不改判据:
+BASELINE = 930  # 2026-12-11 更新闭环整改实测 932→930：本批新增12处全修，另清D2旧2处；只降不升。
+# 2026-12-09 等价校准 (897→932), 只校准不改判据:
 #   实测口径: `git worktree add --detach /tmp/wt_ratchet HEAD` 同正则同扫描面计数
 #   = **927** ⇒ 基线 897 在 HEAD 上就已是常驻红 (并行工作流累积, 非单批引入)。
 #   工作区 932 = 927 + 5, 差额全部来自**他批未提交的新脚本**:
@@ -148,8 +149,20 @@ def test_except_pass_not_growing():
         f"新增异常处理必须 warn 留痕 (R5 模式), 见 DEB-20260831 P1③ 与判据字典纪律。")
 
 
+def _baseline_is_tight(current: int, baseline: int = BASELINE) -> bool:
+    """只允许「实测不显著低于基线」；超基线由上一测试单独判红。"""
+    return current >= baseline * 0.95
+
+
 def test_baseline_is_tight():
     """基线不得虚高超过 5% (防基线被悄悄放宽后失去棘轮意义)。"""
     current = _count_except_pass()
-    assert current >= BASELINE * 0.95 or current <= BASELINE, (
+    assert _baseline_is_tight(current), (
         f"基线 {BASELINE} 与实测 {current} 偏离过大 — 若已清剿请同步调低 BASELINE")
+
+
+def test_baseline_tightness_rejects_relaxed_baseline():
+    """回归：旧 `current>=95% or current<=baseline` 对任意计数恒真。"""
+    assert _baseline_is_tight(95, 100)
+    assert not _baseline_is_tight(94, 100)
+    assert _baseline_is_tight(101, 100)  # 增长由 test_except_pass_not_growing 拦截

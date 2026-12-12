@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import sqlite3
 import zlib
@@ -19,6 +20,8 @@ from app.event_stream.models import CanonicalEvent, RawEvent
 # 不动); 压缩只动 raw_artifact 列。回滚 = EVENT_STREAM_COMPRESS=0 (写侧停压) +
 # 回填脚本 --decompress (无损可逆, 逐行 payload_hash 校验)。
 _COMPRESS_PREFIX = "z64:"
+_COMPRESS_PREFIX_WARNED = False
+logger = logging.getLogger(__name__)
 
 
 def compress_enabled() -> bool:
@@ -28,16 +31,19 @@ def compress_enabled() -> bool:
 def encode_artifact(text: str) -> str:
     """写侧: 原文 → z64:base64(zlib)。空串原样; 已压缩幂等 (kimi 修复: 明文恰以
     z64: 开头不得误判已压缩, 须验证可解压才幂等返回)。"""
-    if not text:
+    if not text or not compress_enabled():
         return text
     if text.startswith(_COMPRESS_PREFIX):
         try:
             decode_artifact(text)
             return text  # 真已压缩 → 幂等
         except Exception:
-            pass  # 明文恰以 z64: 开头 → 正常压缩
-    if not compress_enabled():
-        return text
+            # 明文恰好带前缀是预期兼容分支；kill-switch 已在上方先返回。
+            # W6 要求带栈，限制为进程内一次，避免热路径日志风暴。
+            global _COMPRESS_PREFIX_WARNED
+            if not _COMPRESS_PREFIX_WARNED:
+                _COMPRESS_PREFIX_WARNED = True
+                logger.warning("raw_artifact 的 z64 前缀无法解码，按明文重新压缩", exc_info=True)
     return _COMPRESS_PREFIX + base64.b64encode(zlib.compress(text.encode("utf-8"), 6)).decode("ascii")
 
 

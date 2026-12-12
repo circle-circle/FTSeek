@@ -129,6 +129,9 @@ class ShadowItem:
     #   cross_ref: 与本源同意图/同假设的其它注册表 id (含已退役/被取代方, 供裁决日对照)。
     intent: str = ""
     cross_ref: tuple = ()
+    # 可选原始采集产物：data_path 指向日结报告时，原始文件必须独立做缺失/超龄检查，
+    # 防止每日刷新 latest 掩盖上游断流。仅 check_mounting 消费，不参与 _count_samples。
+    raw_data_path: Optional[str] = None
 
 
 # ── 已读判据登记 (2026-09-21 RFC-092 清账批 + §10.3 字段级修法) ──────────────────
@@ -4905,9 +4908,9 @@ REGISTRY: list[ShadowItem] = [
                             "无结论自动 KILLED, 不 retroactive 延长。即便 PASS 转正/放大须用户另批 + 四锁 + "
                             "EXT 放大另立门 (KR6 是 DA 专用); SIM≠live, 转实盘须明确授权。",
         eval_script="scripts/settle_ext_revival_forward.py",
-        eval_on_demand=True,
+        eval_on_demand=False,
         created="2026-12-03",
-        stale_expected=True,
+        stale_expected=False,
         intent="ext_revival_forward",
         notes="**KR4 临时豁免** (用户 2026-12-03 裁「批临时豁免」): 承认 KR4<=5 早已超编 (~40 活跃, "
               "DEB-20261114-KR4-consolidation §8 24 条 A 类全命中活跃消费方未能退役), 允许本项豁免编额注册; "
@@ -4915,7 +4918,9 @@ REGISTRY: list[ShadowItem] = [
               "RFC-220 §5 (eod_mfe_gate_shadow 已 KILLED 不占编额 + 与 eod_depth_gate 同载体生产消费方, 退役 STOP)。"
               "M2 净+32.72bps 是 SIM 乐观上界 (入场 0% 不利/出场偏有利), M3 实盘保真扣减前不得宣称可转正; "
               "M3 入场追价 bps 专用落库单独批。env 供给恢复 EXT_RESEARCH_ARM_UNTIL+EXT_RESEARCH_SOURCE_UNTIL="
-              "2027-02-28 (新死线不延长旧 11-13 窗), timed 窗起点>=12-08。回滚: 删本条目 + env 死线改回 + 产物留档。",
+              "2027-02-28 (新死线不延长旧 11-13 窗), timed 窗起点>=12-08。"
+              "2026-12-11 整改：系统 cron 07:03 CST 工作日日结，见 CONTROL-LOOP-LEDGER §16；"
+              "回滚: 删本条目 + env 死线改回 + 产物留档。",
     ),
     ShadowItem(
         id="afterhours_da_lane",
@@ -5632,6 +5637,82 @@ REGISTRY: list[ShadowItem] = [
               "(刻意不 import 防新闻面重依赖, parity 契约钉死)。cron fresh-import 无需重启; "
               "本注册表属 app/ 随批重启生效。回滚=删 cron 两行; 产物留档。",
     ),
+    # ── 2026-12-11 更新闭环整改：已激活的数据源等价仪器补注册；只呈裁，不自动切换 ──
+    ShadowItem(
+        id="exit_monitor_atr_source_equivalence",
+        name="ExitMonitor ATR 双源等价影子 (D1 后半, record-only)",
+        status=ShadowStatus.OBSERVING,
+        description="SDK 直连日K vs MarketDataRouter 共享日K 的同式 ATR+floor 对照。"
+                    "写方 app/risk/position_exit_monitor.py::_atr_source_shadow；OK/ERROR 均落行，"
+                    "记录 last_bar_sdk/shared、same_last_bar、same_bar_count、diff_bps。"
+                    "统一产物=data/shadow/exit_monitor_atr_source_shadow.jsonl；主 ATR 判定零变更。",
+        data_path="data/shadow/data_source_equivalence_latest.json",
+        raw_data_path="data/shadow/exit_monitor_atr_source_shadow.jsonl",
+        config_key=None,
+        min_n=30,
+        count_mode="json_key:atr.valid_n",
+        graduation_criteria="scripts/settle_data_source_equivalence.py 预注册门：>=5 ET 日 ∧ >=30 有效行 ∧ "
+                            "有效覆盖>=95% ∧ 每有效行 same_last_bar=true ∧ same_bar_count=true ∧ "
+                            "|diff_bps| p95<=5。旧行缺 last_bar_sdk/status 不得计有效。全过仅为 "
+                            "ELIGIBLE_FOR_USER_REVIEW；任何生产数据源切换须用户另批，失败/到期不得降门。",
+        eval_script="scripts/settle_data_source_equivalence.py",
+        eval_on_demand=False,
+        created="2026-12-11",
+        no_adjudication_reason="USER_ADJUDICATION: 等价通过只消除工程替代障碍，不自动授权生产切换。",
+        intent="exit_monitor_atr_source_equivalence",
+        notes="真实停采=EXIT_MONITOR_ATR_SOURCE_SHADOW=0 + 重启（env 非 config_key，勿按 config_key 判停）。"
+              "回滚=env 置0+重启；原始 JSONL=data/shadow/exit_monitor_atr_source_shadow.jsonl，"
+              "注册计数轴=日结 atr.valid_n。2026-12-11 前误写 app/data/shadow 的 9 行迁移后保留为 "
+              "legacy_excluded，不计有效样本也不占覆盖率分母。日结载体见 CONTROL-LOOP-LEDGER §16。",
+    ),
+    ShadowItem(
+        id="entry_confirm_quote_path_equivalence",
+        name="Entry-confirm 报价路径双源等价影子 (D2, record-only)",
+        status=ShadowStatus.OBSERVING,
+        description="entry-confirm 现行 full-context last vs router.get_quote cheap price 对照；"
+                    "30s/标的节流，记录双报价、diff_bps、legacy_ts/cheap_ts、book_status。"
+                    "主入场确认判定仍走原 full-context，零订单/门槛/尺寸变化。",
+        data_path="data/shadow/data_source_equivalence_latest.json",
+        raw_data_path="data/shadow/entry_confirm_quote_path_shadow.jsonl",
+        config_key=None,
+        min_n=90,
+        count_mode="json_key:quote_path.valid_n",
+        graduation_criteria="scripts/settle_data_source_equivalence.py 预注册门：>=3 ET 日 ∧ >=90 有效行 ∧ "
+                            "有效覆盖>=95% ∧ 双报价时间可解析且相差<=30s ∧ |diff_bps| p95<=5。"
+                            "全过仅为 ELIGIBLE_FOR_USER_REVIEW；生产报价路径切换须用户另批。",
+        eval_script="scripts/settle_data_source_equivalence.py",
+        eval_on_demand=False,
+        created="2026-12-11",
+        no_adjudication_reason="USER_ADJUDICATION: 等价通过不构成生产路径切换授权。",
+        intent="entry_confirm_quote_path_equivalence",
+        notes="真实停采=ENTRY_CONFIRM_QUOTE_PATH_SHADOW=0 + 重启；原始 JSONL="
+              "data/shadow/entry_confirm_quote_path_shadow.jsonl，注册计数轴=日结 quote_path.valid_n。"
+              "无入场确认事件时 NO_DATA 不等于通过；异常由写方日志/等价日结 invalid_n 披露。"
+              "日结载体见 CONTROL-LOOP-LEDGER §16。",
+    ),
+    ShadowItem(
+        id="night_slot_memory_observer",
+        name="夜间 settler 并发窗内存观测 (A1-P5, PERMANENT_MEASURE)",
+        status=ShadowStatus.OBSERVING,
+        description="06:28–06:46 CST 每30s采集宿主可用内存、服务 VmRSS/VmSwap/VmHWM/"
+                    "MemoryCurrent 与实际 settler RSS。OK/失败均带 errors/sample_ok，"
+                    "heavy_empty 不等于无负载；供 P5 内存帽/并发闸人工裁决，不驱动交易。",
+        data_path="data/shadow/night_slot_memory_observer_latest.json",
+        raw_data_path="data/shadow/night_slot_memory_observer.jsonl",
+        config_key=None,
+        min_n=3,
+        count_mode="json_key:observation_days",
+        graduation_criteria="PERMANENT_MEASURE：至少3个自然采集日供 A1-P5 设计复核；无自动内存帽/"
+                            "并发闸/交易行为变更。零样本或关键样本失败 rc1；缺失/超龄由注册表检查披露。",
+        eval_script="scripts/night_slot_memory_observer.py",
+        eval_on_demand=False,
+        created="2026-12-11",
+        no_adjudication_reason="PERMANENT_MEASURE: 仅资源观测，任何 P5 生产限制须另批。",
+        intent="night_slot_memory_observation",
+        notes="真实停采=删 CONTROL-LOOP-LEDGER §16 对应 cron 行；原始 JSONL="
+              "data/shadow/night_slot_memory_observer.jsonl，注册计数轴=latest.observation_days。"
+              "timeout1200，错误详见每行 errors 与 logs/night_slot_memory_observer.log。",
+    ),
 ]
 
 
@@ -6156,6 +6237,36 @@ def check_mounting() -> list[str]:
 
         # ② 数据产出核对 (DB 内口径跳过 — 由各自 eval 现算)
         p = base / s.data_path.split(" (")[0].strip()
+
+        # ②a 原始采集文件独立核对：日结 latest 每天刷新不能掩盖上游断流。
+        # 必须在 .db 主路径早退之前执行，否则 raw_data_path 会失效。
+        if s.raw_data_path:
+            raw_p = base / s.raw_data_path.split(" (")[0].strip()
+            expected_starvation = False
+            if s.id == "exit_monitor_atr_source_equivalence" and p.exists():
+                try:
+                    import json as _json_mount
+                    expected_starvation = (
+                        (_json_mount.loads(p.read_text(encoding="utf-8")).get("atr") or {}).get("verdict")
+                        == "NO_ELIGIBLE_POSITION"
+                    )
+                except Exception:
+                    expected_starvation = False  # 报告不可读不误豁免
+            if not raw_p.exists():
+                if not created_recent and not s.dormant_reason and not expected_starvation:
+                    warnings.append(
+                        f"🪝 原始产出缺失 [{s.id}] {s.name}: raw_data_path={s.raw_data_path} 不存在 "
+                        f"(创建于 {s.created}, 已过初生豁免期 {_GRACE_DAYS} 天)")
+            else:
+                try:
+                    raw_age = (today - _dt.fromtimestamp(raw_p.stat().st_mtime).date()).days
+                    if raw_age > _STALE_DAYS and not s.stale_expected and not expected_starvation:
+                        warnings.append(
+                            f"🪝 原始产出超龄 [{s.id}] {s.name}: {raw_p.name} 已 {raw_age} 天未更新 "
+                            f"(阈值 {_STALE_DAYS} 天；日结报告新鲜不代表采集正常)")
+                except Exception as e:
+                    print(f"[mount-sentinel] raw stat 失败跳过超龄判定: {raw_p}: {e}")
+
         if str(p).endswith(".db"):
             continue
         if not p.exists():

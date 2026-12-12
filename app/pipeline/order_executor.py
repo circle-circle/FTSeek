@@ -5158,7 +5158,7 @@ def _close_position(scheduler, position: Position, current_price: float, exit_re
                             )
                             close_futu_id = _mkt_id
                         except Exception as _reg_err:
-                            logger.warning(f"[平仓·降级] {position.symbol} MARKET 单注册追踪失败: {_reg_err}")
+                            logger.warning(f"[平仓·降级] {position.symbol} MARKET 单注册追踪失败: {_reg_err}", exc_info=True)
 
                     # 快速确认 MARKET 单 (4s)
                     for _mkt_attempt in range(2):
@@ -5175,8 +5175,11 @@ def _close_position(scheduler, position: Position, current_price: float, exit_re
                                 meta["close_futu_order_id"] = _mkt_id
                                 try:
                                     tracker.update_order_state(_mkt_id, OrderState.FILLED)
-                                except Exception:
-                                    pass
+                                except Exception as _track_err:
+                                    logger.warning(
+                                        f"[平仓·降级] {position.symbol} MARKET 成交 tracker 状态同步失败: {_track_err}",
+                                        exc_info=True,
+                                    )
                                 logger.info(f"[平仓·降级] {position.symbol} MARKET 单已成交 ✓")
                                 break
                 except Exception as _mkt_err:

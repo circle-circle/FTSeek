@@ -23,6 +23,16 @@
      会被两周同时计入 (实测 10-22 的 8 笔双计, 稀释 Δ上周)。现起点取 state 里
      上一期 week_end (互斥); 缺失/超 14 天回退 7 日历日。标题印实际交易日数,
      待回填拆「窗内 / 窗后顺延」。
+2026-12-12 (修尺子: 双口径可读性修复, 零交易行为变更):
+  ① 「收盘口径」列改名「T+1收盘」+ 表脚注: 该列实为 entry→T+1(次日)收盘
+     (方向化·毛·含隔夜; collector 注明只供归因不做门禁), 与扣费的策略净不同
+     基准。旧名被读成「当日收盘大多盈利 ⇒ 应持到收盘」(12-12 用户误读实例)。
+  ② 周报新增 Δ=T+1收盘−策略净 块: 笔均Δ + 按日聚类t/MDE80 (同日多笔聚为一个
+     观测, 与 scripts/da_expectancy_report.py 同约定) + 对称剔|Δ|top3 +
+     费齐Δ(毛对毛)。两列均值并列不构成「哪个更赚」判据; 实测(12-12) 累计
+     Δ−0.05pp/t−1.10(80日) 与0不可分辨, 本周 Δ+1.50pp/t+2.23 显著但 BUY 腿
+     Δ−0.55、由 SHORT 腿主导。费读生产库失败降级 — 不阻断推送;
+     agg()/state/变体表/静默语义均不动。
 """
 import json
 import pathlib
@@ -38,6 +48,9 @@ HERE = pathlib.Path(__file__).resolve().parent
 STATE = HERE / "dual_caliber_state.json"
 FTSEEK = "/opt/ftseek/FTSeek-US"
 TRADE_DB = FTSEEK + "/data/ftseek_us.db"
+
+# MDE80 系数与 scripts/da_expectancy_report.py 同约定 (z0.975+z0.80 ≈ 2.8016)。
+MDE80_Z = 1.959963984540054 + 0.8416212335729143
 
 
 def trading_day() -> bool:
@@ -114,7 +127,7 @@ def fmt_agg(a, label=""):
         cap = f" | 截留率Σ/Σ {a['capture']}"
         if a.get("capture_med") is not None:
             cap += f"(中位{a['capture_med']})"
-    return (f"{label}n={a['n']} | 收盘口径 {a['close_mean']:+.2f}%/WR{a['close_wr']*100:.0f}%"
+    return (f"{label}n={a['n']} | T+1收盘 {a['close_mean']:+.2f}%/WR{a['close_wr']*100:.0f}%"
             f" vs 策略退出 {a['strat_mean']:+.2f}%/WR{a['strat_wr']*100:.0f}%"
             f" | 方向一致 {a['agree_pct']:.0f}%{cap}")
 
@@ -132,8 +145,12 @@ def trade_row(p):
 #   读者会把 ✅ 读成「这笔看对方向了」, 而它只表示「策略退出与收盘口径同为负」。
 #   改列名不动判定逻辑 (逻辑本身正确), 纯文案消歧。
 #   第3列「方向」= direction (LONG/SHORT) 保持原义, 与本列不同物。
-TABLE_HEAD = ("|日期|标的|方向|退出|策略净|收盘口径|同号|\n"
+# 2026-12-12 修尺子: 「收盘口径」实为 entry→T+1(次日)收盘 (方向化·毛·含隔夜),
+#   不是当日收盘; 与扣费策略净不同基准。改名+脚注消歧, agree 判定逻辑不动。
+TABLE_HEAD = ("|日期|标的|方向|退出|策略净|T+1收盘|同号|\n"
               "|---|---|---|---|---|---|---|")
+TABLE_FOOTNOTE = ("T+1收盘=entry→次日收盘(方向化·毛·含隔夜)；策略净=扣费净；"
+                  "同号=两口径盈亏同号，≠方向判对。")
 
 
 def load_state():
@@ -179,6 +196,79 @@ def _live_gross_map(pairs):
         if fp is not None and p.get("strategy_net_pct") is not None:
             p["live_gross_pct"] = p["strategy_net_pct"] + fp
     return out
+
+
+def _delta_stats(ps):
+    """配对差 Δ=close_pct−strat_pct: 笔均 + 按日聚类 t / MDE80 (2026-12-12 修尺子)。
+
+    同一交易日多笔共享当日行情冲击, 逐笔独立 t 会虚高 ⇒ 按日聚类: 每日 Δ 均值
+    为一个观测, k=交易日数 (与 da_expectancy_report.daily_cluster_bps 同约定)。
+    k<2 或日间 sd=0 ⇒ t/MDE80=None (显示 —)。ps 须非空。
+    """
+    diffs = [p["close_pct"] - p["strat_pct"] for p in ps]
+    by_day = {}
+    for p, v in zip(ps, diffs):
+        by_day.setdefault(p["trade_date"], []).append(v)
+    day_means = [sum(v) / len(v) for v in by_day.values()]
+    k = len(day_means)
+    out = {"n": len(ps), "days": k, "mean": sum(diffs) / len(diffs),
+           "day_mean": sum(day_means) / k, "t": None, "mde80": None}
+    if k > 1:
+        sd = statistics.stdev(day_means)
+        if sd > 0:
+            se = sd / k ** 0.5
+            out["t"] = out["day_mean"] / se
+            out["mde80"] = MDE80_Z * se
+    return out
+
+
+def _delta_trim_top3(ps):
+    """对称剔 |Δ| 最大 3 笔 (防异常单笔主导; 不挑方向, 非剔 close 最大 3 笔)。
+
+    实测(12-12): 累计 Δ笔均 −0.05pp 含 11-19 SNDK 一笔 Δ+89.7pp (entry 822→
+    T+1 隐含收盘 ~79, 大盘股单日 −90% 疑似上游坏点, 另报数据质量复查);
+    剔后 −0.21pp。n≤3 返回 [] (报表显示 —)。
+    """
+    if len(ps) <= 3:
+        return []
+    srt = sorted(ps, key=lambda p: abs(p["close_pct"] - p["strat_pct"]), reverse=True)
+    return srt[3:]
+
+
+def delta_block(week, pairs):
+    """周报 Δ 块: 「收盘口径更赚?」须看配对差+聚类推断, 不是两列均值并列。
+
+    Δ>0 仅说明该窗口持到次日收盘毛收益更高; 可信度看日聚类 t (|t|<2 与0不可
+    分辨) 与 MDE80, 抗单笔主导看剔top3, 费齐Δ 把策略净补回费 (毛对毛)。
+    费读生产库失败 → 费齐列降级 —, 绝不阻断推送 (仿 variant_table)。
+    """
+    _live_gross_map(pairs)  # 幂等补 live_gross_pct; 失败返回 {} 下方自动降级
+    L = ["**Δ = T+1收盘 − 策略净** (pp; 正=持到次日收盘更赚):",
+         "|窗口|n|Δ笔均|日聚类t|MDE80|剔top3 Δ/t|费齐Δ|",
+         "|---|---|---|---|---|---|---|"]
+    for label, ps in (("本周", week), ("累计", pairs)):
+        s = _delta_stats(ps)
+        ts = f"{s['t']:+.2f}" if s["t"] is not None else "—"
+        ms = f"{s['mde80']:.2f}" if s["mde80"] is not None else "—"
+        ex = _delta_trim_top3(ps)
+        if ex:
+            e = _delta_stats(ex)
+            et = f"{e['t']:+.2f}" if e["t"] is not None else "—"
+            trim = f"{e['mean']:+.2f}/{et}"
+        else:
+            trim = "—"
+        both = [p for p in ps if p.get("live_gross_pct") is not None]
+        if not both:
+            fee = "—(费读取失败)"
+        else:
+            fv = sum(p["close_pct"] - p["live_gross_pct"] for p in both) / len(both)
+            fee = f"{fv:+.2f}" + (f"(n{len(both)})" if len(both) < len(ps) else "")
+        L.append(f"| {label} | {s['n']} | {s['mean']:+.2f} | {ts}({s['days']}日) | {ms} | {trim} | {fee} |")
+    L.append("日聚类t=同日多笔聚为一个观测, |t|<2 与0不可分辨; MDE80=80%功效可检出的最小|Δ|(pp);"
+             " 剔top3=对称剔|Δ|最大3笔后的 Δ笔均/日聚类t(防异常单笔主导)。")
+    L.append("费齐Δ=T+1收盘−(策略净+费), 费读库失败显示—。Δ 含隔夜为归因对照, 非可执行收益;"
+             " 改退出规则须另过影子/前瞻门, 不据本表直接改参。")
+    return "\n".join(L)
 
 
 def variant_table(pairs, week, top=6):
@@ -266,7 +356,7 @@ def daily():
          f"待T+1回填(已成交未齐): {pending}"]
     if prev:
         L.append(f"Δ昨日: 配对{a['n']-prev['n']:+d}"
-                 f" | 收盘口径 {a['close_mean']-prev['close_mean']:+.2f}pp"
+                 f" | T+1收盘 {a['close_mean']-prev['close_mean']:+.2f}pp"
                  f" | 策略退出 {a['strat_mean']-prev['strat_mean']:+.2f}pp"
                  f" | 方向一致 {a['agree_pct']-prev['agree_pct']:+.0f}pp")
     if new:
@@ -275,6 +365,7 @@ def daily():
         L.append(f"\n**新增/更新记录 ({len(new)}{more})**:")
         L.append(TABLE_HEAD)
         L.extend(trade_row(p) for p in show)
+        L.append(TABLE_FOOTNOTE)
     else:
         L.append("今日无新增双口径配对。")
     return "\n".join(L)
@@ -329,17 +420,19 @@ def weekly():
     L = [f"📈 **dc双口径周对比** (窗口 {start}<日期≤{max_d} · {len(sessions)} 个交易日 · {why})",
          fmt_agg(wa, "本周 "),
          fmt_agg(agg(pairs), "累计 "),
+         "\n" + delta_block(week, pairs),
          f"待T+1回填: 窗内 {pend_in} 笔 | 窗后顺延下期 {len(pend_after)} 笔"
          + (f" ({'/'.join(pend_after[:4])})" if pend_after else "")]
     if prev and prev.get("n"):
         L.append(f"Δ上期: 配对{wa['n']-prev['n']:+d}"
-                 f" | 收盘口径 {wa['close_mean']-prev['close_mean']:+.2f}pp"
+                 f" | T+1收盘 {wa['close_mean']-prev['close_mean']:+.2f}pp"
                  f" | 策略退出 {wa['strat_mean']-prev['strat_mean']:+.2f}pp"
                  f" | 方向一致 {wa['agree_pct']-prev['agree_pct']:+.0f}pp"
                  f" (上期窗末 {prev.get('week_end')}, 两期互斥)")
     L.append(f"\n**本周逐笔记录 ({len(week)})**:")
     L.append(TABLE_HEAD)
     L.extend(trade_row(p) for p in week)
+    L.append(TABLE_FOOTNOTE)
     vt = variant_table(pairs, week)
     if vt:
         L.append("\n" + vt)

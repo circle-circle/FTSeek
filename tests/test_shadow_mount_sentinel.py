@@ -101,6 +101,47 @@ def test_stale_file_warned(monkeypatch, tmp_path):
     assert any("产出超龄" in w for w in sr.check_mounting())
 
 
+def test_raw_stale_warns_even_when_latest_is_fresh(monkeypatch, tmp_path):
+    latest = tmp_path / "latest.json"
+    latest.write_text("{}")
+    raw = tmp_path / "raw.jsonl"
+    raw.write_text("{}\n")
+    old = time.time() - (sr._STALE_DAYS + 2) * 86400
+    os.utime(raw, (old, old))
+    item = _item("raw-source", data_path=str(latest), on_demand=True)
+    item.raw_data_path = str(raw)
+    monkeypatch.setattr(sr, "_mounted_sources", lambda: ("", {}))
+    monkeypatch.setattr(sr, "REGISTRY", [item])
+    warnings = sr.check_mounting()
+    assert any("原始产出超龄" in w and "raw-source" in w for w in warnings)
+
+
+def test_expected_atr_starvation_is_not_reported_as_outage(monkeypatch, tmp_path):
+    latest = tmp_path / "latest.json"
+    latest.write_text('{"atr": {"verdict": "NO_ELIGIBLE_POSITION"}}')
+    raw = tmp_path / "raw.jsonl"
+    raw.write_text("{}\n")
+    old = time.time() - (sr._STALE_DAYS + 2) * 86400
+    os.utime(raw, (old, old))
+    item = _item("exit_monitor_atr_source_equivalence", data_path=str(latest), on_demand=True)
+    item.raw_data_path = str(raw)
+    monkeypatch.setattr(sr, "_mounted_sources", lambda: ("", {}))
+    monkeypatch.setattr(sr, "REGISTRY", [item])
+    assert sr.check_mounting() == []
+
+
+def test_db_primary_path_does_not_skip_raw_freshness(monkeypatch, tmp_path):
+    raw = tmp_path / "raw.jsonl"
+    raw.write_text("{}\n")
+    old = time.time() - (sr._STALE_DAYS + 2) * 86400
+    os.utime(raw, (old, old))
+    item = _item("db-primary", data_path="data/ftseek_us.db", on_demand=True)
+    item.raw_data_path = str(raw)
+    monkeypatch.setattr(sr, "_mounted_sources", lambda: ("", {}))
+    monkeypatch.setattr(sr, "REGISTRY", [item])
+    assert any("原始产出超龄" in w and "db-primary" in w for w in sr.check_mounting())
+
+
 def test_stale_expected_suppresses_stale_warning(monkeypatch, tmp_path):
     """已停采/read-only 按需项的预期超龄不再报断流, 但文件缺失仍须报."""
     stale = tmp_path / "stale.jsonl"
