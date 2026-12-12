@@ -314,3 +314,127 @@ gen1 collected=0 + VmSwap=131MB 表明 12.7s 主要是**换页放大的 GC 遍�
 - 当前 manifest generation=1、56,048 bytes、806 个基线元数据，`current_manifest=True`。启动水合 805 只有效标的，缺 `US.QMCO` 是既有陈旧缓存被 final-bar 拒绝，非 delta 丢数据。
 - 最终 MainPID **700996**，启动冒烟 **8/8**，AAPL LONG7 不变，journal 无 Traceback/ERROR/CRITICAL。
 - **未验证**：下一次真实跨进程 v1 写入后的 parent 快进、RTH GC/停顿与内存自然窗；未跑全仓 12k 测试。本批未 commit/未 push。最后更新：2026-12-12。
+
+## 15. 第三轮独立复核（Codex，2026-12-12 晚，只读证伪式 · 对 §13–14 落地）
+
+> 角色：辩论方（宪章 §一.2）。用户令「claude code 已经执行了落地，请核查确认是否正常合理完整」。下列数字全部独立重跑/重读，不引用 §13–14 自述；写回本节，不改写 §0–§14 原文。
+> 边界：零 code/config/env/cron/DB 写、零重启、零行情/交易 API 写；仅新增本节＋handoff 一条＋现役队列一行（纯 .md）。唯一副作用披露：`daily_llm_token_report.py --date 2026-12-11 --alert-only --dry` 按该脚本**既有**语义重写了当日报告存档 `data/llm_token_daily_2026-12-11.json`（旧代码 --dry 本就落存档，非本批新增行为）；告警状态文件未写（复核后仍不存在）。
+
+### 15.1 总体判决
+
+**正常、合理、基本完整（在 §13–14 自declared 边界内）。** 代码质量经得起逐行攻击；核心凭据独立重跑全部命中；回滚路径齐备；未夹带他人 WIP；生产 DB 仅新增已披露索引。**但完整性有四个缺口须补**：B1 影子先行豁免未获显式裁决、B2 同窗承诺被 §14 打破、B3 fallback 计数在 INFO 级不可测（直接架空 §13.5 的 RTH 验收测量）、B4 RTH 复核未入现役队列（本轮已补接线）。另有 B5–B8 勘误/边界注。
+
+### 15.2 独立重跑：落地凭据核对
+
+| §13–14 断言 | 独立复核结果 | 锚点/命令 |
+|---|---|---|
+| commit 存在、22 文件 +1697/−221 | **命中**。`cf6701c30`（21:19:21 CST，Co-Authored-By Claude），**未 push**（origin/main..HEAD 仅此一条）；`git status -- app/ scripts/ ops/ tests/` 全净，obsidian_vault 他人 WIP 未被卷入 | git show --stat / status |
+| 最终 MainPID 700996、冒烟 8/8 | **命中**。service active since 21:14:43 CST、MainPID=700996；**本轮独立复跑冒烟 8/8 exit=0**（`--wait 0`；`--wait 90` 会因「启动段早于脚本前 120s」新鲜度守卫 exit=2，属防假阳性设计非故障）；journal 自重启 0 Traceback/ERROR/CRITICAL | systemctl / startup_smoke_check.py |
+| AAPL LONG7、在途出场 0 | **命中**。trade_records exit_time IS NULL 仅 US.AAPL LONG quantity=7；exit_ledger.db intents=0/legs=0 | 只读 SQL |
+| v1 bootstrap hash 不变 | **逐字命中**。28,063,163B、sha256=`4b258a14…ece1abd9`；manifest gen=1、806 元数据、base mtime/sha 双匹配、shard=0 | hashlib/manifest |
+| retention 索引 SCAN→SEARCH | **命中（库名勘误见 B8）**。索引在 **event_stream.db**（非 ftseek_us.db）：`idx_raw_events_fetched_at` 实存，EXPLAIN=`SEARCH … USING INDEX` | PRAGMA/EXPLAIN |
+| llm_synth 全尝试记账、carrier cmp 一致 | **命中**。活体 vs `.bak-20261212-llm-budget` diff 仅 4 处：`_attempts` 逐档 append（tier/model/success/finish/usage/error）、成功档 `result["_challenger_attempts"]`、**全失败 `initial_analysis["_challenger_attempts"]`**（修 §12 A4「连 _usage 也丢」）、`_debate.challenger_attempts`；4 档含 self_debate；仓内/线上 carrier cmp 逐字节相等；两备份实存 | diff/cmp/ls |
+| 12-11 重放 $3.763→warn | **命中**。独立 `--alert-only --dry`：**$3.76/$5.00 (75%)→warn**；告警状态文件未写（复核后仍不存在） | 重跑 |
+| 测试 994P/1F、solo 1P | **1F 独立复现**。8 个改动测试文件 **132P**；日K/quota/delta/prewarm/router/settler/LLM/replay/retention/棘轮/隔离大束 **427P/0F**(147s)；risk 束 **414P/1F**(112s)，唯一 F=`test_sim_entry_budget.py::…fail_closed[change3]`；该文件 solo **80P**。**归因勘误见 B6** | pytest 复跑 |
+| delta 快进 136,320B/6.9ms | **机制与量级命中**。/tmp 真实 806 副本：bootstrap gen1/changed=0；4 标的更新后快进 **156,878B/4.10ms**（vs 28,063,163B 全量），4 标的 bars/fetched_at 全等、其余条目不动。字节数与作者不同系所选 4 标的不同（shard 大小随 bar 数），非矛盾 | /tmp 副本基准 |
+| capital_flow 首 tick 重跑一次、失败不写完成态 | **命中**。`data/capital_flow_replay_state.json` 不存在（首 tick 必重跑）；datetime 已 import；无参手工调用 source_sha256=None 恒跑；rc≠0 不写状态；状态落盘失败→rc=1 显式可见 | 代码+ls |
+| 语法/undefined-names | **命中**。check_undefined_names RC=0；10 个改动 .py py_compile 全过 | 重跑 |
+| conftest +5 行 | **合理**。autouse fixture 增 `_reset_daily_kline_quota_guards_for_tests()` 前后隔离，与既有 daily-state 隔离同型；**未削弱生产写封** | diff |
+
+### 15.3 代码级攻击（逐行）结果
+
+- **quota guard 状态机**：single-flight（probe_inflight 锁内互斥，16 线程 barrier 测试实存）、代际防旧成功误清（record_quota 递增 generation＋作废旧 probe）、非 quota 探测失败 30s 短退避不全体放行、kill-switch 逐调用读 env——**逻辑成立，未找到可证伪的反例路径**。
+- **token 回写覆盖**：`get_daily_kline` 取 token 后所有路径（strikes≥3 等待失败／acquire 失败／请求后含退避重试／except／ret=0 空 data／final-bar 拒绝）均经 `_daily_quota_after` 或 except 回写；Router SPY 同样全覆盖。**正常/Exception 路径无 probe 泄漏**（BaseException 极端例外见 B7）。
+- **Router int-ret 疑点排除**：Router 把 `ret`(int) 传 `_daily_quota_after`，provider  wrapper 先翻译 `0→"success"/quota→"quota"/else→"transient"` 再入共享策略，**不存在「0≠success 致成功误判失败」bug**。
+- **settler 流式语义**：累加顺序与旧 `sum(list)` 逐位一致（Py3.11 左结合）；B22 桶覆盖全部源行（含窗外/截止日前，与旧 main 末尾扫 rows 同口径）；B21/pos_n 去重键、positive_share、historical_out_of_window、dry 不写 REPORT 均逐字等价；`_load_rows`/`_aggregate` 兼容壳保留。契约测试断言 report 全键。**未找到语义漂移**。
+- **delta 崩溃一致性**：shard 先原子落、manifest 最后原子发布；manifest 有效性绑 v1 base mtime——v1 替换后/manifest 发布前崩溃→读者全量 v1；shard 半写→旧 manifest base 失配→全量 v1；并发写者 flock 串行；读者持旧 manifest 遇 shard 被新代覆盖→sha 不符→跳过下轮重试（无脏读）；path traversal 有 `Path(filename).name` 守卫。**设计成立**。
+- **LLM 计费不重复**：attempts 列表优先（含成功档），旧 challenger_usage 仅在无 attempts 时回落；失败无 usage 计次不计 token；缺价→incomplete 永远披露成本下限；状态读失败 fail-open 可推、写失败可见不伪报去重；carrier finally 非阻塞不改返回码。**成立**。
+
+### 15.4 攻击点与修正（本轮新增）
+
+**B1（治理·主）影子先行豁免未获显式裁决。** §12 A1 已把 P0-1 定性为行为变更（同轮 6 笔报价过龄系 30s 等待压制入场），要求影子先行＋用户裁。§13.5 以 kill-switch 默认 ON **直接活体部署，无影子窗**。用户「核查确认无误后执行落地修复」是通用落地授权，**不等于对「行为变更豁免影子先行」的显式裁决**。缓解：周六部署（今日零 RTH 影响）、kill-switch＋回滚在档、RTH 入场增量测量已承诺。**建议：请用户显式追认（以首个 RTH 窗为验收窗＋B3 观测补齐），或裁前 `FUTU_DAILY_K_QUOTA_BREAKER=0`＋重启回退。** 本轮不擅自回退。
+
+**B2（治理）§13.1 同窗承诺被 §14 打破。** §13.1 明文「日 K delta-sidecar/v2 不与本批额度时序变更同窗激活」；§14 约 1h 后同日部署 sidecar（用户另批）。**下一 RTH（12-14 周一）两者首次同窗活体**。sidecar 内容对拍等价（hash 双匹配）故严格说非信号分布变量，但一旦 RTH 入场增量异常，breaker（预期行为变更）与 sidecar（潜在数据 bug）归因混淆。**建议二选一：① 预注册归因方案＋活体核对 delta 水合与 v1 逐值一致；② 周一先 `DAILY_KLINE_DELTA_SIDECAR=0` 隔离 breaker 单变量，周二再启。** 归用户裁。
+
+**B3（观测·须 RTH 前补）fallback 计数在 INFO 级不可测。** §13.5 承诺下一交易日记录 `quota_breaker_open/fallback/probe`。但：guard fallback 分支**无日志**（仅内存计数）；provider/Router fallback 日志均 **DEBUG**；`daily_kline_quota_snapshot` **零生产消费方**（仅测试引用）。生产 INFO 级下，账户冷却后除 open 一条 WARNING 外**全程静默**——fallback 笔数无法从日志测得，**A1 验收测量（入场尝试/成交增量须对照 fallback 规模）缺一条腿**。**建议周一 RTH 前补：每轮聚合摘要 INFO（或状态变化＋周期汇总），或把 snapshot 接进既有健康/报表面。** app 侧改动须重启＋冒烟。
+
+**B4（流程·本轮已补）RTH 复核未入现役队列。** §13.5/§14.3 的「下一 RTH 测量」「下一跨进程写入 parent 快进」只在日期流水＋DEB，**未列 handoff 顶部现役队列**——按 handoff 自身规矩「未列入本表不得自动续做」，有被丢弃风险。本轮已在 A 表补一行（纯 .md）。
+
+**B5（文档陈旧）「未 commit」与 cf6701c30 矛盾。** §13.6/§14.3＋handoff 写「本批未 commit/未 push」，但 commit cf6701c30（21:19:21）实存且**包含这些文本**——commit 晚于落档、文本未回写。「未 push」准确。本轮注明 sha；后续批次 commit 后须回写该行。
+
+**B6（勘误）1F 参数归因错误。** §13.6 称失败报价为 `time.time()-120`。实测失败参数是 **change3=`time.time()+100`**（未来报价）：parametrize 在**收集时**求值，套件延迟 >100s 后该「未来」时间戳老化为新鲜→evaluate 不抛→pytest.raises 失败。−120 案（change2）随延迟更陈旧恒抛恒过。结论不变（收集期参数化时间炸弹、solo 绿、未动生产阈值），但机制描述须更正。**建议后续批把时间戳构造移入测试体/fixture**，消除任何 >100s 套件的潜在红。
+
+**B7（健壮性脚注）probe_inflight 无租约。** 探测线程若遭 BaseException（`except Exception` 不接）或 SDK 无限挂起，probe_inflight 永真→永久 fallback（冷却期内无 API 调用故无 quota 错误可重置），须重启才解。概率低（SDK 有超时）；建议后续批加 probe 租约/到期自动作废。另 guard 键为 (str(host),int(port))，`localhost` vs `127.0.0.1` 会分裂守卫（现配置单一 host，脚注）。
+
+**B8（边界注·均已披露或属勘误级）**：
+- **库名勘误**：retention 索引在 `event_stream.db`，§13.4「生产库」未点名，易误读为 ftseek_us.db（本轮初次查错库即因此）。
+- capital_flow 去重指纹**仅覆盖 FLOW_IN**；replay 另读 SNAP_DB(signal_snapshots)。FLOW_IN 不变而快照补录时 verdict 可能被陈旧跳过（窄；流量每交易日增长）。RFC-226/资本门消费方须知。
+- delta publish() **每次写侧仍整读 28MB v1 字节**算 base sha（写侧 I/O 未消除，§14.1 已披露）；孤儿 shard 缓慢累积（上界~标的数），无 GC，housekeeping 脚注。
+- 等 fetched_at 内容变更不发布 shard 的理论盲区，经核**正常写者不可达**（ts 逐标的单调，内容变必带新 ts），与 v1 合并语义一致。
+- breaker 覆盖面=provider get_daily_kline＋Router SPY；settler 等裸 OpenQuoteContext 脚本与分钟 K **不在内**（已披露）；跨进程外部 OpenD 消费未解（RFC-226 正交，已披露）。健康标的本地 60/30s 窗 30s 等待**保留**（breaker 仅在账户 quota 错误后跳过）——符合审计范围，入场链 max_wait=0 非阻塞化是未选的替代项。
+
+### 15.5 本轮验证与未验证
+
+- **已做**：上表全部独立重跑（冒烟 8/8 exit=0、132P＋427P/0F＋414P/1F＋solo 80P、v1/manifest hash、event_stream.db PRAGMA/EXPLAIN、llm_synth diff＋carrier cmp、12-11 成本 dry 重放、/tmp 806 副本 delta 基准、check_undefined_names RC=0、py_compile、在途/持仓只读 SQL、journal 扫描、conftest/全 22 文件 diff 逐行）。
+- **未做**：全仓 12k pytest；settler 91,100 行**真实输入**对拍重跑（须冻结生产副本＋dry，可能触 OpenD 配额，本轮以逐行语义核对＋合成契约测试替代，作者真实对拍凭据在档）；RTH 自然窗（breaker 入场增量、delta 跨进程 parent 快进、GC/内存）；任何生产写/重启/API 写。
+- **裁决建议**：落地**确认正常合理**；B1/B2 须用户显式裁决（追认或回退），B3 须周一 RTH 前补观测，B4 已补接线，B5/B6 为文档/勘误级。其余边界均已披露。实施质量不构成回滚理由；治理缺口须裁。
+
+### 15.6 用户裁决追记：B1 显式追认（2026-12-12 晚，纯 .md）
+
+> 用户令「确认B1」＝对 §15.4 B1 的**显式追认**：quota breaker（P0-1）**豁免影子先行、保持默认 ON 活体**，不置 `FUTU_DAILY_K_QUOTA_BREAKER=0` 回退。「通用落地授权 ≠ 行为变更豁免裁」的治理缺口就此闭环。本追记为追加，不改写 §0–§15.5。
+
+- **追认范围仅 B1**。附带条件按 B1 建议原案：①首个 RTH（**12-14 周一**）为验收窗，§13.5 测量口径不变（quota_breaker_open/fallback/probe＋auto_execute 长尾＋报价过龄数＋入场尝试/成交增量，不得只报等待减少）；②**B3 观测须 RTH 前补齐**（fallback 聚合 INFO 或 snapshot 接健康面；app 改动另批＋重启＋冒烟）。
+- **不被本追认覆盖**：B2 同窗归因仍待裁（①预注册归因＋活体逐值核对 / ②周一 sidecar=0 隔离，二选一未决）；B3 的实施授权；B5–B8 勘误/脚注。A1 风险申报不变：入场压制解除→入场尝试/成交可能增量，以周一首窗实测为准，异常须申报另裁。
+- **追认时现状（只读回读）**：MainPID **700996**、active since 21:14:43 CST；`.env.us` 无 `FUTU_DAILY_K_QUOTA_BREAKER`/`DAILY_KLINE_DELTA_SIDECAR` 两键（缺省＝均 ON）。零 code/config/env/cron/DB 写、零重启、零 API 写。
+- **回滚路径不变**：`FUTU_DAILY_K_QUOTA_BREAKER=0`＋`systemctl restart ftseek-us`＋启动冒烟。最后更新：2026-12-12。
+
+## 16. B2① 预注册归因 ＋ B3 观测补齐落地（2026-12-12 晚，用户「按照建议执行」）
+
+> 授权：用户「按照建议执行」＝采纳 §15.6 后两项建议——**B2 选①**（预注册归因＋活体逐值核对，免额外重启）、**B3 现在补**（观测补齐＋重启＋冒烟）。B1 追认（§15.6）不变。本节追加，不改写 §0–§15.6。代码 commit **04687451d**（未 push）。
+
+### 16.1 B3 观测补齐（纯增量，零交易逻辑改动）
+
+- 改动仅 `app/data/kline_error_policy.py`：①guard 增 `episode_fallback_count`/`last_fallback_log_at`（单位＝调用次数，非标的数）；②fallback 分支 episode 首笔立即 INFO、其后 60s 节流聚合（token `quota_breaker_fallback`，带 generation/remaining/episode 与累计 open/fallback/probe）；③probe 起始 INFO 加 token `quota_breaker_probe`；④探测成功 INFO/失败 WARNING 附 episode_fallback 与累计总量；⑤snapshot 增 `episode_fallback_count` 键。open WARNING 既有 token `quota_breaker_open` 不变。
+- 边界：零阈值/门/交易逻辑改动；kill-switch 语义不变（=0 时 before 直接 allow、零遥测日志）；provider/Router 逐调用 DEBUG 不变（聚合 INFO 已使 fallback 账户级可测，避免 806 标的刷屏）。日志串零外部消费方（grep 核空），加 token 安全。
+- 测试：`tests/test_daily_kline_quota_breaker.py` +3 契约（聚合节流＋episode 总量／新 quota 重置 episode 且首笔不受上轮节流／kill-switch 零遥测）。
+
+### 16.2 B2① 预注册归因方案（读前写死，周一 RTH 数据未产生）
+
+- **预注册时点**：2026-12-12 21:56 CST（首个 RTH＝12-14 周一前）。
+- **前提（已活体核）**：sidecar 内容等价——`LIVE_PARITY symbols=806 manifest_symbols=806 gen=1 shards=0 base_sha_match=True value_diff=0 missing=0 → PARITY_OK`。sidecar 属数据读路径不改信号分布；breaker 属入场时序（A1 行为变更已申报）。
+- **指标归属**：breaker 专属＝quota_breaker_open/fallback/probe（新 INFO token）＋报价过龄数＋auto_execute 长尾＋入场尝试/成交增量；sidecar 专属＝delta 快进字节/耗时＋parent 水合逐值一致性＋GC/内存。
+- **判定树（预注册，周一按此归因，不事后挪门柱）**：
+  1. 周一首次跨进程 v1 写入后先跑 §16.4 活体逐值核对。若 value_diff>0 ∨ missing>0 ∨ base sha 失配 ∨ shard hash 失配 → sidecar 完整性破前提 → 立即 `DAILY_KLINE_DELTA_SIDECAR=0`＋重启＋冒烟隔离，breaker 单变量复测。
+  2. 逐值一致 ∧ 报价过龄数下降 ∧ 入场尝试/成交增量 → 归因 breaker（预期行为变更），须申报增量幅度，不得只报等待减少。
+  3. 入场增量异常 ∧ 报价过龄数不降（机制不符）→ 不预归因，冻结结论另查第三变量。
+  4. GC/内存恶化 ∧ delta 快进字节异常 → sidecar 嫌疑，按 1 隔离。
+- **验收测量清单（§13.5 口径不变）**：quota_breaker_open/fallback/probe 计数＋auto_execute 长尾＋报价过龄数＋入场尝试/成交增量；delta 跨进程 parent 快进＋GC/内存自然窗。
+
+### 16.3 部署与验证
+
+- **重启前双核**：在途仅 US.AAPL LONG 7、exit_ledger intents/legs 0/0；`git status -- app/ scripts/ ops/` 仅本次 kline_error_policy.py（无他人 WIP）。
+- **验证**：quota breaker **9P**（6 旧＋3 新）；相关 15 文件大束 **238P/0F**(23.45s)；check_undefined_names RC=0；py_compile OK。
+- **部署**：`systemctl restart ftseek-us` → MainPID **704270**（21:55:42 CST）→ 启动冒烟 **8/8 exit=0**（启动段 21:55:47）→ journal 自重启 **0 Traceback/CRITICAL/ERROR** → AAPL LONG 7 不变。
+- **未验证**：周一 RTH 自然窗本体（breaker 入场增量/delta 跨进程快进/GC 内存）；全仓 12k pytest。
+
+### 16.4 活体逐值核对命令（只读，周一跨进程写入后复跑）
+
+```
+PYTHONPATH=. ./venv/bin/python - <<'PY'
+import json, hashlib
+from app.data import daily_kline_delta as d
+p = "data/cache/daily_kline_v1.json"
+raw = open(p,"rb").read(); v1 = json.loads(raw).get("symbols") or {}
+m = d.current_manifest(p); assert m, "manifest invalid/base mismatch"
+assert m["base"]["sha256"] == hashlib.sha256(raw).hexdigest(), "base sha mismatch"
+entries,_,nbytes = d.read_changed(p, m, {})
+merged = dict(v1); merged.update(entries)
+diff = [s for s in merged if merged[s] != v1.get(s)]
+missing = [s for s in v1 if s not in merged]
+print(f"symbols={len(v1)} gen={m['generation']} shards={len(entries)} bytes={nbytes} diff={len(diff)} missing={len(missing)}")
+print("PARITY_OK" if not diff and not missing else "PARITY_FAIL")
+PY
+```
+
+- **回滚**：B3 观测＝git revert 04687451d＋重启（纯日志无行为）；breaker＝`FUTU_DAILY_K_QUOTA_BREAKER=0`＋重启＋冒烟；sidecar＝`DAILY_KLINE_DELTA_SIDECAR=0`＋重启＋冒烟。
+- **B5 注**：本批代码 commit **04687451d**（未 push）；cf6701c30 仍未 push。最后更新：2026-12-12。
