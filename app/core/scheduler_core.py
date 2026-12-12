@@ -48,33 +48,51 @@ _VIX_ALERT_STATE = PROJECT_ROOT / "data" / "vix_alert_state.json"
 _VIX_ALERT_REPEAT_SEC = 86400
 
 
-def _should_send_vix_level_alert(level: str, now_ts: Optional[float] = None) -> bool:
-    """级别跳变立即推；同级跨重启每日最多一次，状态损坏 fail-open。"""
-    now = time.time() if now_ts is None else float(now_ts)
+def _load_vix_alert_levels() -> Dict[str, Any]:
+    """读 per-level 冷却账 (v2); 兼容 v1 单级别格式; 损坏/缺失 → 空账 fail-open。"""
     try:
         state = json.loads(_VIX_ALERT_STATE.read_text(encoding="utf-8"))
-        if state.get("level") != level:
-            return True
-        return now - float(state.get("pushed_at_epoch") or 0.0) >= _VIX_ALERT_REPEAT_SEC
     except (OSError, ValueError, TypeError):
+        return {}
+    if isinstance(state.get("levels"), dict):
+        return state["levels"]
+    if state.get("level") and state.get("pushed_at_epoch"):
+        return {state["level"]: {"pushed_at_epoch": state["pushed_at_epoch"],
+                                 "pushed_at": state.get("pushed_at")}}
+    return {}
+
+
+def _should_send_vix_level_alert(level: str, now_ts: Optional[float] = None) -> bool:
+    """per-level 24h 冷却 (2026-12-12 防抖批, DEB-20261212-vix-alert-flap-dedup)。
+
+    修前是单级别状态: 每次 NORMAL 落盘后, 下一个 WARNING 即算"级别跳变"绕过
+    冷却 ⇒ FRED 真值(26.23)与 VIXY 代理(18.13)因 FRED 间歇超时交替胜出时,
+    每次翻转推一条 (12-12 夜 8 条轰炸实证)。修后: 同级 24h 内不重推, 短暂
+    反向级别不重置冷却; 真正的新级别 (如 HIGH/CRITICAL 首现) 仍立即推。
+    """
+    now = time.time() if now_ts is None else float(now_ts)
+    entry = _load_vix_alert_levels().get(level)
+    if not entry:
+        return True
+    try:
+        return now - float(entry.get("pushed_at_epoch") or 0.0) >= _VIX_ALERT_REPEAT_SEC
+    except (TypeError, ValueError):
         return True
 
 
 def _mark_vix_level_alert(level: str, *, delivered: bool, now_ts: Optional[float] = None) -> None:
-    """发送成功才写冷却；NORMAL 仅在级别变化时落盘，避免每 5 分钟写文件。"""
+    """只记录真实送达的推送 (per-level); delivered=False 不落盘 (NORMAL 无需记账)。"""
+    if not delivered:
+        return
     now = time.time() if now_ts is None else float(now_ts)
     try:
-        try:
-            prior = json.loads(_VIX_ALERT_STATE.read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError):
-            prior = {}
-        if not delivered and prior.get("level") == level:
-            return
-        tmp = _VIX_ALERT_STATE.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps({
-            "level": level, "pushed_at_epoch": now,
+        levels = _load_vix_alert_levels()
+        levels[level] = {
+            "pushed_at_epoch": now,
             "pushed_at": datetime.now(ET).isoformat(timespec="seconds"),
-        }, ensure_ascii=False), encoding="utf-8")
+        }
+        tmp = _VIX_ALERT_STATE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({"levels": levels}, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, _VIX_ALERT_STATE)
     except Exception:
         logger.warning("[VIX] 告警冷却状态写入失败（下轮可能重试）", exc_info=True)
@@ -3067,7 +3085,8 @@ class TradingScheduler:
                                 try:
                                     self.notifier.send_text(
                                         f"[VIX 警报] {vix_data['message']}\n"
-                                        f"建议: {vix_data.get('recommendation', 'N/A')}"
+                                        f"建议: {vix_data.get('recommendation', 'N/A')}\n"
+                                        f"口径: {vix_data.get('source') or '未知'} @ {vix_data.get('as_of') or '未知'}"
                                     )
                                     self._last_vix_alert_level = level
                                     _mark_vix_level_alert(level, delivered=True)
@@ -3075,7 +3094,6 @@ class TradingScheduler:
                                     logger.warning(f"[silent_except:scheduler_core.py] {_silent_e}")
                         elif level == "NORMAL":
                             self._last_vix_alert_level = level
-                            _mark_vix_level_alert(level, delivered=False)
             except Exception as e:
                 logger.debug("[VIX Monitor] 监控异常: %s", e)
 

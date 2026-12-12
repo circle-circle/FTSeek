@@ -519,6 +519,11 @@ class VIXMonitor:
           - `jump`: 仅当日内上跳 >=25% 且今日未告警时出现。
         """
         res = self._check_vix_level_base()
+        # 口径透传 (2026-12-12, 纯加法): 告警/看板据此标注值的来源与观测日,
+        # 不再裸报数值 (FRED 真值可能 T-2, 代理是估算 —— 读值人必须能分辨)。
+        with self._cache_lock:
+            res["source"] = self._cache.get("source")
+            res["as_of"] = self._cache.get("as_of")
         est = self._live_estimate()
         res["estimate"] = est
         # 供看板/接口读取 (只加字段, 不改 vix/source/as_of 语义)
