@@ -175,3 +175,91 @@ def test_model_costs_contains_da_model():
     assert costs["qwen3.7-max"][0] > 0
     assert "qwen4-max" in costs  # 新 DA 生产模型不得再落入 UNPRICED
     assert costs["qwen4-max"][0] > 0 and costs["qwen4-max"][1] > 0
+
+
+def _write_attempt_checkpoint(day_dir: Path):
+    day_dir.mkdir(parents=True, exist_ok=True)
+    attempts = [
+        {"tier": "primary", "model": "deepseek-v4-pro", "success": False,
+         "finish_reason": "length",
+         "usage": {"prompt_tokens": 100, "completion_tokens": 200,
+                   "completion_tokens_details": {"reasoning_tokens": 150}}},
+        {"tier": "fallback_independent", "model": "deepseek-v4-pro", "success": True,
+         "finish_reason": "stop",
+         "usage": {"prompt_tokens": 300, "completion_tokens": 400,
+                   "completion_tokens_details": {"reasoning_tokens": 250}}},
+    ]
+    doc = {"_llm_output": {
+        "_usage": {"prompt_tokens": 1000, "completion_tokens": 500,
+                   "completion_tokens_details": {"reasoning_tokens": 300}},
+        "_model_reported": "qwen4-max",
+        "_challenger_attempts": attempts,
+        # 新 attempts 存在时，旧最终档不得再重复计费。
+        "_debate": {"challenger_verdict": "AGREE",
+                    "challenger_model": "deepseek-v4-pro",
+                    "challenger_usage": {"prompt_tokens": 999999, "completion_tokens": 999999},
+                    "challenger_attempts": attempts},
+    }}
+    (day_dir / "US.FAIL.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+def test_challenger_attempts_cover_failures_reasoning_and_no_double_count(tmp_data):
+    day = tmp_data / "da_checkpoint" / "2026-12-11"
+    _write_attempt_checkpoint(day)
+    out = rep._query_da_direct("2026-12-11")
+    assert out["reasoning_tokens"] == 300
+    assert out["challenger_calls"] == 2 and out["ch_failed_calls"] == 1
+    assert out["ch_tok_in"] == 400 and out["ch_tok_out"] == 600
+    assert out["ch_reasoning_tokens"] == 400
+    cin, cout = rep._llm_model_costs()["deepseek-v4-pro"]
+    assert out["ch_cost"] == pytest.approx(0.4 * cin + 0.6 * cout)
+    msg = rep._build_message(_gw_day(), None, None, out, None)
+    assert "reasoning 300tok (60.0%)" in msg
+    assert "失败尝试 1次" in msg
+
+
+def test_budget_alert_thresholds_and_incomplete_cost():
+    day = _gw_day(cost=0.1)
+    assert rep._budget_alert(day, {"cost": 1.0}, {})["level"] == "ok"
+    assert rep._budget_alert(day, {"cost": 3.5}, {})["level"] == "warn"
+    assert rep._budget_alert(day, {"cost": 5.0}, {})["level"] == "halt"
+    incomplete = rep._budget_alert(day, {"cost": 0.0, "unpriced_models": ["future"]}, {})
+    assert incomplete["level"] == "incomplete" and "已知成本下限" in incomplete["text"]
+
+
+def _empty_audit_db(path: Path):
+    import sqlite3
+    conn = sqlite3.connect(path)
+    conn.execute("""CREATE TABLE llm_calls (
+        timestamp REAL, feature TEXT, model TEXT, tokens_in INTEGER, tokens_out INTEGER,
+        cost_usd REAL, latency_ms REAL, success INTEGER, error_msg TEXT,
+        is_test INTEGER, created_at REAL)""")
+    conn.close()
+
+
+def test_alert_only_is_silent_below_threshold(tmp_data, monkeypatch, capsys):
+    db = tmp_data / "audit.db"
+    _empty_audit_db(db)
+    monkeypatch.setattr(rep, "DB_PATH", db)
+    monkeypatch.setattr(rep, "_push_budget_alert", lambda alert: (_ for _ in ()).throw(
+        AssertionError("below threshold must not push")))
+    rep.main(date="2026-12-11", alert_only=True)
+    assert "静默" in capsys.readouterr().out
+    assert (tmp_data / "llm_budget_alert_state.json").exists()
+    assert (tmp_data / "llm_token_daily_2026-12-11.json").exists()
+
+
+def test_alert_only_dedups_same_level_on_same_day(tmp_data, monkeypatch, capsys):
+    db = tmp_data / "audit.db"
+    _empty_audit_db(db)
+    monkeypatch.setattr(rep, "DB_PATH", db)
+    expensive = {"calls": 1, "cost": 4.0, "ch_cost": 0.0,
+                 "unpriced_models": [], "tok_in": 1, "tok_out": 1}
+    monkeypatch.setattr(rep, "_query_da_direct", lambda day: expensive)
+    monkeypatch.setattr(rep, "_query_shadow", lambda day: {})
+    pushed = []
+    monkeypatch.setattr(rep, "_push_budget_alert", lambda alert: pushed.append(alert) or True)
+    rep.main(date="2026-12-11", alert_only=True)
+    rep.main(date="2026-12-11", alert_only=True)
+    assert len(pushed) == 1
+    assert "去重静默" in capsys.readouterr().out

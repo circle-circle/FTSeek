@@ -92,8 +92,9 @@ def _query_da_direct(day: str) -> dict:
     挑战者 token 自 2026-09-09 (F1) 起落 checkpoint _debate.challenger_usage,
     有则计价归集 (ch_*), 无则维持只计次数的旧行为。只读, 失败安全 (异常返回空段)。"""
     out = {"calls": 0, "ok": 0, "tok_in": 0, "tok_out": 0, "cached": 0,
-           "cost": 0.0, "trunc": 0, "challenger_calls": 0,
-           "ch_tok_in": 0, "ch_tok_out": 0, "ch_cost": 0.0,
+           "reasoning_tokens": 0, "cost": 0.0, "trunc": 0, "challenger_calls": 0,
+           "ch_tok_in": 0, "ch_tok_out": 0, "ch_reasoning_tokens": 0,
+           "ch_failed_calls": 0, "ch_cost": 0.0,
            "unpriced_models": [], "unpriced_calls": 0, "unpriced_tokens": 0}
     try:
         d = DATA / "da_checkpoint" / day
@@ -119,6 +120,7 @@ def _query_da_direct(day: str) -> dict:
                 continue
             ti = int(u.get("prompt_tokens", 0) or 0)
             to = int(u.get("completion_tokens", 0) or 0)
+            reasoning = int((u.get("completion_tokens_details") or {}).get("reasoning_tokens", 0) or 0)
             cached = int((u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0)
             model = str(lo.get("_model_reported") or "qwen3.7-max")
             if model in costs:
@@ -138,39 +140,58 @@ def _query_da_direct(day: str) -> dict:
             out["ok"] += 1  # 有 checkpoint = 该候选分析成功
             out["tok_in"] += ti
             out["tok_out"] += to
+            out["reasoning_tokens"] += reasoning
             out["cached"] += cached
             if str(lo.get("_finish_reason") or "") == "length":
                 out["trunc"] += 1
             deb = lo.get("_debate") or {}
-            if deb.get("challenger_verdict"):
+
+            def _add_challenger(cu, cmodel, succeeded=True):
                 out["challenger_calls"] += 1
-                cu = deb.get("challenger_usage") or {}
-                if isinstance(cu, dict) and cu:
-                    cti = int(cu.get("prompt_tokens", 0) or 0)
-                    cto = int(cu.get("completion_tokens", 0) or 0)
-                    cmodel = str(deb.get("challenger_model") or "")
-                    # 日期快照名归一: deepseek-v4-pro-0813 → deepseek-v4-pro
-                    # (yaml 价目以基名为键, 8/27 裁决固化快照后原名在价目表查无)
-                    if cmodel in costs:
-                        cc = costs[cmodel]
-                    elif cmodel.rsplit("-", 1)[0] in costs:
-                        cc = costs[cmodel.rsplit("-", 1)[0]]
-                    else:
-                        cc = None
-                        unpriced.add(cmodel or "unknown")
-                        out["unpriced_calls"] += 1
-                        out["unpriced_tokens"] += cti + cto
-                    out["ch_tok_in"] += cti
-                    out["ch_tok_out"] += cto
-                    if cc is not None:
-                        out["ch_cost"] += cti / 1000.0 * cc[0] + cto / 1000.0 * cc[1]
+                if not succeeded:
+                    out["ch_failed_calls"] += 1
+                if not isinstance(cu, dict) or not cu:
+                    return
+                cti = int(cu.get("prompt_tokens", 0) or 0)
+                cto = int(cu.get("completion_tokens", 0) or 0)
+                creason = int((cu.get("completion_tokens_details") or {}).get("reasoning_tokens", 0) or 0)
+                cmodel = str(cmodel or "")
+                # 日期快照名归一: deepseek-v4-pro-0813 → deepseek-v4-pro
+                if cmodel in costs:
+                    cc = costs[cmodel]
+                elif cmodel.rsplit("-", 1)[0] in costs:
+                    cc = costs[cmodel.rsplit("-", 1)[0]]
+                else:
+                    cc = None
+                    unpriced.add(cmodel or "unknown")
+                    out["unpriced_calls"] += 1
+                    out["unpriced_tokens"] += cti + cto
+                out["ch_tok_in"] += cti
+                out["ch_tok_out"] += cto
+                out["ch_reasoning_tokens"] += creason
+                if cc is not None:
+                    out["ch_cost"] += cti / 1000.0 * cc[0] + cto / 1000.0 * cc[1]
+
+            attempts = deb.get("challenger_attempts") or lo.get("_challenger_attempts")
+            if isinstance(attempts, list) and attempts:
+                # 新契约：每次 HTTP 尝试（含全失败）逐条计费，最终成功档不重复计。
+                for attempt in attempts:
+                    if not isinstance(attempt, dict):
+                        continue
+                    _add_challenger(attempt.get("usage"),
+                                    attempt.get("model") or deb.get("challenger_model"),
+                                    succeeded=bool(attempt.get("success", True)))
+            elif deb.get("challenger_verdict"):
+                # 旧 checkpoint 只有最终成功档，保持原归集语义。
+                _add_challenger(deb.get("challenger_usage"), deb.get("challenger_model"))
         out["unpriced_models"] = sorted(unpriced)
     except Exception as e:
         # R5 留痕: 失败安全 (本段置空不阻断日报), 但 warn 留痕禁静默吞
         print(f"[warn] DA 直连段归集异常, 本段按空输出: {e}", file=sys.stderr)
         return {"calls": 0, "ok": 0, "tok_in": 0, "tok_out": 0, "cached": 0,
-                "cost": 0.0, "trunc": 0, "challenger_calls": 0,
-                "ch_tok_in": 0, "ch_tok_out": 0, "ch_cost": 0.0,
+                "reasoning_tokens": 0, "cost": 0.0, "trunc": 0, "challenger_calls": 0,
+                "ch_tok_in": 0, "ch_tok_out": 0, "ch_reasoning_tokens": 0,
+                "ch_failed_calls": 0, "ch_cost": 0.0,
                 "unpriced_models": [], "unpriced_calls": 0, "unpriced_tokens": 0}
     return out
 
@@ -467,11 +488,16 @@ def _build_message(today: dict, prev: dict, trunc_7d: list | None = None,
         lines.append("── DA 直连 (skill 直连 DashScope, 不经网关) ──")
         _da_tok = int(da.get("tok_in", 0)) + int(da.get("tok_out", 0))
         _cache_s = f" 缓存命中{_fmt_tok(int(da.get('cached', 0)))}tok" if da.get("cached") else ""
-        lines.append(f"分析师: {da['calls']}次 {_fmt_tok(_da_tok)}tok {_fmt_usd(da_analyst_cost)}{_cache_s} 截断{da.get('trunc', 0)}")
+        _reasoning = int(da.get("reasoning_tokens", 0) or 0)
+        _reason_s = (f" reasoning {_fmt_tok(_reasoning)}tok ({_reasoning / da['tok_out'] * 100:.1f}%)"
+                     if _reasoning and da.get("tok_out") else "")
+        lines.append(f"分析师: {da['calls']}次 {_fmt_tok(_da_tok)}tok {_fmt_usd(da_analyst_cost)}{_cache_s}{_reason_s} 截断{da.get('trunc', 0)}")
         if da.get("challenger_calls"):
             if da.get("ch_tok_in") or da.get("ch_tok_out"):
                 _ch_tok = int(da.get("ch_tok_in", 0)) + int(da.get("ch_tok_out", 0))
-                lines.append(f"挑战者: {da['challenger_calls']}次 {_fmt_tok(_ch_tok)}tok {_fmt_usd(ch_cost)}")
+                lines.append(f"挑战者: {da['challenger_calls']}次 {_fmt_tok(_ch_tok)}tok {_fmt_usd(ch_cost)}"
+                             f" | reasoning {_fmt_tok(int(da.get('ch_reasoning_tokens', 0) or 0))}tok"
+                             f" | 失败尝试 {int(da.get('ch_failed_calls', 0) or 0)}次")
             else:
                 lines.append(f"挑战者: {da['challenger_calls']}次 (token 不落 checkpoint, 成本未含)")
 
@@ -506,7 +532,61 @@ def _build_message(today: dict, prev: dict, trunc_7d: list | None = None,
     return "\n".join(lines)
 
 
-def main(date=None, days_back=1, push=False, dry=False):
+def _budget_alert(today: dict, da_direct: dict | None, shadow: dict | None) -> dict:
+    """返回当日预算状态；缺价永远按成本下限披露，不得把未知当免费。"""
+    da = da_direct or {}
+    full_cost = (float(today["total"]["cost"]) + float(da.get("cost", 0) or 0)
+                 + float(da.get("ch_cost", 0) or 0)
+                 + sum(float(s.get("cost", 0) or 0) for s in (shadow or {}).values()))
+    unpriced = sorted(str(m) for m in (da.get("unpriced_models") or []))
+    budget = _load_budget()
+    cap = budget["daily_max_usd"]
+    used_pct = full_cost / cap if cap > 0 else 0.0
+    if unpriced:
+        level = "incomplete"
+        text = (f"🔴 LLM 成本口径不完整 {today['date']}: 已知成本下限 {_fmt_usd(full_cost)} / "
+                f"上限 {_fmt_usd(cap)} ({used_pct*100:.0f}%)；缺价模型={','.join(unpriced)}")
+    elif used_pct >= budget["halt_pct"]:
+        level = "halt"
+        text = f"🔴 LLM 超日预算 {today['date']}: {_fmt_usd(full_cost)} / {_fmt_usd(cap)} ({used_pct*100:.0f}%)"
+    elif used_pct >= budget["warn_pct"]:
+        level = "warn"
+        text = f"🟡 LLM 接近日预算 {today['date']}: {_fmt_usd(full_cost)} / {_fmt_usd(cap)} ({used_pct*100:.0f}%)"
+    else:
+        level = "ok"
+        text = ""
+    return {"level": level, "cost": full_cost, "cap": cap, "text": text}
+
+
+def _budget_state_transition(target: str, alert: dict) -> bool:
+    """按日记录状态；只有 ok→warn/halt/incomplete 或级别变化才需推送。"""
+    path = DATA / "llm_budget_alert_state.json"
+    previous = {}
+    try:
+        if path.exists():
+            previous = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        print(f"[warn] 预算状态读取失败，按可推送处理: {exc}", file=sys.stderr)
+    changed = previous.get("date") != target or previous.get("level") != alert["level"]
+    try:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({
+            "date": target, "level": alert["level"], "cost": alert["cost"],
+            "cap": alert["cap"], "updated_at": datetime.now().isoformat(),
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
+    except Exception as exc:
+        print(f"[warn] 预算状态落盘失败: {exc}", file=sys.stderr)
+    return changed
+
+
+def _push_budget_alert(alert: dict) -> bool:
+    from app.push import Level, push_text_safe
+    level = Level.NORMAL if alert["level"] == "warn" else Level.HIGH
+    return push_text_safe(alert["text"], level=level, title="LLM 日预算告警", sync=True)
+
+
+def main(date=None, days_back=1, push=False, dry=False, alert_only=False):
     if not DB_PATH.exists():
         print(f"[warn] 审计库不存在: {DB_PATH}")
         return
@@ -535,9 +615,13 @@ def main(date=None, days_back=1, push=False, dry=False):
 
     msg = _build_message(today, prev, trunc_7d, da_direct, da_prev, shadow, shadow_prev,
                          ue_budget)
-    print("=" * 60)
-    print(msg)
-    print("=" * 60)
+    alert = _budget_alert(today, da_direct, shadow)
+    if alert_only:
+        print(alert["text"] if alert["level"] != "ok" else "[budget] 未达预警线且成本口径完整，静默")
+    else:
+        print("=" * 60)
+        print(msg)
+        print("=" * 60)
 
     # 落盘单日档
     try:
@@ -549,6 +633,19 @@ def main(date=None, days_back=1, push=False, dry=False):
         print(f"[saved] {out}")
     except Exception as e:
         print(f"[warn] 落盘失败: {e}")
+
+    if alert_only:
+        if dry:
+            return
+        changed = _budget_state_transition(target, alert)
+        if alert["level"] != "ok" and changed:
+            delivered = _push_budget_alert(alert)
+            print(f"[budget] PushHub delivered={delivered}")
+            if not delivered:
+                print("[warn] 预算告警推送失败", file=sys.stderr)
+        elif alert["level"] != "ok":
+            print("[budget] 当日同级别已推，去重静默")
+        return
 
     if push and not dry:
         try:
@@ -564,6 +661,9 @@ if __name__ == "__main__":
     ap.add_argument("--date", help="指定统计日 YYYY-MM-DD (默认: 今日往前 days-back 天)")
     ap.add_argument("--days-back", type=int, default=1, help="盘后统计前 N 日 (默认1)")
     ap.add_argument("--push", action="store_true", help="推送飞书")
+    ap.add_argument("--alert-only", action="store_true",
+                    help="仅在70%/100%阈值或缺价时经PushHub告警；其余静默")
     ap.add_argument("--dry", action="store_true", help="只打印不推送")
     a = ap.parse_args()
-    main(date=a.date, days_back=a.days_back, push=a.push, dry=a.dry)
+    main(date=a.date, days_back=a.days_back, push=a.push, dry=a.dry,
+         alert_only=a.alert_only)

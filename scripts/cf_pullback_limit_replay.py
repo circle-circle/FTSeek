@@ -1336,6 +1336,7 @@ def main():
     ap.add_argument("--from-date", default="", help="多日窗口起 (含); 与 --to-date 同用")
     ap.add_argument("--to-date", default="", help="多日窗口止 (含)")
     ap.add_argument("--json", default="")
+    ap.add_argument("--verbose", action="store_true", help="输出完整summary与逐行明细（默认仅receipt）")
     args = ap.parse_args()
 
     db = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
@@ -1363,8 +1364,14 @@ def main():
             encoding="utf-8")
         OUT_V2_LATEST.write_text(json.dumps({"summary": summary, "rows": all_rows},
                                             ensure_ascii=False, indent=1), encoding="utf-8")
-        print(json.dumps(summary, ensure_ascii=False, indent=1))
-        _print_card(summary)
+        if args.verbose:
+            print(json.dumps(summary, ensure_ascii=False, indent=1))
+            _print_card(summary)
+        else:
+            print("[cf_replay] " + json.dumps({
+                "output": str(OUT_V2_LATEST), "window": summary["window"],
+                "n_rows": len(all_rows), "n_pairs": len(all_pairs),
+            }, ensure_ascii=False))
         if args.json:
             Path(args.json).write_text(json.dumps(all_rows, ensure_ascii=False, indent=1))
         return
@@ -1404,22 +1411,30 @@ def main():
             f.write(json.dumps(x, ensure_ascii=False) + "\n")
     OUT_LATEST.write_text(json.dumps({"summary": summary, "rows": results},
                                      ensure_ascii=False, indent=1))
-    print(json.dumps(summary, ensure_ascii=False, indent=1))
-    for x in results:
-        st = x.get("status")
-        tag = {"entered": f"CF入场{x.get('cf_entry')}@{x.get('cf_entry_t')} "
-                          f"出场{x.get('cf_exit')}({x.get('cf_exit_why')}) CF毛={x.get('cf_pnl')}",
-               "expired_unfilled": f"确认位{x.get('confirm_level')} TTL内未触及→不进场",
-               "no_bars": "无bar数据", "skip_no_level": "无确认位"}.get(st, st)
-        act = f"实际净={x['actual_net']}({x.get('actual_exit_reason')})" if x.get("actual_executed") else "实际未成交"
-        v2 = x.get("v2") or {}
-        tail = ""
-        if v2.get("paired"):
-            tail = (f" | v2同尺: CF净={v2.get('cf_net')}({v2.get('cf_exit_reason')}) "
-                    f"实盘重放净={v2.get('act_replay_net')}({v2.get('act_replay_reason')}) "
-                    f"配对差={v2.get('paired_diff')}")
-        print(f"{x['symbol']} {x.get('entry_archetype')}: {tag} | {act}{tail}")
-    _print_card(summary.get("v2"))
+    if args.verbose:
+        print(json.dumps(summary, ensure_ascii=False, indent=1))
+        for x in results:
+            st = x.get("status")
+            tag = {"entered": f"CF入场{x.get('cf_entry')}@{x.get('cf_entry_t')} "
+                              f"出场{x.get('cf_exit')}({x.get('cf_exit_why')}) CF毛={x.get('cf_pnl')}",
+                   "expired_unfilled": f"确认位{x.get('confirm_level')} TTL内未触及→不进场",
+                   "no_bars": "无bar数据", "skip_no_level": "无确认位"}.get(st, st)
+            act = f"实际净={x['actual_net']}({x.get('actual_exit_reason')})" if x.get("actual_executed") else "实际未成交"
+            v2 = x.get("v2") or {}
+            tail = ""
+            if v2.get("paired"):
+                tail = (f" | v2同尺: CF净={v2.get('cf_net')}({v2.get('cf_exit_reason')}) "
+                        f"实盘重放净={v2.get('act_replay_net')}({v2.get('act_replay_reason')}) "
+                        f"配对差={v2.get('paired_diff')}")
+            print(f"{x['symbol']} {x.get('entry_archetype')}: {tag} | {act}{tail}")
+        _print_card(summary.get("v2"))
+    else:
+        print("[cf_replay] " + json.dumps({
+            "output": str(OUT_LATEST), "date": date, "n_rows": len(results),
+            "n_cf_entered": len(entered), "n_expired_unfilled": len(expired),
+            "n_actually_executed": len(executed),
+            "actual_net_sum": summary["actual_net_sum"], "cf_net_sum": summary["cf_net_sum"],
+        }, ensure_ascii=False))
     if args.json:
         Path(args.json).write_text(json.dumps(results, ensure_ascii=False, indent=1))
 

@@ -529,6 +529,9 @@ def test_challenger_fallback_keeps_primary_diagnosis(restore_call_llm):
     assert deb["challenger_tier"] == "fallback_independent"
     assert deb["challenger_self_debate"] is False
     assert deb["challenger_model"] == L.CHALLENGER_FALLBACK_MODEL
+    assert deb["challenger_attempts"] == res["_challenger_attempts"]
+    assert len(deb["challenger_attempts"]) == 2
+    assert "429" in deb["challenger_attempts"][0]["error"]
     # 独立模型 (换家族) 的一致 ⇒ 仍可升 confidence (2026-09-18 语义对齐)
     assert "confidence提升" in merged["debate_outcome"]
 
@@ -552,6 +555,25 @@ def test_challenger_chain_tier3_and_self_debate(restore_call_llm):
     merged = L._merge_debate_results({"symbol": "TEST", "direction": "BUY", "score": 7}, res2)
     assert merged["_debate"]["challenger_self_debate"] is True
     assert "confidence提升" not in merged["debate_outcome"], "同模型自辩不得升 confidence"
+
+
+def test_challenger_all_failed_preserves_every_attempt_usage(restore_call_llm):
+    """全失败 return None 也不能丢原发已付 token（日报成本下限不得再漏记）。"""
+    errors = [
+        {"_error": f"bad json {i}", "_finish_reason": "length",
+         "_usage": {"prompt_tokens": 100 + i, "completion_tokens": 200 + i,
+                    "completion_tokens_details": {"reasoning_tokens": 50 + i}}}
+        for i in range(4)
+    ]
+    L._call_llm = _seq_stub(errors, [])
+    initial = {"symbol": "TEST", "direction": "BUY", "score": 7}
+    assert L._run_challenger(initial, "d") is None
+    attempts = initial["_challenger_attempts"]
+    assert len(attempts) == 4
+    assert [a["tier"] for a in attempts] == [
+        "primary", "fallback_independent", "fallback_independent_nonthinking", "self_debate"]
+    assert all(not a["success"] for a in attempts)
+    assert attempts[2]["usage"]["completion_tokens_details"]["reasoning_tokens"] == 52
 
 
 def test_challenger_chain_family_independence():

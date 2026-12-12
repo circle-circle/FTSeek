@@ -72,22 +72,26 @@ def _dir_from_action(action: str) -> str:
     return "LONG"
 
 
-def _load_rows():
-    """读全部影子行, 标 source/line. 返回 list of dict (含 _source)."""
-    out = []
+def _iter_source_rows():
+    """逐行读取输入影子；与旧 ``read_text().splitlines()`` 的解析/过滤语义一致。"""
     for source, path in SOURCES:
         if not path.exists():
             continue
-        for line in path.read_text().splitlines():
-            try:
-                r = json.loads(line)
-            except Exception:
-                continue
-            if not isinstance(r, dict) or not r.get("symbol"):
-                continue
-            r["_source"] = source
-            out.append(r)
-    return out
+        with path.open("r", encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    r = json.loads(line)
+                except Exception:
+                    continue
+                if not isinstance(r, dict) or not r.get("symbol"):
+                    continue
+                r["_source"] = source
+                yield r
+
+
+def _load_rows():
+    """兼容既有调用方；热路径 main 使用 ``_iter_source_rows`` 避免全量驻留。"""
+    return list(_iter_source_rows())
 
 
 def _in_source_window(row):
@@ -116,18 +120,26 @@ def _settled_record_in_window(record):
     return False
 
 
+def _iter_settled_records():
+    """流式读取结算台账；文件不存在时为空迭代。"""
+    if not SETTLE_OUT.exists():
+        return
+    with SETTLE_OUT.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            try:
+                record = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(record, dict):
+                yield record
+
+
 def _already_settled():
     """已结算键 (source,symbol,trade_date,hhmm) 防重复."""
-    if not SETTLE_OUT.exists():
-        return set()
-    s = set()
-    for line in SETTLE_OUT.read_text().splitlines():
-        try:
-            r = json.loads(line)
-            s.add((r.get("source"), r.get("symbol"), r.get("trade_date"), r.get("hhmm_et")))
-        except Exception:
-            continue
-    return s
+    return {
+        (r.get("source"), r.get("symbol"), r.get("trade_date"), r.get("hhmm_et"))
+        for r in _iter_settled_records()
+    }
 
 
 class _KlineUnavailable(Exception):
@@ -454,66 +466,75 @@ def _pos_n(rows, actions) -> int:
                 for r in rows if str(r.get("action") or "") in actions})
 
 
-def _aggregate(rows, by_position: bool = False):
-    """聚合成时段收益台账.
+def _new_aggregate_state():
+    """流式聚合状态；数值累加顺序与旧列表 ``sum`` 完全一致。"""
+    return {"agg": {}, "seen_pos": set()}
 
-    RFC-162 (2026-10-23): `by_position=True` 把同一 (源, 交易日, 标的, action) 的多条
-    逐分钟采样**只计一次**。为什么必须并列披露: 源 jsonl 是**逐分钟**采样行, 行级 n 会把
-    单笔持仓放大两个数量级 (实测 25,797 行 = 137 个独立持仓日; 盘前 178× / 盘后 202×),
-    且单笔大仓 (US.ACN 10-02 一笔占 49 行) 能主导均值 —— 行级均值 +0.60% 与持仓级
-    −2.28% **符号相反**。本函数只加读数, 不改任何判据阈值/判决字段 (改 n 轴 = 重裁)。
-    """
-    agg = {}
-    seen_pos = set()
-    for r in rows:
-        s = r.get("settle")
-        if not s:
-            continue
-        if by_position:
-            pk = (r.get("_source"), r.get("trade_date"), r.get("symbol"), r.get("action"))
-            if pk in seen_pos:
-                continue
-            seen_pos.add(pk)
-        key = (r.get("_source"), r.get("action"))
-        a = agg.setdefault(key, {"n": 0, "t0_close": [], "holdout_best": [], "flips": 0, "initial_losses": 0, "mfe": [], "capture": []})
-        a["n"] += 1
-        a["t0_close"].append(s["t0_close_ret_pct"])
-        if s.get("mfe_pct") is not None:
-            a["mfe"].append(s["mfe_pct"])
-        if s.get("capture_pct") is not None:
-            a["capture"].append(s["capture_pct"])
-        f = s.get("flip", {})
-        if f.get("initial_loss"):
-            a["initial_losses"] += 1
-            if f.get("flipped"):
-                a["flips"] += 1
-        # 最优持有尺度
-        ho = s.get("holdout", {})
-        if ho:
-            a["holdout_best"].append(max(ho.values()))
-    # 汇总 (含 MFE 捕获率/翻转率/最优持有尺度 — 用户 9/17 要求的成熟指标)
+
+def _aggregate_update(state, r, by_position=False):
+    s = r.get("settle")
+    if not s:
+        return
+    agg = state["agg"]
+    if by_position:
+        pk = (r.get("_source"), r.get("trade_date"), r.get("symbol"), r.get("action"))
+        if pk in state["seen_pos"]:
+            return
+        state["seen_pos"].add(pk)
+    key = (r.get("_source"), r.get("action"))
+    a = agg.setdefault(key, {
+        "n": 0, "positive_n": 0, "t0_close_sum": 0,
+        "holdout_best_sum": 0, "holdout_best_n": 0,
+        "flips": 0, "initial_losses": 0,
+        "mfe_sum": 0, "mfe_n": 0, "capture_sum": 0, "capture_n": 0,
+    })
+    value = s["t0_close_ret_pct"]
+    a["n"] += 1
+    a["positive_n"] += int(value > 0)
+    a["t0_close_sum"] += value
+    if s.get("mfe_pct") is not None:
+        a["mfe_sum"] += s["mfe_pct"]
+        a["mfe_n"] += 1
+    if s.get("capture_pct") is not None:
+        a["capture_sum"] += s["capture_pct"]
+        a["capture_n"] += 1
+    f = s.get("flip", {})
+    if f.get("initial_loss"):
+        a["initial_losses"] += 1
+        if f.get("flipped"):
+            a["flips"] += 1
+    ho = s.get("holdout", {})
+    if ho:
+        a["holdout_best_sum"] += max(ho.values())
+        a["holdout_best_n"] += 1
+
+
+def _aggregate_finish(state):
     out = {}
-    for (source, action), a in agg.items():
+    for (source, action), a in state["agg"].items():
         n = a["n"]
-        caps = a["capture"]
-        entry = {
+        out[f"{source}:{action}"] = {
             "n": n,
-            # 正收益占比 — 判据 (B21) 第三轴, 以前只落 n 与均值 ⇒ 每次裁决要临时重算,
-            # 且均值会被少数大赢家拉正 (RFC-162 补落盘, 只印不判)
-            "positive_share": round(sum(1 for v in a["t0_close"] if v > 0) / n, 3),
-            # T+0 收盘均值 (当日兑现)
-            "avg_t0_close_ret": round(sum(a["t0_close"]) / n, 3),
-            # 最优持有尺度均值 (多时点里最好的那个 — 回答"该拿多久")
-            "avg_best_holdout_ret": round(sum(a["holdout_best"]) / len(a["holdout_best"]), 3) if a["holdout_best"] else None,
-            # MFE/捕获率 (决策后峰值可达成 vs 实际兑现 — 回答"卖早了吗")
-            "avg_mfe": round(sum(a["mfe"]) / len(a["mfe"]), 3) if a["mfe"] else None,
-            "avg_capture_pct": round(sum(caps) / len(caps), 1) if caps else None,
-            # 翻转 (初始浮亏后翻红比例 — 回答"亏损是暂时还是方向错")
+            "positive_share": round(a["positive_n"] / n, 3),
+            "avg_t0_close_ret": round(a["t0_close_sum"] / n, 3),
+            "avg_best_holdout_ret": (round(a["holdout_best_sum"] / a["holdout_best_n"], 3)
+                                      if a["holdout_best_n"] else None),
+            "avg_mfe": round(a["mfe_sum"] / a["mfe_n"], 3) if a["mfe_n"] else None,
+            "avg_capture_pct": (round(a["capture_sum"] / a["capture_n"], 1)
+                                if a["capture_n"] else None),
             "initial_loss_n": a["initial_losses"],
-            "flip_rate": round(a["flips"] / a["initial_losses"] * 100, 1) if a["initial_losses"] else None,
+            "flip_rate": (round(a["flips"] / a["initial_losses"] * 100, 1)
+                          if a["initial_losses"] else None),
         }
-        out[f"{source}:{action}"] = entry
     return out
+
+
+def _aggregate(rows, by_position: bool = False):
+    """聚合成时段收益台账；接受 list 或 iterator，不保留逐行指标列表。"""
+    state = _new_aggregate_state()
+    for r in rows:
+        _aggregate_update(state, r, by_position=by_position)
+    return _aggregate_finish(state)
 
 
 def main():
@@ -522,24 +543,39 @@ def main():
     ap.add_argument("--dry", action="store_true")
     args = ap.parse_args()
 
-    rows = _load_rows()
-    if not rows:
+    from itertools import chain
+
+    row_iter = _iter_source_rows()
+    first_row = next(row_iter, None)
+    if first_row is None:
         print("[settle] 无影子行")
         return
+    rows = chain((first_row,), row_iter)
     done = _already_settled()
     cutoff = (datetime.now() - timedelta(days=args.days)).strftime("%Y-%m-%d")
 
     from futu import OpenQuoteContext
     ctx = OpenQuoteContext(host=os.getenv("FUTU_OPD_HOST", "127.0.0.1"),
                            port=int(os.getenv("FUTU_OPD_PORT", "11111")))
-    settled_rows = []
     n_new = 0
     n_api_unavailable = 0
     n_quota_blocked = 0
     quota_error_raw = None
     n_out_of_window = 0
+    b22_exec_aged_n = 0
+    b22_pos_keys = set()
+    b22_aged_by_bucket = {">120s": 0, "<=30s": 0}
     try:
         for r in rows:
+            # B22 统计覆盖全部源行（含窗外/截止日前），与旧 main 末尾扫 rows 同口径。
+            if r.get("quote_age_seconds") is not None and str(r.get("action") or "") in EXEC_B22:
+                b22_exec_aged_n += 1
+                b22_pos_keys.add((r.get("_source") or r.get("source"),
+                                  r.get("trade_date"), r.get("symbol")))
+                if float(r["quote_age_seconds"]) > 120:
+                    b22_aged_by_bucket[">120s"] += 1
+                elif float(r["quote_age_seconds"]) <= 30:
+                    b22_aged_by_bucket["<=30s"] += 1
             if not _in_source_window(r):
                 n_out_of_window += 1
                 continue
@@ -564,7 +600,6 @@ def main():
                 continue
             if s:
                 r["settle"] = s
-                settled_rows.append(r)
                 if not args.dry:
                     with SETTLE_OUT.open("a") as f:
                         rec = {"source": r["_source"], "symbol": r["symbol"],
@@ -575,33 +610,33 @@ def main():
     finally:
         ctx.close()
 
-    # 聚合 = 历史已结算 + 本轮新结算
-    all_settled = []
+    # 单次流式扫描同时完成行级/持仓级聚合及 B21 计数，不再保留全历史对象。
+    total_settled = 0
+    b21_exec_settled_n = 0
+    b21_pos_keys = set()
     historical_out_of_window = 0
-    if SETTLE_OUT.exists():
-        for line in SETTLE_OUT.read_text().splitlines():
-            try:
-                record = json.loads(line)
-            except Exception:
-                continue
-            if _settled_record_in_window(record):
-                all_settled.append(record)
-            else:
-                historical_out_of_window += 1
-    # 台账用 source:action 聚合
-    ledger_src = []
-    for rec in all_settled:
-        rec["_source"] = rec.get("source")
-        ledger_src.append(rec)
-    ledger = _aggregate(ledger_src)
-    # RFC-162: 持仓级并列台账 (同一 源/日/标的/action 只计一次) — 行级是逐分钟采样,
-    # 两者可符号相反; 本块只印不判, 判据阈值/注册表状态不变。
-    ledger_pos = _aggregate(ledger_src, by_position=True)
+    ledger_state = _new_aggregate_state()
+    ledger_pos_state = _new_aggregate_state()
+    for record in _iter_settled_records():
+        if not _settled_record_in_window(record):
+            historical_out_of_window += 1
+            continue
+        record["_source"] = record.get("source")
+        total_settled += 1
+        _aggregate_update(ledger_state, record)
+        _aggregate_update(ledger_pos_state, record, by_position=True)
+        if str(record.get("action") or "") in EXEC_B21:
+            b21_exec_settled_n += 1
+            b21_pos_keys.add((record.get("source") or record.get("_source"),
+                              record.get("trade_date"), record.get("symbol")))
+    ledger = _aggregate_finish(ledger_state)
+    # RFC-162: 持仓级并列台账；判据阈值/注册表状态不变。
+    ledger_pos = _aggregate_finish(ledger_pos_state)
 
     report = {
         "generated_at": datetime.utcnow().isoformat() + "Z",
         "newly_settled": n_new,
-        "total_settled": len(all_settled),
+        "total_settled": total_settled,
         "out_of_window_skipped": n_out_of_window,
         "historical_out_of_window_excluded": historical_out_of_window,
         # 接口不可用而未结算的行数 (>0 说明台账本轮有缺口, 下轮重跑自动补)
@@ -614,35 +649,12 @@ def main():
         "ledger_by_position": ledger_pos,
         "position_axis_note": "行级 n = 逐分钟采样行 (同一持仓多行); 持仓级 n = 独立(源,交易日,标的)。"
                               "判据 n 轴目前仍按行级 → 差异在 100x 量级时以持仓级为准读方向。",
-    }
-    # ── B21/B22 判据 n 轴计数锚 (2026-09-26 登记; 零行为变更, 纯只读统计) ──
-    # 为什么放这里而不是让注册表数 jsonl 行数: 两条判据的 n 轴都是**执行类 action 子集**
-    # (B21 且需已结算 / B22 且需 quote_age 非空), 而源 jsonl 5739 行里 89% 是
-    # hold_no_stop (亏损侧按 9-17 裁决本不执行) ⇒ count_mode=lines 会让 current_n
-    # 立刻虚假达标迁 READY_TO_EVALUATE (gap_chase_gate 同型假象)。
-    # 注册表用 count_mode="json_key:<本处键名>" 取轴, 见 shadow_registry._count_samples。
-    _EXEC_B21, _EXEC_B22 = EXEC_B21, EXEC_B22
-    report["b21_exec_settled_n"] = sum(
-        1 for _r in all_settled if str(_r.get("action") or "") in _EXEC_B21)
-    # RFC-162: 同一持仓的逐分钟行只算 1 笔 (真·决策数) — 与行级并列, 只印不判
-    report["b21_exec_settled_pos_n"] = _pos_n(all_settled, EXEC_B21)
-    report["b22_exec_aged_pos_n"] = _pos_n(
-        [r for r in rows if r.get("quote_age_seconds") is not None], EXEC_B22)
-    report["b22_exec_aged_n"] = sum(
-        1 for _r in rows
-        if str(_r.get("action") or "") in _EXEC_B22
-        and _r.get("quote_age_seconds") is not None)
-    # 只印不判: 两条判据的判决权在 eval/裁决日 (min_n=20), 本处只给计数与既有读数,
-    # 不写 verdict — 避免"报告里写死方向性结论随数据翻转把裁决带反" (9/23 实锤)。
-    report["b22_aged_by_bucket"] = {
-        ">120s": sum(1 for _r in rows
-                     if str(_r.get("action") or "") in _EXEC_B22
-                     and _r.get("quote_age_seconds") is not None
-                     and float(_r["quote_age_seconds"]) > 120),
-        "<=30s": sum(1 for _r in rows
-                     if str(_r.get("action") or "") in _EXEC_B22
-                     and _r.get("quote_age_seconds") is not None
-                     and float(_r["quote_age_seconds"]) <= 30),
+        # B21/B22 的语义与旧 main 完全一致，仅将逐行 list 改为计数/去重键。
+        "b21_exec_settled_n": b21_exec_settled_n,
+        "b21_exec_settled_pos_n": len(b21_pos_keys),
+        "b22_exec_aged_pos_n": len(b22_pos_keys),
+        "b22_exec_aged_n": b22_exec_aged_n,
+        "b22_aged_by_bucket": b22_aged_by_bucket,
     }
     if args.dry:
         print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -650,7 +662,7 @@ def main():
         REPORT.write_text(json.dumps(report, ensure_ascii=False, indent=2))
         print(f"[settle] 新结算 {n_new} 行, API不可用跳过 {n_api_unavailable} 行(下轮重跑补), "
               f"窗外跳过 {n_out_of_window} 行, 历史窗外排除 {historical_out_of_window} 行, "
-              f"累计 {len(all_settled)}, 台账 → {REPORT}")
+              f"累计 {total_settled}, 台账 → {REPORT}")
         if n_quota_blocked:
             print(f"[settle] ⚠ 7日历史K线额度耗尽 ⇒ 本轮已中止, 剩余行下轮补: {quota_error_raw}")
         # RFC-162: 行级 vs 持仓级并列印一行, 防"行数看着达标"被当成样本够

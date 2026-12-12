@@ -93,6 +93,8 @@ def test_window_run_passes_watchlist_symbols_to_pipeline(monkeypatch, tmp_path, 
     pipeline_args = next(args for args in calls if "--mode" in args)
     assert pipeline_args[pipeline_args.index("--symbols") + 1] == "US.AAA,US.BBB"
     assert pipeline_args[pipeline_args.index("--top") + 1] == "8"
+    assert any("daily_llm_token_report.py" in str(a) and "--alert-only" in args
+               for args in calls for a in args)
     assert "[DA-main]" in capsys.readouterr().out
     events = _events(CARRIER.EVENT_PATH)
     assert events[0]["status"] == "running"

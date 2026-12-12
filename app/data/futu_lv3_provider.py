@@ -24,6 +24,7 @@ Phase 1 实现: 通过 Futu OpenD 获取美股实时行情 (LV3)
   context = provider.get_full_market_context("US.NVDA")
 """
 import atexit
+import json
 import logging
 import math
 import os
@@ -38,7 +39,12 @@ from futu import CurKlineHandlerBase
 from app.utils.symbol_utils import to_dotted_class_share
 from app.data.quote_cache_policy import DATA_CACHE_PUBLICATION_ALLOWED
 from app.data.daily_kline_shared import get_daily_disk_state
-from app.data.kline_error_policy import classify_kline_error
+from app.data import daily_kline_delta
+from app.data.kline_error_policy import (
+    classify_kline_error,
+    daily_kline_after,
+    daily_kline_before,
+)
 
 logger = logging.getLogger("ftseek_us.futu_lv3")
 
@@ -1679,12 +1685,7 @@ class FutuLV3Provider:
         return loaded
 
     def _daily_disk_load(self) -> None:
-        """[RFC-171] 装载落盘日K；文件更新时热加载，但不接受较旧快照回写。
-
-        原实现只在进程首次调用时读一次：长期运行进程看不到盘后任务随后写入的
-        上一交易日定稿 bar，次日盘中会无谓等待 OpenD 日K配额。按 mtime 节流探测，
-        且逐 symbol 比较 fetched_at；磁盘 hydration 不属于 SDK 迟到结果发布。
-        """
+        """装载 v1 基线与 delta 分片；只解析变化版本，不接受旧快照回写。"""
         now = time.time()
         if self._daily_disk_loaded and now < self._daily_disk_next_probe:
             return
@@ -1693,18 +1694,75 @@ class FutuLV3Provider:
             if self._daily_disk_loaded and now < self._daily_disk_next_probe:
                 return
             self._daily_disk_next_probe = now + _DAILY_DISK_FLUSH_SEC
+            state = self._daily_state()
             try:
                 mtime_ns = os.stat(_DAILY_DISK_PATH).st_mtime_ns
             except FileNotFoundError:
                 self._daily_disk_loaded = True
                 self._daily_disk_mtime_ns = None
+                state.delta_base_mtime_ns = None
+                state.delta_generation = -1
+                state.delta_manifest_mtime_ns = None
+                state.delta_hashes = {}
                 return
+
+            manifest = daily_kline_delta.current_manifest(_DAILY_DISK_PATH) \
+                if daily_kline_delta.enabled() else None
+            if manifest is not None:
+                base_mtime = int(manifest["base"]["mtime_ns"])
+                base_loaded = (
+                    self._daily_disk_loaded
+                    and (
+                        (
+                            state.delta_base_mtime_ns == base_mtime
+                            and self._daily_disk_mtime_ns == mtime_ns
+                        )
+                        or (
+                            manifest.get("parent_base_mtime_ns") is not None
+                            and state.delta_base_mtime_ns == manifest["parent_base_mtime_ns"]
+                        )
+                    )
+                )
+                if not base_loaded:
+                    # 新进程或 legacy 全量写改变了基线：只做一次全量水合。
+                    try:
+                        with open(_DAILY_DISK_PATH, "r", encoding="utf-8") as fh:
+                            payload = json.load(fh)
+                        if not isinstance(payload, dict):
+                            raise ValueError("daily-K top-level is not an object")
+                    except FileNotFoundError:
+                        self._daily_disk_loaded = True
+                        self._daily_disk_mtime_ns = None
+                        return
+                    except Exception as exc:
+                        self._daily_disk_loaded = True
+                        logger.warning(f"[FutuLV3·DailyK] 落盘缓存读取失败 (忽略): {exc}", exc_info=True)
+                        return
+                    self._merge_daily_disk_entries(payload.get("symbols") or {})
+                    state.delta_hashes = {}
+                    state.delta_generation = -1
+                entries, hashes, parsed_bytes = daily_kline_delta.read_changed(
+                    _DAILY_DISK_PATH, manifest, state.delta_hashes)
+                loaded = self._merge_daily_disk_entries(entries)
+                state.delta_base_mtime_ns = base_mtime
+                state.delta_generation = int(manifest["generation"])
+                state.delta_manifest_mtime_ns = daily_kline_delta._manifest_path(
+                    _DAILY_DISK_PATH).stat().st_mtime_ns
+                state.delta_hashes = hashes
+                state.delta_parsed_bytes = parsed_bytes
+                self._daily_disk_loaded = True
+                self._daily_disk_mtime_ns = mtime_ns
+                if loaded:
+                    logger.info("[FutuLV3·DailyK] delta 热加载 %d 只 (generation=%d, bytes=%d)",
+                                loaded, state.delta_generation, parsed_bytes)
+                return
+
+            # 无有效 sidecar：保留原 v1 读路径与失败语义。
             if self._daily_disk_loaded and mtime_ns == self._daily_disk_mtime_ns:
                 return
             try:
-                import json as _json
                 with open(_DAILY_DISK_PATH, "r", encoding="utf-8") as fh:
-                    payload = _json.load(fh)
+                    payload = json.load(fh)
                 if not isinstance(payload, dict):
                     self._daily_disk_loaded = True
                     logger.warning("[FutuLV3·DailyK] 落盘顶层非 dict，忽略本版快照")
@@ -1714,11 +1772,14 @@ class FutuLV3Provider:
                 self._daily_disk_mtime_ns = None
                 return
             except Exception as exc:
-                # 保留上次成功 mtime，下个探测窗重试；不能让一次半截读取永久禁载。
                 self._daily_disk_loaded = True
                 logger.warning(f"[FutuLV3·DailyK] 落盘缓存读取失败 (忽略): {exc}", exc_info=True)
                 return
             loaded = self._merge_daily_disk_entries(payload.get("symbols") or {})
+            state.delta_base_mtime_ns = None
+            state.delta_generation = -1
+            state.delta_manifest_mtime_ns = None
+            state.delta_hashes = {}
             self._daily_disk_loaded = True
             self._daily_disk_mtime_ns = mtime_ns
             if loaded:
@@ -1747,6 +1808,9 @@ class FutuLV3Provider:
                 _os.makedirs(_os.path.dirname(_DAILY_DISK_PATH), exist_ok=True)
                 lock_fd = _os.open(_DAILY_DISK_PATH + ".lock", _os.O_CREAT | _os.O_RDWR, 0o600)
                 _fcntl.flock(lock_fd, _fcntl.LOCK_EX)
+
+                previous_manifest = (daily_kline_delta.current_manifest(_DAILY_DISK_PATH)
+                                     if daily_kline_delta.enabled() else None)
 
                 # 多实例/多进程共享同一文件：按 symbol 取 fetched_at 较新者。
                 merged = {}
@@ -1788,6 +1852,14 @@ class FutuLV3Provider:
                 self._merge_daily_disk_entries(merged)
                 self._daily_disk_mtime_ns = _os.stat(_DAILY_DISK_PATH).st_mtime_ns
                 self._daily_disk_loaded = True
+                if daily_kline_delta.enabled():
+                    delta_status = daily_kline_delta.publish(
+                        _DAILY_DISK_PATH, previous_manifest, merged)
+                    state = self._daily_state()
+                    state.delta_base_mtime_ns = delta_status["base_mtime_ns"]
+                    state.delta_generation = delta_status["generation"]
+                    state.delta_manifest_mtime_ns = delta_status["manifest_mtime_ns"]
+                    state.delta_hashes = dict(delta_status["hashes"])
                 self._daily_disk_next_probe = now + _DAILY_DISK_FLUSH_SEC
                 self._daily_disk_last_flush = now
                 self._daily_disk_dirty = False
@@ -1809,6 +1881,16 @@ class FutuLV3Provider:
                         fcntl.flock(lock_fd, fcntl.LOCK_UN)
                     finally:
                         os.close(lock_fd)
+
+    def _daily_quota_before(self):
+        """账户级日 K 冷却入口；跨本进程 provider 实例共享。"""
+        return daily_kline_before(self.host, self.port)
+
+    def _daily_quota_after(self, token, ret, error=None):
+        """按真实请求结果恢复/续开冷却；旧代际由共享策略忽略。"""
+        outcome = "success" if ret == 0 else (
+            "quota" if classify_kline_error(error) == "quota" else "transient")
+        daily_kline_after(token, outcome, error)
 
     def _acquire_daily_kline_quota(self, symbol_key: str, max_wait: float = 30.0) -> bool:
         """日K配额门闸 (2026-08-27 ret=-1根因修): 复用 _wait_kline_quota 的全局60/30s窗口+单标的冷却.
@@ -2112,6 +2194,12 @@ class FutuLV3Provider:
             cached = self._daily_kline_cache.get(futu_symbol)
             return cached[-count:] if cached else None
 
+        _quota_token = self._daily_quota_before()
+        if _quota_token.get("action") == "fallback":
+            cached = self._daily_kline_cache.get(futu_symbol)
+            logger.debug("[FutuLV3·DailyK] %s 账户级额度冷却中，直接走缓存/Router备用源", symbol)
+            return cached[-count:] if cached else None
+
         # 2026-08-27 ret=-1 根因修: DailyK 路径此前未接 K 线配额门闸 — EOD 批量恰在 24h 整点
         # 撞上日K缓存 TTL 集体过期, 45 symbol 在 6s 内连发打穿 OpenD 账户级频控 (60次/30s),
         # 其后全部 ret=-1 ("获取历史K线频率太高") → TwelveData fallback 风暴 → 429 熔断.
@@ -2122,9 +2210,11 @@ class FutuLV3Provider:
         #   健康标的 (strikes<3) 仍走既有阻塞有界等待, 逐字不变。
         if self._daily_kline_nodata_strikes.get(futu_symbol, 0) >= 3:
             if not self._wait_kline_quota(f"D::{futu_symbol}"):
+                self._daily_quota_after(_quota_token, -1, "local_quota_window")
                 cached = self._daily_kline_cache.get(futu_symbol)
                 return cached[-count:] if cached else None
         elif not self._acquire_daily_kline_quota(f"D::{futu_symbol}"):
+            self._daily_quota_after(_quota_token, -1, "local_quota_window")
             cached = self._daily_kline_cache.get(futu_symbol)
             logger.warning(
                 f"[FutuLV3·DailyK] {symbol} K线配额窗口满 (60次/30s) 等待超时, "
@@ -2179,6 +2269,9 @@ class FutuLV3Provider:
                     else:
                         logger.warning(f"[FutuLV3·DailyK] {symbol} 退避后配额仍满，跳过重试")
 
+            self._daily_quota_after(
+                _quota_token, ret,
+                (data if isinstance(data, str) else _err) if ret != 0 else None)
             if ret == 0 and data is not None and len(data) > 0:
                 klines = []
                 for _, row in data.iterrows():
@@ -2271,6 +2364,7 @@ class FutuLV3Provider:
                 return None
 
         except Exception as e:
+            self._daily_quota_after(_quota_token, -1, e)
             logger.warning(f"[FutuLV3·DailyK] {symbol} 日K线异常: {e}")
             # 降级返回缓存
             cached = self._daily_kline_cache.get(futu_symbol)

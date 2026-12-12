@@ -26,11 +26,14 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _isolate_shared_daily_kline_state():
-    """进程级日 K 快照不得跨测试携带缓存/mtime/dirty 状态。"""
+    """进程级日 K 快照与账户级额度冷却不得跨测试携带状态。"""
     from app.data.daily_kline_shared import reset_daily_disk_states
+    from app.data.kline_error_policy import _reset_daily_kline_quota_guards_for_tests
     reset_daily_disk_states()
+    _reset_daily_kline_quota_guards_for_tests()
     yield
     reset_daily_disk_states()
+    _reset_daily_kline_quota_guards_for_tests()
 
 
 # ── 生产 SQLite 库写入隔离 (2026-10-26, RFC-168 方案 D) ─────────────────────

@@ -1289,18 +1289,38 @@ class MarketDataRouter:
                 # 2026-11-30: SPY 历史 K 也进入账户级日 K 配额，预热定时器
                 # 不得与批量日 K 并发绕过 60/30s 窗口。配额满时保留上方实时价。
                 if self.futu._ensure_connected() and self.futu._quote_ctx:
+                    _quota_before = getattr(self.futu, "_daily_quota_before", None)
+                    _quota_token = (_quota_before() if callable(_quota_before)
+                                    else {"action": "allow", "generation": 0})
+
+                    def _quota_after(token, ret, error=None):
+                        _after = getattr(self.futu, "_daily_quota_after", None)
+                        if callable(_after):
+                            _after(token, ret, error)
+
+                    if _quota_token.get("action") == "fallback":
+                        logger.debug("[Router] SPY 账户级日 K 冷却中，保留实时价/既有 MA 缓存")
+                        return result
                     # 2026-11-30: SPY 历史 K 进入日 K 配额，但入场链绝不等待
                     # 30s 窗口；无即时槽位时返回实时价，MA200 交给预热补齐。
                     _acquire = getattr(self.futu, "_acquire_daily_kline_quota", None)
                     if _acquire is not None and not _acquire("D::US.SPY", max_wait=0.0):
+                        _quota_after(_quota_token, -1, "local_quota_window")
                         logger.warning("[Router] SPY MA200 日 K 配额满，本轮不重拉历史 K")
                         return result
                     if _acquire is None:
                         logger.warning("[Router] provider 无日 K 配额接口，SPY 走兼容读取路径")
-                    ret, data, _ = self.futu._quote_ctx.request_history_kline(
-                        code="US.SPY", ktype=KLType.K_DAY, max_count=320,
-                        start=_start, end=_end
-                    )
+                    try:
+                        ret, data, _ = self.futu._quote_ctx.request_history_kline(
+                            code="US.SPY", ktype=KLType.K_DAY, max_count=320,
+                            start=_start, end=_end
+                        )
+                    except Exception as _spy_req_err:
+                        _quota_after(_quota_token, -1, _spy_req_err)
+                        raise
+                    _quota_after(
+                        _quota_token, ret,
+                        (data if isinstance(data, str) else _) if ret != 0 else None)
                     if ret == 0 and data is not None and len(data) > 0:
                         closes = [float(row["close"]) for _, row in data.iterrows() if float(row["close"]) > 0]
                         # 2026-10-17 审计修复: 原实现 ≥50 根即用短窗均值冒充 MA200

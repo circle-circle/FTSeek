@@ -62,6 +62,12 @@ def clean(days: int = RETENTION_DAYS, dry_run: bool = False) -> dict:
              f"AND source_id = 'GOOGLE_NEWS_RSS'))")
     params = (cutoff, g_cutoff)
     with _connect() as conn:
+        if not dry_run:
+            # 保留清理按 fetched_at 过滤；dry-run 必须保持零写入。
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_raw_events_fetched_at "
+                "ON raw_events(fetched_at)"
+            )
         stats = conn.execute(
             f"SELECT COUNT(*), COALESCE(SUM(LENGTH(raw_artifact)),0) FROM raw_events "
             f"WHERE {where}", params).fetchone()

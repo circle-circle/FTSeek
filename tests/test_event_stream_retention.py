@@ -54,6 +54,22 @@ def test_dry_run_writes_nothing(tmp_path, monkeypatch):
     conn = sqlite3.connect(str(db))
     assert conn.execute(
         "SELECT raw_artifact FROM raw_events WHERE raw_id='r-old'").fetchone()[0] == "BODY_OLD"
+    assert "idx_raw_events_fetched_at" not in {
+        row[1] for row in conn.execute("PRAGMA index_list(raw_events)")}
+    conn.close()
+
+
+def test_retention_creates_fetched_at_index_only_when_writing(tmp_path, monkeypatch):
+    db = tmp_path / "es.db"
+    _mk_db(db)
+    monkeypatch.setattr(ret, "DB", db)
+    ret.clean(days=14)
+    conn = sqlite3.connect(str(db))
+    names = {row[1] for row in conn.execute("PRAGMA index_list(raw_events)")}
+    assert "idx_raw_events_fetched_at" in names
+    plan = conn.execute(
+        "EXPLAIN QUERY PLAN SELECT raw_id FROM raw_events WHERE fetched_at < '2000-01-01'").fetchall()
+    assert any("SEARCH raw_events" in row[-1] for row in plan)
     conn.close()
 
 

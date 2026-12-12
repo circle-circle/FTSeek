@@ -72,6 +72,36 @@
 
 ---
 
+## 2026-12-12 · 【用户「如果值得有价值，可以直接优化落地」】日 K delta-sidecar 独立批部署 8/8
+
+- **结论**：v1保持完整最新权威快照，新增变化symbol分片+parent→child manifest；跟随基线的进程只读delta，重启/跨代/legacy写回退全量v1。真实806标副本4更新仅读 **136,320B/6.9ms**，冷启动与快进bars/fetched_at全等；生产v1 bootstrap语义与字节hash均不变，未牺牲旧消费者兼容。
+- **凭据**：`app/data/daily_kline_delta.py`、`daily_kline_shared.py`、`futu_lv3_provider.py`＋`tests/test_daily_kline_delta.py`；`docs/debates/DEB-20261212-performance-waste-design-audit.md §14`；生产manifest generation1/56,048B/806元数据；v1备份 `/tmp/daily_kline_v1.before_delta_20261212.json`。未 commit/未 push。
+- **验证**：日K相关 **88P**；棘轮/隔离 **183P/1F**（新增warning缺exc_info，补齐后 **19P**，未抬基线）；最终 MainPID **700996**、启动冒烟 **8/8**、AAPL LONG7不变、journal无Traceback/ERROR/CRITICAL。启动805有效标的，US.QMCO系既有final-bar拒绝非delta丢失。
+- **未验证**：下一次真实跨进程写入后的parent快进、RTH GC/内存自然窗；未跑全仓12k测试。回滚=`DAILY_KLINE_DELTA_SIDECAR=0`＋重启，纯v1读写，sidecar惰性。**最后更新：2026-12-12。**
+
+## 2026-12-12 · 【用户「codex已经复查更新deb，请核查确认无误后执行落地修复」】性能审计首批落地＋额度冷却部署 8/8
+
+- **结论**：settler流式化、LLM全成本/DA收尾预算、replay内容指纹去重、cf receipt、retention索引已落地；账户级日K冷却已单独重启部署（MainPID **698167**，冒烟 **8/8**，AAPL LONG7不变）。settler真实对拍 RSS **1,104,744→53,916kB**、13.68→4.24s，ledger/B21/B22逐值一致；日K缓存v2未与额度时序变更同窗激活，cron退役/D2D3/P5/A1/RFC226/异步下单/核心重构均未动。
+- **凭据**：`docs/debates/DEB-20261212-performance-waste-design-audit.md §13`；改动 app/data 3文件＋settler/LLM/replay/retention脚本＋DA carrier＋测试；生产DB仅新增 `idx_raw_events_fetched_at`（EXPLAIN SCAN→SEARCH）；DA仓内/线上carrier cmp一致，备份 `.bak-20261212-llm-budget`。未 commit/未 push。
+- **验证**：settler相关45P、LLM/carrier136P、replay/retention60P、日K84P、Router135P；相关回归+risk+棘轮+生产隔离 **994P/1F**，唯一F为报价120s时间戳在225.59s长套件自然过期，单用例复跑 **1P**；语法/undefined-names通过；20:18重启冒烟8/8、journal无Traceback/ERROR/CRITICAL。
+- **未验证**：settler/DA/replay下一自然tick、RTH quota与auto_execute/过龄/入场尝试及成交增量、自然内存窗；未跑全仓12k测试。日K delta-sidecar/v2须下一独立批。回滚：quota env `FUTU_DAILY_K_QUOTA_BREAKER=0`＋重启，scripts代码revert，carrier用上述备份恢复；索引可DROP。**最后更新：2026-12-12。**
+
+## 2026-12-12 · 【用户「请读取…给出建议和分析，更新DEB」】性能/空耗审计第二轮独立复核已写回（只读）
+
+- **结论**：以辩论方身份独立重跑审计全部关键数字（不引用作者读数），**三项 P0 核心证据无法证伪、确认成立**（400.1s/13×30s 配额串行、28MB 日 K 整份读改写+12.681s/3.014s GIL 停顿、settler 1.10GB/宿主 507MB）。**主要攻击点 A1：P0-1 非纯性能修复**——同轮 6 笔 `报价过龄>30s→本轮不起价`（NVDA/COIN/TSLA/CAT/MSFT/UNH）系 30s 等待直接压制入场，消除等待将改变信号分布；§1「决策等价仅等待减少」验收门在活体 RTH 自相矛盾，须冻结时钟对拍＋显式申报 RTH 入场增量，并按行为变更走影子先行/用户裁。另修正：与 RFC-226/A批首子步正交须点名、GC 停顿属安全相邻（独占 GIL 12.7s 退出监控静默）、ownership WARNING 实为 1389、capital_flow 阈值 TARGET_DAYS=30、挑战者链 4 档且全失败连 _usage 也丢、日报缺 reasoning 拆分、cron 去重须保 Hermes 独立告警路径＋六面零引用。
+- **凭据**：`docs/debates/DEB-20261212-performance-waste-design-audit.md` §12（新增，§0–§11 原文未动）＋本条；零 code/config/env/cron/DB 改动、零重启、零 API 写；他人 WIP（含上一条审计 handoff 插入）未碰。
+- **验证**：日志统计/代码锚点/只读 PRAGMA+EXPLAIN/隔离解析基准（0.722s/160MB/806symbols）/checkpoint 与 D2 shadow 重算（p95=9.424 确认未过门）/crontab+Hermes jobs.json 核对，均可复跑。
+- **未验证**：全量 pytest、RTH 自然窗、任何生产脚本重跑。实施仍另批、一次一变量、影子先行；D2/D3/P5/A1/RFC-226 映射回 B 区待裁，本复核不构成激活授权。最后更新：2026-12-12。
+
+---
+
+## 2026-12-12 · 全链路性能/空耗/设计只读检查建议落档
+
+- **结论**：优先处理①账户级历史 K 配额跨 provider 串行等待（实测 auto_execute 400.1s，13 标的各约30s后同报300/300）②28MB日K整份JSON读改写与GC停顿（生产同线程同刻12.681s/3.014s，隔离解析0.773s/RSS180MB）③夜间settler内存（单进程1.10GB、宿主available 507MB，代码路径每轮约275k次JSON解析）。另确认cron/Hermes多组双执行器、LLM预算仅周六检查（12-11约$3.763越70%线次日才出报）、失败fallback usage漏记与KILLED replay每日重跑。full-context与订单确认排后复测，不借性能优化改交易门/阈值/REAL。
+- **凭据**：`docs/debates/DEB-20261212-performance-waste-design-audit.md`＋生产日志/observer/代码锚点；仅新增审计文档与本条，代码/config/env/cron/DB零改动、零重启。
+- **验证**：日志事件统计、AST复杂度、systemd/内存只读检查、日K隔离解析基准；非RTH已在DB/预算前返回，D2未过等价门不得切源。
+- **未验证**：未跑全量测试/RTH压测/生产脚本；最新为周六休市进程，不能宣称RTH已验证。实施须另批、一次一变量、影子先行。最后更新：2026-12-12。
+
 ## 2026-12-12 · 【用户「我要离开了，请继续修复，授权你完成」】全部登记修复实施完成＋最终部署 8/8
 
 - **结论**：REAL路由、UBER追踪/推送、VIX/W6、ATR legacy与预期饥饿、ATR SDK失败路径留证、post-exit逐日K与连续半日市、observer自然日及raw新鲜度、注册表valid_n/自然日计数、event kill-switch日志均已完成。最终 MainPID **663694**、启动冒烟 **8/8 exit0**，AAPL不变、nonBOOKED=0，journal无 Traceback/CRITICAL/ERROR。交易门/阈值/仓位/REAL授权/数据源未变。

@@ -22,6 +22,11 @@ class DailyDiskState:
     last_flush: float = 0.0
     next_probe: float = 0.0
     mtime_ns: Optional[int] = None
+    delta_base_mtime_ns: Optional[int] = None
+    delta_generation: int = -1
+    delta_manifest_mtime_ns: Optional[int] = None
+    delta_hashes: Dict[str, str] = field(default_factory=dict)
+    delta_parsed_bytes: int = 0
     lock: Any = field(default_factory=threading.RLock)
 
 

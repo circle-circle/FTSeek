@@ -512,6 +512,24 @@ def _finalize(date: str) -> dict:
         return {"returncode": 1, "result": None, "error": str(exc)}
 
 
+def _run_llm_budget_alert(date: str) -> None:
+    """DA 收尾后核全成本；告警失败不得改变原批次返回码/终态。"""
+    cmd = [str(PYTHON), str(REPO / "scripts/daily_llm_token_report.py"),
+           "--date", date, "--alert-only"]
+    env = dict(os.environ, PYTHONPATH=str(REPO), PYTHONUNBUFFERED="1")
+    try:
+        completed = subprocess.run(
+            _timeout_command(cmd, 120), cwd=REPO, env=env,
+            text=True, capture_output=True, timeout=150, check=False)
+        output = ((completed.stdout or "") + (completed.stderr or "")).strip()
+        if output:
+            print(output[-2000:])
+        if completed.returncode != 0:
+            print(f"[DA-main] LLM budget alert rc={completed.returncode} (non-blocking)")
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        print(f"[DA-main] LLM budget alert failed (non-blocking): {exc}")
+
+
 def _acquire_lock():
     try:
         LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -711,6 +729,10 @@ def main() -> int:
         return 0
     finally:
         _stop_heartbeat()
+        try:
+            _run_llm_budget_alert(date)
+        except Exception as exc:
+            print(f"[DA-main] LLM budget alert unexpected failure (non-blocking): {exc}")
         _release_lock(lock)
 
 
