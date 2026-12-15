@@ -97,8 +97,9 @@ def admission(monkeypatch, tmp_path):
 def preflight(state, symbol="US.A", **kwargs):
     state.snapshot["read_at"] = time.time()
     return budget.sim_entry_preflight(state.owner, source="playbook", symbol=symbol,
-        quantity=kwargs.pop("quantity", 10), entry_price=100, stop_loss=95,
-        direction="LONG", db_path=state.path, **kwargs)
+        quantity=kwargs.pop("quantity", 10), entry_price=100,
+        stop_loss=kwargs.pop("stop_loss", 95), direction=kwargs.pop("direction", "LONG"),
+        db_path=state.path, **kwargs)
 
 
 def add_book(state, qty=10, side="LONG", order_id="OID"):
@@ -109,9 +110,18 @@ def add_book(state, qty=10, side="LONG", order_id="OID"):
     state.snapshot["positions"]["positions"] = [{"code": "US.A", "qty": qty if side == "LONG" else -qty}]
 
 
-def receipt(status="FILLED_ALL", qty=10, dealt=10, oid="OID"):
-    return {"order_id": oid, "code": "US.A", "qty": qty, "trd_side": "BUY",
+def receipt(status="FILLED_ALL", qty=10, dealt=10, oid="OID", side="BUY"):
+    return {"order_id": oid, "code": "US.A", "qty": qty, "trd_side": side,
             "order_status": status, "dealt_qty": dealt, "remark": "pb_1_sim_1"}
+
+
+def set_booked_partials(state, events, status="BOOKED"):
+    with sqlite3.connect(state.path) as conn:
+        raw = conn.execute("SELECT metadata_json FROM trade_records WHERE id=1").fetchone()[0]
+        metadata = json.loads(raw)
+        metadata["overnight_gap_budget_canary"] = {"status": status, "events": events}
+        conn.execute("UPDATE trade_records SET metadata_json=? WHERE id=1",
+                     (json.dumps(metadata),))
 
 
 def test_true_historical_peak_formula_1894_8708():
@@ -358,6 +368,108 @@ def test_exact_terminal_fill_and_booking_clear_marker(admission,status,dealt):
         admission.snapshot["orders"]=[receipt(status,dealt=dealt)]
         assert budget.finish_sim_submission(admission.owner,db_path=admission.path)
         assert guard.marker() is None
+
+
+@pytest.mark.parametrize("original,remaining,events", [
+    (10, 6, [{"intent_id": "trim-1", "qty": 4, "remaining_qty": 6}]),
+    (6, 2, [{"intent_id": "trim-1", "qty": 4, "remaining_qty": 2}]),
+    (10, 2, [
+        {"intent_id": "trim-1", "qty": 4, "remaining_qty": 6},
+        {"intent_id": "trim-2", "qty": 4, "remaining_qty": 2},
+    ]),
+])
+def test_booked_partial_reduction_reconciles_original_entry_fill(admission, original, remaining, events):
+    with budget.sim_entry_account_guard() as guard:
+        budget.begin_sim_submission(
+            preflight(admission, quantity=original), client_order_id="pb_1_sim_1")
+        budget.observe_sim_submission("OID")
+        add_book(admission, qty=remaining)
+        set_booked_partials(admission, events)
+        admission.snapshot["orders"] = [receipt(qty=original, dealt=original)]
+        assert budget.finish_sim_submission(admission.owner, db_path=admission.path)
+        assert guard.marker() is None
+        assert preflight(admission, "US.B")["allowed"]
+
+
+def test_short_booked_partial_reduction_reconciles_original_entry_fill(admission):
+    with budget.sim_entry_account_guard() as guard:
+        budget.begin_sim_submission(
+            preflight(admission, quantity=6, direction="SHORT", stop_loss=105),
+            client_order_id="pb_1_sim_1")
+        budget.observe_sim_submission("OID")
+        add_book(admission, qty=2, side="SHORT")
+        set_booked_partials(admission, [
+            {"intent_id": "trim-1", "qty": 4, "remaining_qty": 2},
+        ])
+        admission.snapshot["orders"] = [receipt(qty=6, dealt=6, side="SELL")]
+        assert budget.finish_sim_submission(admission.owner, db_path=admission.path)
+        assert guard.marker() is None
+
+
+def test_partial_fallback_still_requires_original_instruction_booked(admission):
+    with budget.sim_entry_account_guard() as guard:
+        budget.begin_sim_submission(
+            preflight(admission, quantity=6), client_order_id="pb_1_sim_1", instruction_id=1)
+        budget.observe_sim_submission("OID")
+        add_book(admission, qty=2)
+        set_booked_partials(admission, [
+            {"intent_id": "trim-1", "qty": 4, "remaining_qty": 2},
+        ])
+        admission.snapshot["orders"] = [receipt(qty=6, dealt=6)]
+        with sqlite3.connect(admission.path) as conn:
+            conn.execute("INSERT INTO playbook_instructions VALUES(1,'US.A','PENDING','sim','OID')")
+        assert not budget.finish_sim_submission(admission.owner, db_path=admission.path)
+        assert guard.marker() is not None
+        with sqlite3.connect(admission.path) as conn:
+            conn.execute("UPDATE playbook_instructions SET execution_state='BOOKED' WHERE id=1")
+        assert budget.finish_sim_submission(admission.owner, db_path=admission.path)
+        assert guard.marker() is None
+
+
+@pytest.mark.parametrize("raw", [
+    "not json", "[]", "null",
+    json.dumps({"overnight_gap_budget_canary": {"status": "BOOKED", "events": [1]}}),
+])
+def test_malformed_partial_evidence_has_stable_conflict_reason(raw):
+    with pytest.raises(budget.BudgetUnavailable, match="^booked_receipt_conflict$"):
+        budget._signed_quantity_after_booked_partials({"metadata_json": raw}, 6, 10)
+
+
+def test_partial_chain_cannot_rescue_quantity_inflation(admission):
+    with budget.sim_entry_account_guard() as guard:
+        budget.begin_sim_submission(preflight(admission), client_order_id="pb_1_sim_1")
+        budget.observe_sim_submission("OID")
+        add_book(admission, qty=6)
+        set_booked_partials(admission, [
+            {"intent_id": "trim-1", "qty": 4, "remaining_qty": 6},
+        ])
+        admission.snapshot["orders"] = [receipt(dealt=2)]
+        assert not budget.finish_sim_submission(admission.owner, db_path=admission.path)
+        assert guard.marker() is not None
+
+
+@pytest.mark.parametrize("status,events", [
+    ("PENDING", [{"intent_id": "trim-1", "qty": 4, "remaining_qty": 6}]),
+    ("BOOKED", []),
+    ("BOOKED", [{"intent_id": "trim-1", "qty": 3, "remaining_qty": 6}]),
+    ("BOOKED", [{"intent_id": "trim-1", "qty": 4, "remaining_qty": 5}]),
+    ("BOOKED", [{"intent_id": "trim-1", "qty": 4.5, "remaining_qty": 6}]),
+    ("BOOKED", [{"intent_id": "trim-1", "qty": 4, "remaining_qty": 0}]),
+    ("BOOKED", [
+        {"intent_id": "trim-1", "qty": 4, "remaining_qty": 6},
+        {"intent_id": "trim-1", "qty": 4, "remaining_qty": 2},
+    ]),
+])
+def test_unproven_partial_reduction_never_releases_marker(admission, status, events):
+    with budget.sim_entry_account_guard() as guard:
+        budget.begin_sim_submission(preflight(admission), client_order_id="pb_1_sim_1")
+        budget.observe_sim_submission("OID")
+        add_book(admission, qty=6 if len(events) < 2 else 2)
+        set_booked_partials(admission, events, status=status)
+        admission.snapshot["orders"] = [receipt()]
+        assert not budget.finish_sim_submission(admission.owner, db_path=admission.path)
+        assert guard.marker() is not None
+        assert preflight(admission, "US.B")["reason"] == "booked_receipt_conflict"
 
 
 def test_exact_terminal_zero_receipt_clears_and_no_missing_order_inference(admission):

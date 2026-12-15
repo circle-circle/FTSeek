@@ -214,8 +214,7 @@ def _read_local_truth(db_path=None):
             "SELECT * FROM trade_records WHERE exit_time IS NULL OR exit_time=''")]
         positions = [dict(row) for row in conn.execute("SELECT * FROM open_positions WHERE size<>0")]
         booked = [dict(row) for row in conn.execute(
-            "SELECT symbol,direction,quantity,source_type,futu_order_id FROM trade_records "
-            "WHERE COALESCE(futu_order_id,'')<>''")]
+            "SELECT * FROM trade_records WHERE COALESCE(futu_order_id,'')<>''")]
         instructions = [dict(row) for row in conn.execute(
             "SELECT id,execution_state,broker_env,broker_order_id FROM playbook_instructions")]
         unresolved = [dict(row) for row in conn.execute(
@@ -385,6 +384,48 @@ def _receipt_matches(marker, row):
             and str(row.get("order_id") or "") == marker.get("order_id"))
 
 
+def _signed_quantity_after_booked_partials(row, signed, expected):
+    """Prove original fill = remaining quantity + atomic BOOKED partial events.
+
+    RFC-225 writes the remaining quantity and its canary event chain in one SQLite
+    transaction. Replaying that chain backwards lets an original entry marker age
+    out after a legitimate trim without accepting an unexplained quantity change.
+    The current canary permits one trim per original trade lifecycle; the backward
+    walk also makes any future multi-event chain prove every quantity transition.
+    """
+    metadata = row.get("metadata_json") or "{}"
+    try:
+        if isinstance(metadata, str):
+            metadata = json.loads(metadata)
+    except json.JSONDecodeError as error:
+        raise BudgetUnavailable("booked_receipt_conflict") from error
+    if not isinstance(metadata, dict):
+        raise BudgetUnavailable("booked_receipt_conflict")
+    state = metadata.get("overnight_gap_budget_canary") or {}
+    if not isinstance(state, dict):
+        raise BudgetUnavailable("booked_receipt_conflict")
+    events = state.get("events")
+    if state.get("status") != "BOOKED" or not isinstance(events, list) or not events:
+        raise BudgetUnavailable("booked_receipt_conflict")
+    running = abs(signed)
+    intent_ids = set()
+    for event in reversed(events):
+        if not isinstance(event, dict):
+            raise BudgetUnavailable("booked_receipt_conflict")
+        intent_id = str(event.get("intent_id") or "")
+        if not intent_id or intent_id in intent_ids:
+            raise BudgetUnavailable("booked_receipt_conflict")
+        intent_ids.add(intent_id)
+        remaining = _number(event.get("remaining_qty"), "booked_receipt_conflict", positive=True)
+        quantity = _number(event.get("qty"), "booked_receipt_conflict", positive=True)
+        if remaining != running or quantity != int(quantity):
+            raise BudgetUnavailable("booked_receipt_conflict")
+        running += quantity
+    if signed * expected <= 0 or running != abs(expected):
+        raise BudgetUnavailable("booked_receipt_conflict")
+    return expected
+
+
 def _reconcile_marker(guard, snapshot, local):
     marker = guard.marker()
     if marker is None:
@@ -422,9 +463,10 @@ def _reconcile_marker(guard, snapshot, local):
     signed = _number(row.get("quantity"), "booked_quantity_invalid", positive=True)
     signed *= 1 if _side(row.get("direction")) == "LONG" else -1
     expected = dealt * (1 if marker["signed_qty"] > 0 else -1)
-    if (row.get("symbol") != marker["symbol"] or signed != expected
-            or row.get("source_type") != "PLAYBOOK_SIM"):
+    if row.get("symbol") != marker["symbol"] or row.get("source_type") != "PLAYBOOK_SIM":
         raise BudgetUnavailable("booked_receipt_conflict")
+    if signed != expected:
+        _signed_quantity_after_booked_partials(row, signed, expected)
     if marker.get("instruction_id") is not None:
         # Closed positions still need the original BOOKED CAS proof.
         instructions = [item for item in local["instructions"]

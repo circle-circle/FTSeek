@@ -85,6 +85,13 @@
 
 - 2026-11-30 及以前流水已原样移至 `docs/archive/handoff-archive-2026-11.md`；本文件只保留现役队列与 2026-12 起流水。
 
+## 2026-12-15 · 【用户「请根源修复确保可以正常交易」/「授权你执行」】SIM 入场 marker 兼容已入账部分减仓
+
+- **结论**：已根源修复并部署。旧逻辑要求原入场单对应的 `trade_records.quantity` 永远等于原始成交量；RFC-225 合法部分减仓后（META 6→2）即永久 `booked_receipt_conflict`，封锁全账户 SIM 新仓。新逻辑仍以券商原始终态回执、唯一本地 BOOKED 入场和原指令 CAS 为前提，额外允许用同一 SQLite 事务写入的 `overnight_gap_budget_canary.events` 反向重建「剩余数量＋BOOKED 减仓＝原始成交」；状态非 BOOKED、断链、重复 intent、非整数/非正数量、方向或数量不符、异常元数据全部继续 fail-closed。未删除/手改 marker，未放宽预算或交易门。
+- **凭据**：`app/risk/sim_entry_budget.py`（`_signed_quantity_after_booked_partials`＋`_reconcile_marker`，旧库兼容 `SELECT *`）＋`tests/risk/test_sim_entry_budget.py`；仅 2 个代码/测试文件＋本交接，**未 commit/push**。独立只读复查结论「无 fail-open，可部署」；其异常元数据/旧库缺列/SHORT/CAS/冗余检查建议已同批补齐。23:20:48 重启 MainPID **1052304**，冒烟 **8/8**。
+- **验证**：相关安全回归 **137P**（`/tmp/sim_entry_partial_fix_tests_20261215.log`）；静态检查 `/tmp/sim_entry_partial_fix_static_20261215.log`；启动冒烟 `/tmp/sim_entry_partial_fix_restart_smoke_20261215.log`。当前 META 6→2 生产证据只读回放通过。棘轮/部分退出束 **199P/1F**，唯一 `except:pass 930→931` 在 HEAD 隔离 worktree 同样失败，属既存漂移，本批净增 0，未抬基线。自然 RTH：MSFT SHORT 9（order 8465728）、BA SHORT 25（8465744）、NET LONG 11（8465759）均 `BOOKED/FILLED_ALL`，LateFill audit+TCA 回灌；MSFT/BA durable marker 均已随后续实际预检正常释放，NET marker 为当前已成交单的 durable 续接证据、非 unresolved。重启后 `booked_receipt_conflict=0`、ERROR/CRITICAL/Traceback=0。当前 META LONG2、MSFT SHORT9、BA SHORT25、NET LONG11 全 `synced`，活动 exit_intents 551 全 BOOKED。
+- **未验证**：全仓 12k 套件与经济收益未验；独立复查指出其他路径若盲写覆盖 canary metadata，仍会 fail-closed 而非误放行，全仓 metadata CAS 不在本次单变量范围。当前 NET marker 待下一实际预检按同一机制接续，不伪称磁盘 marker 恒为空。最后更新：2026-12-15。
+
 ## 2026-12-15 · 【用户「请复查所有的调整优化点，完成核查并进行commit push 再合并主线」】复核收口＋棘轮整改＋文档/运行产物落档
 
 - **结论**：复查发现 RFC-227/228 落地把两函数直接加进 `pipeline.py`，触发行数棘轮红（3676→3771>3700）；已按棘轮纪律纯逐字迁移至 `pipeline_parts/exit_external_close.py` 并 re-export，**3698≤3700，零行为变更**。完整 RTH 终验：执行链无 400s 同类长尾、sidecar 完整性 PARITY_OK、活动出场账本全 BOOKED；但**报价过龄未下降、GC 10.038s 停顿仍存、额度结构性饥饿未根治、经济收益未证**。无新交易安全 P0；已健康进程不重复重启。
