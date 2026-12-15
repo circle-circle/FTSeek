@@ -117,3 +117,14 @@ metadata_json += {
 `handoff.md` 未触碰。
 
 **最后更新：2026-12-15（激活后）。**
+
+## §9 行数棘轮整改注（2026-12-15 晚）
+
+本批 `_annotate_external_close_race` 与 RFC-227 的 `_exit_already_booked_elsewhere`
+原直接加进 `pipeline.py`，致行数棘轮红（3771>3700，DEB-20261008 §9.5）。
+已逐字迁移至 `app/playbook/pipeline_parts/exit_external_close.py`，`pipeline.py` re-export，
+**3698≤3700**；迁移前后 A/B 失败清单逐字相同（40F/1735P）、35P、
+重启冒烟 8/8（MainPID **1024613**，19:58:04 CST）。详见 RFC-227 §12。
+W2「窗口内未触发」不因迁移改变，仍待下一次真实竞态复核。
+
+**最后更新：2026-12-15（棘轮整改后）。**

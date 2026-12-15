@@ -213,3 +213,32 @@ MSFT/ARM 的后续出场意图可正常创建。
 **未做**：无 git commit/push；`handoff.md` 由他人在改，未触碰。
 
 **最后更新：2026-12-15（激活后）。**
+
+## §12 行数棘轮整改（2026-12-15 晚，纯迁移零行为变更）
+
+**发现**：用户令「复查所有调整优化点」时复跑 `tests/test_pipeline_size_ratchet.py` **红**——
+本批 `d575e27ff` 把两函数直接加进 `pipeline.py`（3676→**3771 > 3700**），违反
+DEB-20261008 §9.5「新增逻辑一律进新模块」。本批与 RFC-228 的 A/B 只覆盖 `tests/playbook/`，
+未含 `tests/` 根下的棘轮，故当时漏检。**这是本批的缺口，不是棘轮误报。**
+
+**整改**（走棘轮纪律指定路径，**不调基线**）：两函数逐字迁移至
+`app/playbook/pipeline_parts/exit_external_close.py`（与 `exit_primitives.py` 同型），
+`pipeline.py` 继续 re-export（**+4 import / −77 函数体**）⇒ **3698 ≤ 3700**。
+函数体与 `d575e27ff` 逐字节相同（`diff` 空）；调用点与 monkeypatch 注入面
+（`tests/test_exit_external_close_ack.py` 的 `pl._annotate_external_close_race` /
+`pipeline._exit_already_booked_elsewhere`）不变。
+
+**验证**：
+- 迁移前后 `tests/playbook/ + tests/test_exit_external_close_ack.py` 全量 A/B：
+  各 **40F/1735P**，失败清单逐字相同（`/tmp/ratchet_fix_ab_{before,after}.failures` diff 空）⇒ 零回归。
+- 21 ACK + 2 棘轮 + 12 quota/sidecar = **35P**；`py_compile` / `check_undefined_names` rc=0。
+- 重启前双核：`exit_intents` 非 BOOKED=0、在持仅 META LONG 2（`trailing_stop_price=None`）、
+  `git status -- app/ scripts/` 仅本整改。
+- 19:58:04 CST `systemctl restart ftseek-us` ⇒ MainPID **1024613**，启动冒烟 **8/8 exit=0**
+  （`/tmp/ratchet_fix_restart_smoke_20261215.log`）；重启后 0 ERROR/CRITICAL/Traceback，
+  非 BOOKED=0、META 2@687.06 不变、reaper「未检出账实不符」。
+
+**边界**：纯代码位置迁移，无行为变更，不触发出场判定/费用/cohort；
+§4 的 V1–V5 与 RFC-228 的 W1–W5 判据及结论不受影响。W2 仍待下一次真实竞态复核。
+
+**最后更新：2026-12-15（棘轮整改后）。**
