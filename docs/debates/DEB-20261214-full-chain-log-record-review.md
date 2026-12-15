@@ -297,3 +297,44 @@ DB 只读：`sqlite3.connect("file:data/ftseek_us.db?mode=ro", uri=True)`（`tra
 - **凭据**：本节＋handoff 12-15 条目；证据日志 `/tmp/full_rth_acceptance_20261215.log`、`/tmp/final_review_evidence_20261215.log`；parity `/tmp/daily_kline_parity_continuation_20261215.log`；代码棘轮整改 `031334fbc`，MainPID1024613 冒烟 8/8。
 - **验证**：只读日志/JSON/SQL（`mode=ro`）；可复跑 SQL：`SELECT state,count(*) FROM exit_intents GROUP BY state;`（`data/playbook_exits.db`）、`SELECT id,symbol,direction,quantity,entry_price FROM trade_records WHERE exit_time IS NULL;`（`data/ftseek_us.db`）。RTH 统计按时间戳锚定，不用朴素字符串比较。
 - **未验证**：N2 逐票额度归因（未调 API）；G-02 告警真实送达；N5 触线日期（线性外推）；全仓 12k；经济效果；异机恢复演练；Hermes 全挂兜底；长期 GC/内存。最后更新：2026-12-15。
+
+## §13 盘中工程修复与隔离验收（2026-12-16 CST，ET12-15）
+
+用户「按照建议完成优化修复落地」后实施本节工程批；此前只读结论不改写。本节区分代码修复、隔离验证、生产激活与自然验收，未涉及交易参数或经济有效性裁决。
+
+### §13.1 范围与实现
+
+工程清单 **12 文件＝7 源码＋5 测试**，主审已核实际 diff 与委托归属；另更新本 DEB、RFC-227/228 和 handoff，合计16文件。原 Obsidian WIP/测试交易卡不卷入，未 commit/push。
+
+| 项目 | 实现与边界 | 源码/测试 |
+|---|---|---|
+| 退出标注持久化 | owned连接标注成功后commit，先于成功日志和ACK；失败不ACK，不代caller提交。identity/exit_reason/经济列不动，pipeline恰3700行 | `app/playbook/pipeline.py`；`tests/test_exit_external_close_ack.py` |
+| 净额与覆盖率 | `COALESCE(pnl_net, realized_pnl-fees_est)`；缺费用不补0、权威净额含真实0保留。已知净子集与完整窗口分列；任一未知净额使回撤/连亏不可测 | `scripts/exit_scorecard.py`；`tests/test_ruler_bps_and_g4_reconstruction.py` |
+| 毕业展示门 | G1-1/G1-4须闭仓>0且known_net_n=closed_n，部分/空/旧产物未披露覆盖不PASS；原>=0和R:R>=1.29阈值不变 | `scripts/live_readiness_report.py`；同上测试 |
+| 原生日K订正 | 同日/旧日OHLC变化也落盘；旁锁内重读、日期合并、唯一同目录临时文件fsync+原子替换，保全历史。并发保护限采用同一旁锁的writer | `scripts/refresh_daily_bars.py`；`tests/test_refresh_daily_bars_quota.py` |
+| 备份压缩与失败关闭 | 一致性副本gzip后CRC验证、原子替换；raw和旧gzip遇失败保留。异机快照仅纳入CRC/逐字节一致/小于100000000字节的gzip；缺副本/stat失败等退出不假成功 | `scripts/db_backup.sh`、`scripts/git_backup_push.sh`；新`tests/test_backup_compression.py` |
+| 停更叙事 | signal_context的stalled事实/key/阈值/基线不变，仅说明RFC-196供给门造成测量缺口，不直接判调度死亡；其他表不变 | `scripts/data_freshness_watchdog.py`；`tests/test_watchdog_liveness.py` |
+
+### §13.2 验证凭据
+
+- **主审实际定向回归514P/0F**：230P核心束（`/tmp/full_chain_fix_regression_20261216.log`，10.02s）＋115P日K周边（`/tmp/full_chain_data_guards_20261216.log`，9.97s）＋169P多腿费用/恢复/partial/SIM预算（`/tmp/full_chain_exit_guards_20261216.log`，61.31s）。三束模块不重叠，非全仓12k验收；pytest-asyncio旧配置警告未改。
+- **独立实跑核心230P/0F**：ACK 24、ruler（G1/G4）57、refresh quota 41、watchdog 86、backup 10、pipeline棘轮2、refresh gate 10；覆盖独立读连接durable-before-ACK、caller rollback/commit失败、真实子进程flock双写及备份失败反例。不是仅接受代理自述，主审已核实际源码diff与三束日志。
+- **静态**：定向diff-check、py_compile、check_undefined_names、两个shell脚本`bash -n`通过。全仓diff-check仍有他人Obsidian的3处旧尾空格，未擅改，不能称全仓绿。
+- **真实备份恢复**：12-15 `event_stream.db` raw **90447872字节**。主审Python gzip级别9为**18091901字节**；独立按生产脚本`gzip -n -c`级别6为**18402312字节**（约90.45→18.40MB），两者均低于大小闸且往返SHA256一致、SQLite integrity_check=ok。全部在临时目录，原件未改、无远端上传；不是异机拉取恢复。旧副本不含raw_artifact的合同不变。
+- **最终源码真实库只读compute**：12-01起闭79/已知净74/未知5，净覆盖93.7%；毛合计−$117.46、**已知净子集**−$515.11、滑点后期望−$18.88/笔；G4=`UNKNOWN_FAIL_CLOSE`。不把子集合计当全窗总净收益，不证明修复提升收益。未运行report main或重写现产latest；旧产物未披露覆盖率时展示门亦不得PASS。
+
+### §13.3 生产状态与未完成项
+
+- 现场旧MainPID **1052304**（12-15 23:20:48 CST起，NRestarts=0）；活动账本555 intents全BOOKED/856 legs全TERMINAL，在持META LONG2/BA SHORT25。该状态不是本批激活凭据。
+- **生产重启未执行**：权限系统拒绝后未重试/绕过/委托其他会话代执行。获明确授权后仍须重核在途出场与全量`app/scripts`改动归属，只用`systemctl restart ftseek-us`，随后启动冒烟；下一新自然竞态验RFC-228 W2持久化，不能用隔离测试替代。
+- scripts-only留待原cron自然tick；未真实运行备份/推送/行情刷新CLI。N5的大blob风险有工程缓解，但异机推送与自然恢复链未验；日K配额结构性饥饿、provider/replay覆盖缺口未根治，不引入数据桥或切源。
+- **经济列补齐不在本批**：external_close路径缺费用/净额/MFE是独立记录合同问题，不与未commit标注混为一因。前向补齐须先处理partial迟到重算、original数量一致性、broker/reconciled权威费用标签与数值保护，以及MFE共享SSOT；本批保持未知、不放松数量身份锚，不回填2032/2035/2039/2041/2043。
+- 四锁/仓位/SL/交易阈值/REAL/手动仓/共享资源配置均不动；N1/G-02、额度、Hermes与长期GC/内存等开放项不随本节关闭。结论：**工程修复与定向验收完成，生产激活及自然验收仍未完成**。
+
+### §13.4 用户明确授权后的激活实录（05:49 CST）
+
+- **授权与前置**：用户「授权重启生效」，随后选择仅本次跳过L3扫描继续（不提交、不推送）。重启前精确核7源码路径及MD5与已验批一致，活动ledger非BOOKED=0、在持仅META LONG2；556 intents全BOOKED/858 legs全TERMINAL。此前权限拦截未被绕过，本次是在新明确授权后执行。
+- **激活与验证**：`systemctl restart ftseek-us && PYTHONPATH=. ./venv/bin/python scripts/startup_smoke_check.py --wait 90`实际成功，**MainPID1098258**，启动05:49:25 CST，active/running、NRestarts=0；05:49:46冒烟**8/8、exit0**，日志`/tmp/full_chain_fix_restart_smoke_20261216.log`。重启后trade2038 META LONG2@687.06与open_positions META LONG2一致，556/858账本不变、零非BOOKED；startup双臂sim/sim、ALLOW_REAL_TRADING=False，入场独立循环/退出快循环均启动。05:49:25起journal err无记录，当前日志无新ERROR/CRITICAL/Traceback，旧Traceback不混入新窗。
+- **未验证**：external_close仍11行/标注0，重启后未出现新竞态，W2记「未触发」，不当PASS。下一自然样本验持久化与真实机制一致性，不制造交易、不回填历史。scripts-only仍待原cron新tick；本次重启不证明报表/日K/异机推送自然验收或经济改善。无commit/push/config/cron变更。
+
+**最后更新：2026-12-16（授权激活＋冒烟通过，W2自然验收待样本）。**

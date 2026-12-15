@@ -39,6 +39,14 @@ for db in "$DATA_DIR"/*.db; do
         fi
     fi
 
+    packed_tmp=$(mktemp "$BACKUP_DIR/.$name.gz.XXXXXX")
+    if ! { gzip -n -c -- "$target" > "$packed_tmp" && gzip -t -- "$packed_tmp" &&
+           mv -f -- "$packed_tmp" "$target.gz"; }; then
+        rm -f -- "$packed_tmp"
+        echo "  ERROR: $name compression failed; raw backup retained" >> "$LOG_FILE"
+        exit 1
+    fi
+
     size=$(stat -c%s "$target" 2>/dev/null || echo 0)
     echo "  ✅ $name → $(numfmt --to=iec $size)" >> "$LOG_FILE"
 done

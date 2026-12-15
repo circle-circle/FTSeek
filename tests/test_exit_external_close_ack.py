@@ -217,3 +217,87 @@ def test_recovery_annotates_real_exit_reason(monkeypatch):
     assert meta["external_close_race"]["engine_exit_reason"] == "SL_BREAKEVEN"
     assert meta["exit_intent_id"] == "intent-1"
     assert dual.acked
+
+
+def _disk_recovery(tmp_path, monkeypatch):
+    pl = pl_module()
+    path = tmp_path / "closed_trade.db"
+    seed = _conn()
+    seed.commit()
+    with sqlite3.connect(path) as target:
+        seed.backup(target)
+        target.execute("ALTER TABLE trade_records ADD COLUMN exit_reason TEXT")
+        target.execute("UPDATE trade_records SET exit_reason='external_close'")
+    seed.close()
+
+    def already_closed(*args, **kwargs):
+        raise ValueError("trade is already closed without this exit receipt")
+
+    monkeypatch.setattr(pl, "_close_trade_record", already_closed)
+    result = _book_result()
+    result["owner"]["db_path"] = str(path)
+    return pl, path, result
+
+
+def test_owned_recovery_annotation_is_durable_before_ack(tmp_path, monkeypatch):
+    pl, path, result = _disk_recovery(tmp_path, monkeypatch)
+
+    class DurableAck(_FakeDual):
+        def acknowledge_close(self, intent_id, receipt):
+            with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as reader:
+                reason, raw = reader.execute(
+                    "SELECT exit_reason,metadata_json FROM trade_records WHERE id=2032"
+                ).fetchone()
+            assert reason == "external_close"
+            assert json.loads(raw)["exit_intent_id"] == intent_id
+            return super().acknowledge_close(intent_id, receipt)
+
+    dual = DurableAck()
+    assert pl._book_playbook_exit_result(dual, result) == 0
+    assert pl._book_playbook_exit_result(dual, result) == 0
+    with sqlite3.connect(path) as reader:
+        meta = json.loads(reader.execute(
+            "SELECT metadata_json FROM trade_records WHERE id=2032"
+        ).fetchone()[0])
+    assert meta["playbook_instruction_id"] == 5993
+    assert meta["external_close_race"]["engine_exit_reason"] == "SL_BREAKEVEN"
+    assert len(dual.acked) == 2
+
+
+def test_caller_owned_recovery_does_not_commit_callers_transaction(tmp_path, monkeypatch):
+    pl, path, result = _disk_recovery(tmp_path, monkeypatch)
+    conn = sqlite3.connect(path)
+    try:
+        dual = _FakeDual()
+        assert pl._book_playbook_exit_result(dual, result, conn=conn) == 0
+        assert conn.in_transaction
+        conn.rollback()
+        meta = json.loads(conn.execute(
+            "SELECT metadata_json FROM trade_records WHERE id=2032"
+        ).fetchone()[0])
+        assert "exit_intent_id" not in meta
+        assert "external_close_race" not in meta
+    finally:
+        conn.close()
+
+
+def test_annotation_commit_failure_does_not_ack_or_log_success(tmp_path, monkeypatch, caplog):
+    pl, path, result = _disk_recovery(tmp_path, monkeypatch)
+    original_connect = sqlite3.connect
+
+    class FailedCommit(sqlite3.Connection):
+        def commit(self):
+            raise sqlite3.OperationalError("fixture commit failure")
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: original_connect(
+        *a, **dict(kw, factory=FailedCommit)))
+    dual = _FakeDual()
+    with caplog.at_level("INFO"), pytest.raises(sqlite3.OperationalError, match="fixture commit failure"):
+        pl._book_playbook_exit_result(dual, result)
+    assert dual.acked == []
+    assert "外部对账竞态已标注真实出场机制" not in caplog.text
+    with original_connect(path) as reader:
+        meta = json.loads(reader.execute(
+            "SELECT metadata_json FROM trade_records WHERE id=2032"
+        ).fetchone()[0])
+    assert "exit_intent_id" not in meta

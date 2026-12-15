@@ -490,3 +490,293 @@ def test_push_is_opt_in_so_manual_runs_stay_silent():
     src = (PROJECT_ROOT / "scripts" / "trigger_gate_report.py").read_text(encoding="utf-8")
     assert '"--push"' in src and 'action="store_true"' in src
     assert "if args.push:" in src, "推送必须挂在显式开关下, 不得无条件执行"
+
+
+@pytest.fixture
+def scorecard_compute_db(monkeypatch):
+    from types import SimpleNamespace
+    import app.storage.db_pool as db_pool
+    import app.core.config_container as config_container
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript("""
+        CREATE TABLE trade_records (
+            trade_date TEXT, exit_time TEXT, realized_pnl REAL, fees_est REAL,
+            pnl_net REAL, entry_price REAL, quantity REAL, source_type TEXT,
+            trade_mode TEXT, exit_reason TEXT);
+        CREATE TABLE playbook_instructions (
+            outcome TEXT, fwd_return_intraday REAL, direction TEXT, date TEXT);
+        CREATE TABLE capital_state (
+            id INTEGER PRIMARY KEY, current_equity REAL, max_drawdown_pct REAL);
+        INSERT INTO playbook_instructions VALUES ('win', 0.01, 'BUY', '2026-12-15');
+    """)
+
+    def get_db(name):
+        assert name == "ftseek_us"
+        return SimpleNamespace(connection=lambda: conn)
+
+    monkeypatch.setattr(db_pool, "get_db", get_db)
+    monkeypatch.setattr(config_container, "get_config", lambda: SimpleNamespace(
+        get_dotted=lambda key, default: 15.0))
+
+    def compute(rows, equity=1000.0):
+        conn.execute("DELETE FROM trade_records")
+        conn.execute("DELETE FROM capital_state")
+        conn.execute("INSERT INTO capital_state VALUES (1, ?, -0.02)", (equity,))
+        for i, row in enumerate(rows):
+            values = {
+                "trade_date": "2026-12-15", "exit_time": f"2026-12-15 10:{i:02d}:00",
+                "realized_pnl": None, "fees_est": None, "pnl_net": None,
+                "entry_price": 100.0, "quantity": 10.0,
+                "source_type": "PLAYBOOK_SIM", "trade_mode": "simulate",
+                "exit_reason": "STOP_LOSS",
+            }
+            values.update(row)
+            conn.execute("INSERT INTO trade_records VALUES (?,?,?,?,?,?,?,?,?,?)", tuple(values.values()))
+        return esc.compute("2026-12-01")
+
+    yield compute
+    conn.close()
+
+
+def test_compute_missing_fee_gross_is_not_net(scorecard_compute_db, capsys):
+    rep = scorecard_compute_db([
+        {"realized_pnl": 100.0, "fees_est": None, "quantity": 900.0},
+        {"realized_pnl": 10.0, "fees_est": 1.0},
+    ])
+    pf = rep["payoff"]
+    assert (pf["closed_n"], pf["known_net_n"], pf["unknown_net_n"]) == (2, 1, 1)
+    assert pf["net_coverage_pct"] == 50.0
+    assert pf["gross_total"] == 110.0
+    assert pf["known_net_total"] == pf["total_pnl"] == 9.0
+    assert pf["n"] == 1 and pf["expectancy_per_trade"] == 9.0
+    assert pf["avg_notional"] == 1000.0 and pf["expectancy_slip_adj"] == 6.0
+    assert rep["size_normalized"]["n"] == 1
+    assert rep["size_normalized"]["net_bps"] == 90.0
+    esc.render(rep)
+    out = capsys.readouterr().out
+    assert "闭仓 2 笔 / 已知净 1 笔 / 未知净 1 笔 / 净覆盖率 50.0%" in out
+    assert "已知毛合计: $110.0" in out and "已知净合计: $9.0" in out
+    assert "不是完整总净收益" in out and "盈利未证" in out
+    assert "正期望" not in out.split("判词", 1)[-1]
+
+
+@pytest.mark.parametrize("gross,fee,net", [
+    (100.0, 5.0, -7.0),
+    (100.0, None, -7.0),
+    (100.0, None, 0.0),
+    (None, None, 7.0),
+])
+def test_compute_pnl_net_authoritative_even_zero_or_missing_fee(
+        scorecard_compute_db, capsys, gross, fee, net):
+    rep = scorecard_compute_db([{"realized_pnl": gross, "fees_est": fee, "pnl_net": net}])
+    pf = rep["payoff"]
+    assert pf["known_net_n"] == 1 and pf["unknown_net_n"] == 0
+    assert pf["net_coverage_pct"] == 100.0
+    assert pf["total_pnl"] == net and pf["expectancy_per_trade"] == net
+    assert rep["size_normalized"]["n"] == 1
+    assert rep["size_normalized"]["net_bps"] == net * 10
+    if fee is None:
+        assert rep["size_normalized"]["fee_bps"] is None
+    if gross is None:
+        assert rep["size_normalized"]["gross_bps"] is None
+    assert rep["g4_survival"]["verdict"] == "PASS"
+    esc.render(rep)
+    out = capsys.readouterr().out
+    if fee is None:
+        assert "N/A (费用缺失)" in out
+    if gross is None:
+        assert "N/A (毛额缺失)" in out
+
+
+@pytest.mark.parametrize("gross,fee,expected", [(10.0, 0.0, 10.0), (10.0, 3.0, 7.0), (3.0, 3.0, 0.0)])
+def test_compute_gross_minus_known_fee_including_zero(scorecard_compute_db, gross, fee, expected):
+    rep = scorecard_compute_db([{"realized_pnl": gross, "fees_est": fee}])
+    assert rep["payoff"]["known_net_n"] == 1
+    assert rep["payoff"]["total_pnl"] == expected
+    assert rep["payoff"]["expectancy_per_trade"] == expected
+    sn = rep["size_normalized"]
+    assert sn["fee_bps"] == fee * 10
+    assert sn["net_bps"] == expected * 10
+    assert rep["g4_survival"]["verdict"] == "PASS"
+
+
+def test_compute_all_net_unknown_is_unmeasurable_not_zero(scorecard_compute_db, capsys):
+    rep = scorecard_compute_db([
+        {"realized_pnl": 10.0},
+        {"fees_est": 0.0},
+    ])
+    pf = rep["payoff"]
+    assert (pf["closed_n"], pf["known_net_n"], pf["unknown_net_n"]) == (2, 0, 2)
+    assert pf["net_coverage_pct"] == 0.0 and pf["gross_total"] == 10.0
+    assert pf["known_net_total"] is None and pf["total_pnl"] is None
+    assert pf["expectancy_per_trade"] is None and pf["expectancy_slip_adj"] is None
+    assert pf["avg_notional"] is None and rep["size_normalized"]["n"] == 0
+    esc.render(rep)
+    out = capsys.readouterr().out
+    assert "无已知净收益样本" in out and "已知净合计: N/A" in out
+    assert "本窗口总净收益与盈利能力未证" in out
+
+
+def test_compute_unknown_net_makes_both_g4_legs_unknown(scorecard_compute_db):
+    rep = scorecard_compute_db([
+        {"pnl_net": -10.0}, {"pnl_net": -10.0},
+        {"realized_pnl": 100.0},
+        {"pnl_net": -10.0}, {"pnl_net": -10.0}, {"pnl_net": -10.0},
+    ])
+    g4 = rep["g4_survival"]
+    assert g4["unknown_net_n"] == 1
+    for key in ("max_drawdown_pct", "max_drawdown_ok", "dd_source", "dd_window",
+                "max_consecutive_losses", "consecutive_losses_ok"):
+        assert g4[key] is None, key
+    assert g4["dd_anchor_missing"] is False
+    assert g4["verdict"] == "UNKNOWN_FAIL_CLOSE"
+
+
+def test_compute_complete_net_samples_keep_existing_metrics(scorecard_compute_db):
+    rep = scorecard_compute_db([
+        {"realized_pnl": 10.0, "fees_est": 1.0, "pnl_net": 9.0},
+        {"realized_pnl": -25.0, "fees_est": 5.0, "pnl_net": -30.0,
+         "entry_price": 50.0, "quantity": 100.0},
+    ])
+    pf = rep["payoff"]
+    expected = {"n": 2, "win_rate": 50.0, "avg_win": 9.0, "avg_loss": -30.0,
+                "rr": 0.3, "breakeven_rr": 1.0, "rr_gap": -0.7,
+                "expectancy_per_trade": -10.5, "avg_notional": 3000.0,
+                "slip_haircut_bps": 15.0, "expectancy_slip_adj": -19.5,
+                "total_pnl": -21.0, "profit_factor": 0.3}
+    assert {key: pf[key] for key in expected} == expected
+    assert (pf["closed_n"], pf["known_net_n"], pf["unknown_net_n"]) == (2, 2, 0)
+    assert pf["net_coverage_pct"] == 100.0
+    assert pf["gross_total"] == -15.0 and pf["known_net_total"] == -21.0
+    sn = rep["size_normalized"]
+    assert (sn["n"], sn["gross_bps"], sn["fee_bps"], sn["net_bps"]) == (2, 25.0, 10.0, 15.0)
+    g4 = rep["g4_survival"]
+    assert g4["max_drawdown_pct"] == 2.91
+    assert g4["dd_window"] == {"equity_start": 1021.0, "equity_end": 1000.0,
+                               "n_points": 3, "n_events": 2}
+    assert g4["max_consecutive_losses"] == 1 and g4["verdict"] == "PASS"
+
+
+def test_compute_complete_net_losses_still_fail_g4(scorecard_compute_db):
+    rep = scorecard_compute_db([{"pnl_net": -1.0}] * 5)
+    assert rep["g4_survival"]["max_consecutive_losses"] == 5
+    assert rep["g4_survival"]["consecutive_losses_ok"] is False
+    assert rep["g4_survival"]["verdict"] == "FAIL"
+
+
+def test_compute_empty_window_is_unmeasurable_and_renders(scorecard_compute_db, capsys):
+    rep = scorecard_compute_db([])
+    assert rep["payoff"]["closed_n"] == 0
+    assert rep["payoff"]["net_coverage_pct"] is None
+    assert rep["payoff"]["total_pnl"] is None
+    assert rep["payoff"]["expectancy_per_trade"] is None
+    assert rep["g4_survival"]["consecutive_losses_ok"] is None
+    assert rep["g4_survival"]["verdict"] == "UNKNOWN_FAIL_CLOSE"
+    esc.render(rep)
+    assert "窗口内无已平仓成交" in capsys.readouterr().out
+
+
+def test_compute_known_net_without_notional_renders_na(scorecard_compute_db, capsys):
+    rep = scorecard_compute_db([{"pnl_net": 7.0, "quantity": 0.0}])
+    assert rep["payoff"]["total_pnl"] == 7.0
+    assert rep["payoff"]["avg_notional"] is None
+    assert rep["payoff"]["expectancy_slip_adj"] is None
+    assert rep["size_normalized"]["n"] == 0
+    esc.render(rep)
+    assert "已知净样本avg名义 N/A" in capsys.readouterr().out
+
+
+def test_compute_source_window_cohort_filters_unchanged(scorecard_compute_db):
+    rep = scorecard_compute_db([
+        {"pnl_net": 1.0},
+        {"pnl_net": 99.0, "source_type": "ORB_ENGINE"},
+        {"pnl_net": 99.0, "trade_mode": "live"},
+        {"pnl_net": 99.0, "trade_date": "2026-11-30"},
+        {"pnl_net": 99.0, "exit_reason": None},
+    ])
+    assert rep["payoff"]["closed_n"] == rep["payoff"]["known_net_n"] == 1
+    assert rep["payoff"]["total_pnl"] == 1.0
+
+
+def test_compute_partial_fee_coverage_does_not_dilute_fee_to_zero(scorecard_compute_db, capsys):
+    rep = scorecard_compute_db([
+        {"realized_pnl": 10.0, "fees_est": 1.0, "pnl_net": 9.0},
+        {"realized_pnl": 20.0, "pnl_net": 20.0},
+    ])
+    assert rep["payoff"]["known_net_n"] == 2 and rep["payoff"]["net_coverage_pct"] == 100.0
+    sn = rep["size_normalized"]
+    assert sn["n"] == 2 and sn["fee_bps"] is None
+    assert sn["gross_bps"] == 150.0 and sn["net_bps"] == 145.0
+    esc.render(rep)
+    assert "N/A (费用缺失)" in capsys.readouterr().out
+
+
+def test_reconstruct_drawdown_unknown_event_cannot_be_zero():
+    assert esc.reconstruct_max_drawdown([("t1", None)], 1000.0) is None
+    assert esc.reconstruct_max_drawdown([("t1", -5.0), ("t2", None), ("t3", 5.0)], 1000.0) is None
+    known_zero = esc.reconstruct_max_drawdown([("t1", 0.0)], 1000.0)
+    assert known_zero["max_drawdown_pct"] == 0.0 and known_zero["n_events"] == 1
+
+
+@pytest.fixture
+def readiness_g1(monkeypatch):
+    lrr = _load("live_readiness_under_test", "scripts/live_readiness_report.py")
+
+    def compute(payoff):
+        def load_json(path):
+            assert path in (lrr.EXIT_SC, lrr.DIR_SC)
+            return {"payoff": payoff} if path == lrr.EXIT_SC else {}
+
+        monkeypatch.setattr(lrr, "_load_json", load_json)
+        return {row["id"]: row for row in lrr._g1({"haircut_bps": 15.0})}
+
+    return compute
+
+
+@pytest.mark.parametrize("adj,rr,expectancy_pass,rr_pass", [
+    (0.0, 1.29, True, True),
+    (-0.01, 1.29, False, True),
+    (0.0, 1.28, True, False),
+])
+def test_readiness_g1_complete_net_coverage_preserves_thresholds(
+        readiness_g1, adj, rr, expectancy_pass, rr_pass):
+    rows = readiness_g1({"closed_n": 2, "known_net_n": 2, "expectancy_slip_adj": adj,
+                         "expectancy_per_trade": 7.0, "rr": rr, "breakeven_rr": 1.0})
+    assert rows["G1-1"]["pass"] is expectancy_pass
+    assert rows["G1-4"]["pass"] is rr_pass
+    assert rows["G1-1"]["threshold"] == "haircut=15bps 冻结"
+    assert rows["G1-4"]["threshold"] == "R:R≥1.29 冻结 (当前盈亏平衡 1.0)"
+    for key in ("G1-1", "G1-4"):
+        assert "已知净 2 / 闭仓 2" in rows[key]["note"]
+        assert "不可测" not in rows[key]["note"]
+    assert "毛期望" not in rows["G1-1"]["note"]
+    assert "已知净样本期望" in rows["G1-1"]["note"]
+
+
+@pytest.mark.parametrize("coverage", [
+    {"closed_n": 2, "known_net_n": 1},
+    {"closed_n": 2, "known_net_n": 0},
+    {"closed_n": 0, "known_net_n": 0},
+    {"closed_n": 2},
+    {"known_net_n": 2},
+    {"net_coverage_pct": 100.0},
+    {},
+])
+def test_readiness_g1_partial_empty_or_legacy_net_coverage_cannot_pass(readiness_g1, coverage):
+    payoff = {"expectancy_slip_adj": 100.0, "expectancy_per_trade": 100.0, "rr": 9.0}
+    payoff.update(coverage)
+    rows = readiness_g1(payoff)
+    for key in ("G1-1", "G1-4"):
+        assert rows[key]["pass"] is False
+        assert "已知净" in rows[key]["note"] and "闭仓" in rows[key]["note"]
+        assert "净覆盖不足或未披露, 不可测" in rows[key]["note"]
+    assert "毛期望" not in rows["G1-1"]["note"]
+
+
+def test_readiness_g1_absent_payoff_is_unmeasurable(readiness_g1):
+    rows = readiness_g1({})
+    for key in ("G1-1", "G1-4"):
+        assert rows[key]["pass"] is False
+        assert "已知净 N/A / 闭仓 N/A" in rows[key]["note"]

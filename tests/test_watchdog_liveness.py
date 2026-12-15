@@ -82,6 +82,24 @@ def test_stalled_table_with_writer_is_flagged(d1):
     assert any(f["key"] == "D1:stalled_carrier:stalled" for f in findings)
 
 
+def test_signal_context_stall_retains_alarm_but_identifies_measurement_gap(tmp_path, monkeypatch):
+    db = _mk_db(tmp_path, {"playbook_signal_context": [
+        {"trade_date": (datetime.now() - timedelta(days=60)).strftime("%Y-%m-%d")}],
+        "stalled_carrier": [
+        {"trade_date": (datetime.now() - timedelta(days=60)).strftime("%Y-%m-%d")}]})
+    monkeypatch.setattr(wf, "_main_db", lambda: db)
+    monkeypatch.setattr(wf, "_repo_write_targets", lambda: {
+        "playbook_signal_context": {"pipeline.py"}, "stalled_carrier": {"writer.py"}})
+    findings, _, _ = wf._check_table_liveness({})
+    by_key = {f["key"]: f for f in findings}
+    key = "D1:playbook_signal_context:stalled"
+    assert "停更" in by_key[key]["detail"]
+    assert "RFC-196" in by_key[key]["action"] and "测量缺口待裁" in by_key[key]["action"]
+    assert by_key["D1:stalled_carrier:stalled"]["action"] == "生产者静默死亡 → 下游读陈旧快照"
+    suppressed, known, _ = wf._check_table_liveness({key: "existing baseline"})
+    assert known == 1 and not any(f["key"] == key for f in suppressed)
+
+
 def test_fresh_table_not_flagged(d1):
     findings, _, _ = d1[0]._check_table_liveness({})
     assert not any("live_carrier" in f["key"] for f in findings)

@@ -416,3 +416,186 @@ def test_cli_failure_marker_preserved(gate, monkeypatch, caplog):
     assert any("失败票:" in r.getMessage() for r in caplog.records), \
         "CLI 失败票标记是 pangan 摘要拾取器的认据, 不得移除"
     assert not gate["state_path"].exists(), "CLI 手工跑不得写执行门状态"
+
+
+# ── 日K按内容判变 + 加锁重读原子合并 (全程临时目录、零真实 API) ───────────
+
+@pytest.mark.parametrize("corrected_day", ["2026-12-07", "2026-12-06"])
+def test_existing_day_ohlc_correction_is_saved(scan_env, corrected_day):
+    """末日不变且无新增日期时，同日/较旧日 OHLC 订正仍算成功刷新。"""
+    env = scan_env
+    fp = env["daily"] / "US_MMM.json"
+    old = [["2020-01-02", 10, 12, 9, 11],
+           ["2026-12-06", 1.0, 2.0, 0.5, 1.0],
+           ["2026-12-07", 1.0, 2.0, 0.5, 1.0]]
+    fp.write_text(json.dumps(old))
+    env["scripts"]["US.MMM"] = (0, _ok_df(corrected_day), None)
+    res = rdb.do_refresh()
+    assert res["ok"] == 1 and res["skip"] == 0 and res["fail"] == 0
+    rows = json.loads(fp.read_text())
+    assert len(rows) == len(old) and rows[-1][0] == old[-1][0]
+    assert rows[0] == old[0], "旧历史不得截短或覆盖"
+    assert next(r for r in rows if r[0] == corrected_day)[4] == 1.5
+    assert env["reqs"][0]["autype"] == "QFQ", "不得切换数据源或复权口径"
+
+
+def test_unchanged_rows_are_idempotent_without_temp_write(scan_env, monkeypatch):
+    env = scan_env
+    env["mk"]("US.MMM")
+    env["scripts"]["US.MMM"] = (0, _ok_df("2026-12-07"), None)
+    assert rdb.do_refresh()["ok"] == 1
+    fp = env["daily"] / "US_MMM.json"
+    before = fp.read_bytes(), fp.stat().st_mtime_ns, fp.stat().st_ino
+
+    def unexpected_temp(*args, **kwargs):
+        pytest.fail("内容未变不得创建临时文件")
+
+    monkeypatch.setattr(rdb.tempfile, "NamedTemporaryFile", unexpected_temp)
+    res = rdb.do_refresh()
+    assert res["ok"] == 0 and res["skip"] == 1 and res["fail"] == 0
+    assert (fp.read_bytes(), fp.stat().st_mtime_ns, fp.stat().st_ino) == before
+
+
+def test_merge_rereads_after_request_and_preserves_concurrent_append(scan_env):
+    env = scan_env
+    fp = env["daily"] / "US_MMM.json"
+    old = [["2020-01-02", 10, 12, 9, 11], ["2026-12-07", 1, 2, 0.5, 1]]
+    appended = ["2026-12-09", 3, 4, 2, 3.5]
+    fp.write_text(json.dumps(old))
+    env["scripts"]["US.MMM"] = (0, _ok_df("2026-12-08"), None)
+    fake_ctx = sys.modules["futu"].OpenQuoteContext
+
+    class _AppendingCtx(fake_ctx):
+        def request_history_kline(self, sym, **kw):
+            # 请求过程中另一 writer 完成追加；初始 rows 已经陈旧。
+            fp.write_text(json.dumps(old + [appended]))
+            return super().request_history_kline(sym, **kw)
+
+    sys.modules["futu"].OpenQuoteContext = _AppendingCtx
+    assert rdb.do_refresh()["ok"] == 1
+    rows = json.loads(fp.read_text())
+    assert [r[0] for r in rows] == ["2020-01-02", "2026-12-07", "2026-12-08", "2026-12-09"]
+    assert rows[:2] == old and rows[-1] == appended
+
+
+def test_merge_sorts_deduplicates_and_preserves_full_history(scan_env):
+    fp = scan_env["daily"] / "US_MMM.json"
+    history = ["2020-01-02", 10, 12, 9, 11]
+    fp.write_text(json.dumps([["2026-12-07", 1, 2, 0.5, 1], history,
+                              ["2026-12-07", 2, 3, 1, 2.5]]))
+    corrected = ["2026-12-08", 4, 5, 3, 4.5]
+    incoming = [corrected, ["2026-12-06", 1, 2, 0.5, 1],
+                ["2026-12-08", 5, 6, 4, 5.5]]
+    assert rdb._merge_daily_rows(fp, incoming) is True
+    rows = json.loads(fp.read_text())
+    assert [r[0] for r in rows] == ["2020-01-02", "2026-12-06", "2026-12-07", "2026-12-08"]
+    assert rows[0] == history and rows[2][4] == 2.5 and rows[-1][4] == 5.5
+    assert rdb._merge_daily_rows(fp, incoming) is False
+
+
+def test_dry_run_creates_no_lock_temp_or_cache(scan_env, monkeypatch):
+    env = scan_env
+    env["mk"]("US.OLD")
+    before = {fp.name: fp.read_bytes() for fp in env["daily"].iterdir()}
+
+    def unexpected_write(*args, **kwargs):
+        pytest.fail("dry-run 不得加锁或写临时文件")
+
+    monkeypatch.setattr(rdb.fcntl, "flock", unexpected_write)
+    monkeypatch.setattr(rdb.tempfile, "NamedTemporaryFile", unexpected_write)
+    res = rdb.do_refresh(dry_run=True, only_syms={"US.OLD", "US.NEW"})
+    assert res["ok"] == res["skip"] == res["fail"] == 0
+    assert env["calls"] == [] and env["sleeps"] == []
+    assert {fp.name: fp.read_bytes() for fp in env["daily"].iterdir()} == before
+    assert not rdb.STATE.exists()
+    # helper 自身也必须在任何文件操作前短路，包括不存在的父目录。
+    missing = env["daily"] / "absent" / "US_NEW.json"
+    assert rdb._merge_daily_rows(missing, [["2026-12-08", 1, 2, 0.5, 1]], dry_run=True) is False
+    assert not missing.parent.exists()
+
+
+@pytest.mark.parametrize("failure_phase", ["dump", "fsync", "replace"])
+def test_atomic_merge_failure_cleans_only_own_temp(scan_env, monkeypatch, failure_phase):
+    env = scan_env
+    env["mk"]("US.MMM")
+    fp = env["daily"] / "US_MMM.json"
+    before = fp.read_bytes()
+    foreign_tmp = env["daily"] / ".US_MMM.json.foreign.tmp"
+    foreign_tmp.write_text("another writer's temp")
+    temps = []
+    real_temp = rdb.tempfile.NamedTemporaryFile
+
+    def track_temp(*args, **kwargs):
+        stream = real_temp(*args, **kwargs)
+        temps.append(rdb.Path(stream.name))
+        return stream
+
+    def fail_write(*args, **kwargs):
+        raise OSError("injected atomic merge failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rdb.tempfile, "NamedTemporaryFile", track_temp)
+        target, attr = ((rdb.json, "dump") if failure_phase == "dump" else
+                        (rdb.os, failure_phase))
+        patch.setattr(target, attr, fail_write)
+        with pytest.raises(OSError, match="injected atomic merge failure"):
+            rdb._merge_daily_rows(fp, [["2026-12-08", 1, 2, 0.5, 1.5]])
+    assert fp.read_bytes() == before, "失败时旧文件必须保持完整"
+    assert len(temps) == 1 and temps[0].parent == fp.parent
+    assert not temps[0].exists() and foreign_tmp.read_text() == "another writer's temp"
+    assert rdb._merge_daily_rows(fp, [["2026-12-08", 1, 2, 0.5, 1.5]]) is True
+
+
+def test_limit_still_applies_after_bootstrap_priority(scan_env, monkeypatch):
+    env = scan_env
+    env["mk"]("US.OLD")
+    pool = _write_pool(env, [{"code": "US.NEW", "source": "POSITION", "expires_at": None}])
+    monkeypatch.setattr(rdb, "BAR_ACTIVE_POOL", pool)
+    env["scripts"]["US.NEW"] = (0, _ok_df(), None)
+    assert rdb.do_refresh(limit=1)["ok"] == 1
+    assert env["calls"] == ["US.NEW"]
+    assert json.loads((env["daily"] / "US_OLD.json").read_text())[-1][0] == "2026-12-07"
+
+
+def test_independent_process_merges_keep_both_appends(scan_env):
+    """两个独立进程等待同一旁锁，释放后各自重读合并，不能互相丢更新。"""
+    import select
+    import subprocess
+
+    env = scan_env
+    env["mk"]("US.MMM")
+    fp = env["daily"] / "US_MMM.json"
+    worker = (
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "from scripts.refresh_daily_bars import _merge_daily_rows\n"
+        "print('ready', flush=True)\n"
+        "assert _merge_daily_rows(Path(sys.argv[1]), json.loads(sys.argv[2]))\n"
+    )
+    processes = []
+    try:
+        with fp.with_name(fp.name + ".lock").open("a") as lock:
+            rdb.fcntl.flock(lock.fileno(), rdb.fcntl.LOCK_EX)
+            for day in ("2026-12-08", "2026-12-09"):
+                processes.append(subprocess.Popen(
+                    [sys.executable, "-c", worker, str(fp), json.dumps([[day, 1, 2, 0.5, 1.5]])],
+                    cwd=str(rdb.REPO), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+            for process in processes:
+                assert select.select([process.stdout], [], [], 15)[0], "子进程启动超时"
+                assert process.stdout.readline().strip() == "ready"
+                assert process.poll() is None
+            history = ["2020-01-02", 10, 12, 9, 11]
+            fp.write_text(json.dumps([history] + json.loads(fp.read_text())))
+            rdb.fcntl.flock(lock.fileno(), rdb.fcntl.LOCK_UN)
+        for process in processes:
+            _, stderr = process.communicate(timeout=15)
+            assert process.returncode == 0, stderr
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+            process.communicate(timeout=15)
+    rows = json.loads(fp.read_text())
+    assert [r[0] for r in rows] == ["2020-01-02", "2026-12-07", "2026-12-08", "2026-12-09"]
+    assert rows[0] == history
+    assert not list(env["daily"].glob("*.tmp")), "独立临时文件必须清理"

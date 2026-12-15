@@ -12,9 +12,9 @@ Exit Scorecard — 退出纪律周度判分器 (只读)
 
 每周五盘后跑一次, 只改一个退出参数, 下周同一张表对比: 变好→保留, 变差→回滚。
 
-口径 (与 scripts/okr_status.py 对齐):
-  - $ 层面 (R:R / expectancy): trade_records COALESCE(pnl_net, realized_pnl) 为 SSOT
-    (净口径, DEB-20260730 D1; playbook_instructions.pnl 会被 ORPHAN_CLEANUP 幽灵单污染, 不用)。
+口径:
+  - $ 层面 (R:R / expectancy): trade_records COALESCE(pnl_net, realized_pnl - fees_est) 为 SSOT
+    (净口径; 缺费用且无 pnl_net 时不可测, 不补零; playbook_instructions.pnl 会被幽灵单污染, 不用)。
   - 混淆矩阵 (收盘方向 vs 实际结局): playbook_instructions
     (outcome=win/loss 是分类, 不涉 $, 不受幽灵单影响) join fwd_return_intraday。
   - 尺寸归一 (2026-09-06 新增, 与 $ 口径**并列不替代**): bps of notional。美元口径跨
@@ -128,8 +128,8 @@ def size_normalized(rows, slip_haircut_bps):
     return {
         "unit": "bps of notional (万分比; 1bp = 0.01%)",
         "n": len(rs),
-        "gross_bps": round(_mean(gross_bps), 2),
-        "fee_bps": round(_mean(fee_bps), 2),
+        "gross_bps": round(_mean(gross_bps), 2) if len(gross_bps) == len(rs) else None,
+        "fee_bps": round(_mean(fee_bps), 2) if len(fee_bps) == len(rs) else None,
         "net_bps": round(net_mean, 2),
         "net_bps_day_clustered": _day_clustered_t([_mean(v) for v in daily.values()]),
         "slip_haircut_roundtrip_bps": round(roundtrip, 2),
@@ -151,7 +151,7 @@ def reconstruct_max_drawdown(events, anchor_equity):
       (入库为带符号分数, 见下 state 交叉校验), 但"只有 1 行"是更根本的失明。
 
     口径与 app/risk/absolute_circuit_breaker.py::_restore_from_db 同源 (不造平行层):
-      trade_records 出场日记账 + 净额 COALESCE(pnl_net, realized_pnl)。
+      trade_records 出场日记账 + 净额 COALESCE(pnl_net, realized_pnl - fees_est); 缺净额不可测。
     锚点: capital_state.current_equity (live 权威值), 由窗口末倒推窗口初权益 →
       曲线终点与权威权益严格对齐, 不依赖 initial_capital 的全史对账 (存在出入金/非
       playbook 盈亏, 实测 initial+全史净 ≠ current_equity, 差 ~$7.5k)。
@@ -159,17 +159,18 @@ def reconstruct_max_drawdown(events, anchor_equity):
     events: [(exit_time, net_$), ...] 按 exit_time 升序; anchor_equity: 窗口末权益 ($)
     单位声明: 返回 max_drawdown_pct 为**正百分点** (5.0 = 5%), 与 G4 阈值 `< 5.0` 同量纲。
     已知代价 (fail-close 方向): 不含未平仓浮盈与出入金 → 是"已实现权益"近似, 真实回撤
-      只会更大不会更小。不可测 (无锚点/无事件) → None, 调用方不得当成 0。
+      只会更大不会更小。不可测 (无锚点/无事件/任一净额缺失) → None, 调用方不得当成 0。
     """
-    if not events or anchor_equity is None or anchor_equity <= 0:
+    if (not events or anchor_equity is None or anchor_equity <= 0
+            or any(net is None for _, net in events)):
         return None
-    total_net = sum((net or 0) for _, net in events)
+    total_net = sum(net for _, net in events)
     eq = anchor_equity - total_net          # 窗口初权益
     peak = eq
     mdd = 0.0
     n_points = 1                            # 含窗口初那一点
     for _, net in events:
-        eq += (net or 0)
+        eq += net
         peak = max(peak, eq)
         if peak > 0:
             mdd = max(mdd, (peak - eq) / peak * 100.0)
@@ -225,8 +226,8 @@ def compute(since: str) -> dict:
     buy_cm = confusion([r for r in ci_rows if r["direction"] == "BUY"])
     short_cm = confusion([r for r in ci_rows if ("SHORT" in (r["direction"] or "") or r["direction"] == "SELL")])
 
-    # ── 2. R:R & 期望值: trade_records pnl_net (SSOT, DEB-20260730 D1) ──
-    #   旧库无 pnl_net 列 → COALESCE 回退 realized_pnl (毛口径, 仅兼容)
+    # ── 2. R:R & 期望值: trade_records pnl_net 优先, 否则毛额减已知费用 ──
+    #   NULL 费用不等于零费用; 净额未知的闭仓只计覆盖率, 不参与净收益统计。
     #   2026-09-06: 本查询是 G4 三腿 (payoff / 连亏 / 回撤重建) 的**唯一取样面**,
     #   原先回撤与连亏各写一遍同条件 SQL → 存在两份口径漂移风险, 现合一并按 exit_time 排序。
     src_filter = ", ".join(f"'{s}'" for s in PLAYBOOK_SOURCE_TYPES)
@@ -235,8 +236,8 @@ def compute(since: str) -> dict:
         SELECT trade_date,
                exit_time,
                realized_pnl AS gross,
-               COALESCE(fees_est, 0) AS fee,
-               COALESCE(pnl_net, realized_pnl) AS pnl,
+               fees_est AS fee,
+               COALESCE(pnl_net, realized_pnl - fees_est) AS pnl,
                entry_price * quantity AS notional
         FROM trade_records
         WHERE trade_date >= ?
@@ -247,7 +248,13 @@ def compute(since: str) -> dict:
         """,
         (since,),
     ).fetchall()
-    pnls = [r["pnl"] or 0 for r in tr_rows]
+    net_rows = [r for r in tr_rows if r["pnl"] is not None]
+    pnls = [r["pnl"] for r in net_rows]
+    closed_n = len(tr_rows)
+    known_net_n = len(net_rows)
+    unknown_net_n = closed_n - known_net_n
+    gross_values = [r["gross"] for r in tr_rows if r["gross"] is not None]
+    known_net_total = round(sum(pnls), 2) if pnls else None
     wins = [p for p in pnls if p > 0]
     losses = [-p for p in pnls if p < 0]  # 存正数, 便于算 R:R
     nwl = len(wins) + len(losses)
@@ -256,41 +263,49 @@ def compute(since: str) -> dict:
     avg_loss = _mean(losses)
     rr = (avg_win / avg_loss) if avg_loss else float("inf")
     breakeven_rr = ((1 - wr) / wr) if wr else float("inf")   # 当前胜率的盈亏平衡 R:R
-    expectancy = wr * avg_win - (1 - wr) * avg_loss           # 每笔期望值 ($)
+    expectancy = (wr * avg_win - (1 - wr) * avg_loss) if pnls else None  # 已知净样本期望 ($)
     gross_win = sum(wins)
     gross_loss = sum(losses)
     profit_factor = (gross_win / gross_loss) if gross_loss > 0 else float("inf")
 
     # RFC-062 G1-1 (2026-08-02): 滑点折算后期望 — round-trip = 2×haircut, 按 avg 名义本金折算
-    _notionals = [r["notional"] for r in tr_rows if r["notional"] and r["notional"] > 0]
-    avg_notional = _mean(_notionals)
+    _notionals = [r["notional"] for r in net_rows if r["notional"] and r["notional"] > 0]
+    avg_notional = _mean(_notionals) if _notionals else None
     try:
         from app.core.config_container import get_config as _gc
         _hc_bps = float(_gc().get_dotted("live_readiness.slippage_haircut_bps", 15))
     except Exception:
         _hc_bps = 15.0
-    expectancy_adj = expectancy - avg_notional * (2 * _hc_bps / 10000.0)
+    expectancy_adj = (expectancy - avg_notional * (2 * _hc_bps / 10000.0)
+                      if expectancy is not None and avg_notional is not None else None)
 
     payoff = {
         "n": nwl,
+        "closed_n": closed_n,
+        "known_net_n": known_net_n,
+        "unknown_net_n": unknown_net_n,
+        "net_coverage_pct": round(known_net_n / closed_n * 100, 1) if closed_n else None,
+        "gross_total": round(sum(gross_values), 2) if gross_values else None,
+        "gross_known_n": len(gross_values),
+        "known_net_total": known_net_total,
         "win_rate": round(wr * 100, 1),
         "avg_win": round(avg_win, 2),
         "avg_loss": round(-avg_loss, 2),
         "rr": round(rr, 2) if rr != float("inf") else None,
         "breakeven_rr": round(breakeven_rr, 2) if breakeven_rr != float("inf") else None,
         "rr_gap": round(rr - breakeven_rr, 2) if (rr != float("inf") and breakeven_rr != float("inf")) else None,
-        "expectancy_per_trade": round(expectancy, 2),
-        "avg_notional": round(avg_notional, 2),
+        "expectancy_per_trade": round(expectancy, 2) if expectancy is not None else None,
+        "avg_notional": round(avg_notional, 2) if avg_notional is not None else None,
         "slip_haircut_bps": _hc_bps,
-        "expectancy_slip_adj": round(expectancy_adj, 2),
-        "total_pnl": round(sum(pnls), 2),
+        "expectancy_slip_adj": round(expectancy_adj, 2) if expectancy_adj is not None else None,
+        "total_pnl": known_net_total,
         "profit_factor": round(profit_factor, 2) if profit_factor != float("inf") else None,
     }
 
     # ── 2b. 尺寸归一口径 (bps) — 与美元 payoff 并列的第二把尺子 ──
     size_norm = size_normalized(
         [{"date": r["trade_date"], "gross": r["gross"], "net": r["pnl"],
-          "fee": r["fee"], "notional": r["notional"]} for r in tr_rows],
+          "fee": r["fee"], "notional": r["notional"]} for r in net_rows],
         _hc_bps,
     )
 
@@ -314,15 +329,16 @@ def compute(since: str) -> dict:
                      if (_cap and _cap["max_drawdown_pct"] is not None) else None)
 
     # 连亏腿沿用 tr_rows (与回撤腿同一取样面, 消除两份 SQL 漂移)
-    seq_rows = tr_rows
-    max_consec_loss = 0
-    _cur = 0
-    for r in seq_rows:
-        if (r["pnl"] or 0) < 0:
-            _cur += 1
-            max_consec_loss = max(max_consec_loss, _cur)
-        else:
-            _cur = 0
+    max_consec_loss = None
+    if tr_rows and not unknown_net_n:
+        max_consec_loss = 0
+        _cur = 0
+        for r in tr_rows:
+            if r["pnl"] < 0:
+                _cur += 1
+                max_consec_loss = max(max_consec_loss, _cur)
+            else:
+                _cur = 0
     g4 = {
         "unit": "max_drawdown_pct / state_max_dd_pct_inception = 正百分点 (5.0 = 5%)",
         "max_drawdown_pct": round(max_dd, 2) if max_dd is not None else None,
@@ -335,7 +351,8 @@ def compute(since: str) -> dict:
         "state_dd_unit_note": ("capital_state.max_drawdown_pct 入库=带符号分数 "
                                "(capital_safety.py:226), 此处已 ×100 转正百分点; 窗口=开户至今"),
         "max_consecutive_losses": max_consec_loss,
-        "consecutive_losses_ok": max_consec_loss < 5,
+        "consecutive_losses_ok": (max_consec_loss < 5) if max_consec_loss is not None else None,
+        "unknown_net_n": unknown_net_n,
         "verdict": None,
     }
     # fail-close: 任一条腿不可测 (仪器失明/无样本) → 不给 PASS, 判 UNKNOWN_FAIL_CLOSE。
@@ -346,7 +363,7 @@ def compute(since: str) -> dict:
     else:
         g4["verdict"] = "PASS" if (g4["max_drawdown_ok"] and g4["consecutive_losses_ok"]) else "FAIL"
 
-    return {"since": since, "pnl_basis": "net: COALESCE(pnl_net, realized_pnl) (DEB-20260730 D1)",
+    return {"since": since, "pnl_basis": "net: COALESCE(pnl_net, realized_pnl - fees_est); NULL remains unknown",
             "confusion": overall_cm, "by_buy": buy_cm, "by_short": short_cm, "payoff": payoff,
             "size_normalized": size_norm, "g4_survival": g4}
 
@@ -371,17 +388,29 @@ def render(rep: dict) -> None:
         print(f"  净被翻成亏损: {cm['net_flipped']} 笔")
 
     print("\n📐 PAYOFF — R:R & 期望值 (源: trade_records SSOT)")
-    if pf["n"] == 0:
-        print("  ⚠️ 窗口内无已平仓成交")
+    _coverage = pf["net_coverage_pct"]
+    print(f"  闭仓 {pf['closed_n']} 笔 / 已知净 {pf['known_net_n']} 笔 / 未知净 {pf['unknown_net_n']} 笔 / "
+          f"净覆盖率 {str(_coverage) + '%' if _coverage is not None else 'N/A'}")
+    _gross = f"${pf['gross_total']}" if pf["gross_total"] is not None else "N/A"
+    _known_net = f"${pf['known_net_total']}" if pf["known_net_total"] is not None else "N/A"
+    print(f"  已知毛合计: {_gross} ({pf['gross_known_n']} 笔)   已知净合计: {_known_net}")
+    if pf["unknown_net_n"]:
+        print("  净额缺失: 已知净合计不是完整总净收益; 本窗口盈利未证。")
+    if pf["closed_n"] == 0:
+        print("  窗口内无已平仓成交")
+    elif pf["known_net_n"] == 0:
+        print("  无已知净收益样本: 总净收益/每笔期望值不可测, 不按零计。")
     else:
-        print(f"  样本 n={pf['n']}  胜率 {pf['win_rate']}%")
+        print(f"  已知净样本 {pf['known_net_n']} 笔 (非零盈亏 n={pf['n']})  胜率 {pf['win_rate']}%")
         print(f"  avg赢 +${pf['avg_win']}   avg亏 ${pf['avg_loss']}")
         _rr = pf["rr"] if pf["rr"] is not None else "∞"
         _be = pf["breakeven_rr"] if pf["breakeven_rr"] is not None else "∞"
         print(f"  R:R = {_rr}   盈亏平衡需 ≥ {_be}   缺口 {pf['rr_gap']}")
-        print(f"  每笔期望值: ${pf['expectancy_per_trade']}   总盈亏: ${pf['total_pnl']}")
-        print(f"  每笔期望值(折滑点{pf['slip_haircut_bps']:g}bps×2): ${pf['expectancy_slip_adj']}  "
-              f"(avg名义 ${pf['avg_notional']:.0f}, RFC-062 门1口径)")
+        print(f"  已知净样本每笔期望值: ${pf['expectancy_per_trade']}")
+        _avg_notional = f"${pf['avg_notional']:.0f}" if pf["avg_notional"] is not None else "N/A"
+        _exp_adj = f"${pf['expectancy_slip_adj']}" if pf["expectancy_slip_adj"] is not None else "N/A"
+        print(f"  每笔期望值(折滑点{pf['slip_haircut_bps']:g}bps×2): {_exp_adj}  "
+              f"(已知净样本avg名义 {_avg_notional}, RFC-062 门1口径)")
         _pfv = pf["profit_factor"] if pf["profit_factor"] is not None else "∞"
         print(f"  Profit Factor: {_pfv}   (G2 裁决线 ≥1.3, 终裁窗整体)")
         if pf["n"] < 30:
@@ -392,8 +421,10 @@ def render(rep: dict) -> None:
     if not sn.get("n"):
         print(f"  ⚠️ {sn.get('note', '窗口内无可用名义额')}")
     else:
-        print(f"  样本 n={sn['n']}   毛 {sn['gross_bps']:+.2f}bps − 费 {sn['fee_bps']:.2f}bps "
-              f"= 净 {sn['net_bps']:+.2f}bps/笔")
+        _gross_bps = f"{sn['gross_bps']:+.2f}bps" if sn["gross_bps"] is not None else "N/A (毛额缺失)"
+        _fee_bps = f"{sn['fee_bps']:.2f}bps" if sn["fee_bps"] is not None else "N/A (费用缺失)"
+        print(f"  已知净子样本 n={sn['n']}   毛 {_gross_bps}   费 {_fee_bps}   "
+              f"净 {sn['net_bps']:+.2f}bps/笔")
         _t = sn.get("net_bps_day_clustered")
         if _t:
             print(f"  净 bps 按日聚类: t={_t['t']:+.2f} (日={_t['n_days']}, 日均 {_t['day_mean']:+.2f}bps, "
@@ -410,8 +441,12 @@ def render(rep: dict) -> None:
     if g4:
         print("\n🛡️ G4 SURVIVAL — 存活判据 (裁决线: 回撤<5% 且 连亏<5笔)")
         _dd = g4.get("max_drawdown_pct")
+        _consec = g4.get("max_consecutive_losses")
         print(f"  最大回撤(本窗口): {('%s%%' % _dd) if _dd is not None else 'N/A (不可测 → fail-close)'}   "
-              f"连亏峰值: {g4.get('max_consecutive_losses')} 笔   裁决: {g4.get('verdict') or 'N/A'}")
+              f"连亏峰值: {str(_consec) + ' 笔' if _consec is not None else 'N/A (不可测)'}   "
+              f"裁决: {g4.get('verdict') or 'N/A'}")
+        if g4.get("unknown_net_n"):
+            print(f"  {g4['unknown_net_n']} 笔出场净额未知: 回撤/连亏均不可测, 不得判 PASS。")
         _dw = g4.get("dd_window")
         if _dw:
             print(f"  回撤源: {g4.get('dd_source')} — 权益 ${_dw['equity_start']:,.0f} → "
@@ -432,7 +467,11 @@ def render(rep: dict) -> None:
 
     # ── 一句话判词 ──
     print("\n📝 判词")
-    if cm["n"] and pf["n"]:
+    if pf["unknown_net_n"]:
+        print("  净覆盖不完整, 本窗口总净收益与盈利能力未证; 不以已知子样本下完整盈利结论。")
+    elif pf["known_net_n"] == 0:
+        print("  无已知净样本, 净期望不可测。")
+    elif cm["n"] and pf["n"]:
         leak = cm["edge_leak_pts"]
         gap = pf["rr_gap"]
         exp = pf["expectancy_per_trade"]

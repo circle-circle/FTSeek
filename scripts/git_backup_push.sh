@@ -45,14 +45,35 @@ git add -A -- . ':!.backup_premigration' 2>/dev/null
 # ── 2.5 DB 异机副本 (B4, 2026-08-24, 体检 O4) ──
 #   data/*.db 与 data/backups 均被 gitignore → 此前 GitHub 侧无任何 DB 副本,
 #   机器损毁即全丢. db_backup.sh 03:00 已产出当日一致性副本 (sqlite3 .backup,
-#   WAL-safe), 本脚本 03:30 强加该目录进快照 = 每晚一份异机 DB 副本.
-#   单文件 18MB < GitHub 100MB 限制; force-push 覆盖, 不累积.
+#   WAL-safe), 本脚本仅纳入逐库校验过的 gzip; 本地原始副本保留供恢复.
+#   压缩文件必须小于 100000000 字节, 防止大 blob 使整份快照推送失败.
 TODAY_BAK="data/backups/$(date +%Y-%m-%d)"
 if [ -d "$TODAY_BAK" ] && [ -s "$TODAY_BAK/ftseek_us.db" ]; then
-    git add -f -- "$TODAY_BAK/" 2>/dev/null && \
-        echo "$LOG_PREFIX 当日 DB 备份已纳入异机快照: $(du -sh "$TODAY_BAK" | cut -f1)"
+    for db in "$TODAY_BAK/"*.db; do
+        [ -s "$db" ] || continue
+        packed="$db.gz"
+        if [ ! -s "$packed" ] || ! gzip -t -- "$packed" || \
+           ! gzip -cd -- "$packed" | cmp -s -- "$db" -; then
+            echo "$LOG_PREFIX ERROR: DB 压缩副本缺失/损坏/与原件不符: $packed"
+            exit 1
+        fi
+        if ! packed_size=$(stat -c%s -- "$packed"); then
+            echo "$LOG_PREFIX ERROR: 无法测量 DB 压缩副本大小: $packed"
+            exit 1
+        fi
+        if [ "$packed_size" -ge 100000000 ]; then
+            echo "$LOG_PREFIX ERROR: DB 压缩副本超出异机 blob 大小闸: $packed"
+            exit 1
+        fi
+        if ! git add -f -- "$packed"; then
+            echo "$LOG_PREFIX ERROR: DB 压缩副本纳入快照失败: $packed"
+            exit 1
+        fi
+    done
+    echo "$LOG_PREFIX 当日 DB 压缩备份已校验并纳入异机快照"
 else
-    echo "$LOG_PREFIX ⚠️ 当日 DB 备份缺失 ($TODAY_BAK), 异机快照不含 DB — 检查 db_backup.sh"
+    echo "$LOG_PREFIX ERROR: 当日 DB 备份缺失 ($TODAY_BAK), 检查 db_backup.sh"
+    exit 1
 fi
 
 # ── 2.6 hermes cron 定义入库 (2026-08-28 修 08-03 静默空转) ──

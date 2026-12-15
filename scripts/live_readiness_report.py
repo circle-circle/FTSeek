@@ -56,6 +56,12 @@ def _g1(cfg: dict) -> list:
     ex, dr = _load_json(EXIT_SC), _load_json(DIR_SC)
     payoff = ex.get("payoff", {})
     he = dr.get("sections", {}).get("headline_exec", {})
+    closed_n, known_net_n = payoff.get("closed_n"), payoff.get("known_net_n")
+    net_complete = (closed_n is not None and closed_n > 0 and known_net_n == closed_n)
+    coverage_note = (f"已知净 {known_net_n if known_net_n is not None else 'N/A'} / "
+                     f"闭仓 {closed_n if closed_n is not None else 'N/A'}")
+    if not net_complete:
+        coverage_note += " · 净覆盖不足或未披露, 不可测, 不得 PASS"
 
     # G1-1 净期望−滑点折算 ≥ $0/笔 (exit_scorecard 净口径)
     adj = payoff.get("expectancy_slip_adj")
@@ -63,8 +69,9 @@ def _g1(cfg: dict) -> list:
         "id": "G1-1", "name": "净期望−滑点折算 ≥ $0/笔",
         "threshold": f"haircut={cfg['haircut_bps']:g}bps 冻结",
         "reading": f"${adj}" if adj is not None else "no_data",
-        "pass": (adj is not None and adj >= 0),
-        "note": f"毛期望 ${payoff.get('expectancy_per_trade')} · avg名义 ${payoff.get('avg_notional')}",
+        "pass": (net_complete and adj is not None and adj >= 0),
+        "note": (f"{coverage_note} · 已知净样本期望 ${payoff.get('expectancy_per_trade')} "
+                 f"· avg名义 ${payoff.get('avg_notional')}"),
     })
 
     # G1-2 BUY/SHORT 已执行分桶 n≥30
@@ -104,8 +111,8 @@ def _g1(cfg: dict) -> list:
         "id": "G1-4", "name": "退出 R:R ≥ 1.29 或改善轨迹",
         "threshold": "R:R≥1.29 冻结 (当前盈亏平衡 %s)" % brr,
         "reading": f"R:R={rr} (缺口 {payoff.get('rr_gap')})",
-        "pass": (rr is not None and rr >= 1.29),
-        "note": "改善轨迹由周五迭代登记, 本表不自动判",
+        "pass": (net_complete and rr is not None and rr >= 1.29),
+        "note": f"{coverage_note} · 改善轨迹由周五迭代登记, 本表不自动判",
     })
     return rows
 

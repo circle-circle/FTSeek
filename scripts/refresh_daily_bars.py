@@ -11,7 +11,7 @@
     merge 回写。~1 call/票, 配额安全 (对比全量重拉 ~8 page/票)。
   - QFQ 与 historical_robustness_check.fetch_daily 同口径 (尾行新鲜即可满足
     prev_close; 全序列QFQ重基线需全量重拉, 留独立任务)。
-  - 原子写 (tmp+rename), 幂等 (末日期>=最新交易日则跳过)。
+  - 每文件加锁后重读、按日期合并，唯一临时文件原子替换；内容不变才跳过。
   - 只读交易系统数据, 不触碰执行路径。
 
 用法: python3 scripts/refresh_daily_bars.py [--dry-run] [--limit N]
@@ -19,10 +19,12 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import logging
 import os
 import sys
+import tempfile
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -223,6 +225,40 @@ def _prioritize_daily_files(files, cohort=None):
         cohort.get(fp.stem.replace("_", "."), 99), fp.name))
 
 
+def _merge_daily_rows(fp: Path, new_rows: list[list], *, dry_run: bool = False) -> bool:
+    # 旁锁不删除，避免等待者与新 writer 锁住不同 inode。
+    if dry_run:
+        return False
+    with fp.with_name(fp.name + ".lock").open("a", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            try:
+                rows = json.loads(fp.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                rows = []
+            merged = {r[0]: r for r in rows}
+            merged.update({r[0]: r for r in new_rows})
+            out = sorted(merged.values(), key=lambda r: r[0])
+            if out == rows:
+                return False
+            tmp = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                        mode="w", encoding="utf-8", dir=fp.parent,
+                        prefix=f".{fp.name}.", suffix=".tmp", delete=False) as stream:
+                    tmp = Path(stream.name)
+                    json.dump(out, stream)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(tmp, fp)
+            finally:
+                if tmp is not None:
+                    tmp.unlink(missing_ok=True)
+            return True
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
 def do_refresh(limit: int = 0, dry_run: bool = False,
                only_syms: "set[str] | None" = None) -> dict:
     """增量刷新日K缓存。返回 {ok, skip, fail, failed_syms, quota_blocked_syms,
@@ -337,21 +373,13 @@ def do_refresh(limit: int = 0, dry_run: bool = False,
                 logger.debug("[日K刷新] %s 拉取失败 (ret=%s): %s", sym, ret,
                              err_txt or "空返回")
                 continue
-            # merge: 按日期覆盖同名旧行
-            merged = {r[0]: r for r in rows}
-            added = sum(1 for r in new_rows if r[0] not in merged)
-            merged.update({r[0]: r for r in new_rows})
-            out = sorted(merged.values(), key=lambda b: b[0])
-            if added == 0 and out and out[-1][0] == last:
+            # 请求前 rows 只用于起点；写时必须在旁锁内重读，保留并发追加的全历史。
+            if not _merge_daily_rows(fp, new_rows):
                 skip += 1
                 continue
-            tmp = fp.with_suffix(".tmp")
-            tmp.write_text(json.dumps(out))
-            tmp.rename(fp)
             ok += 1
-            if added:
-                logger.info("[日K刷新] %s: %s → %s (+%d行)%s", sym, last or "BOOTSTRAP",
-                            out[-1][0], added, " [bootstrap]" if bootstrapping else "")
+            logger.info("[日K刷新] %s: %s → 合并更新%s", sym, last or "BOOTSTRAP",
+                        " [bootstrap]" if bootstrapping else "")
     finally:
         ctx.close()
     if quota_blocked_syms:

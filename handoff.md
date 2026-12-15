@@ -36,7 +36,8 @@
 | 12-12 离场授权完成批后自然观察（DEB-20261211-update-optimization-closure-review §9） | D2 继续至≥3 ET日/90有效行且p95≤5bps；ATR 待合格主线仓位恢复；VIX跨日24h重推/D口径行与UBER同类自然事件观察；P5 内存帽/并发闸另裁 | 登记修复已全部实施：REAL路径/UBER静默/W6/DB、ATR legacy+预期饥饿、post-exit逐日K+连续半日市、observer自然日+raw新鲜度均已闭环；当前 MainPID663694、冒烟8/8、AAPL不变、nonBOOKED=0。observer=1个有效自然日；D2 valid32/p95=9.424bps未过；post-exit覆盖116/145=80%、V2=44、C1/C2仍负；完整守卫136P/2F（仅原既存pipeline/early_dead） |
 | 12-12 全链性能修复批 RTH 验收（DEB-20261212-performance §13–17，cf6701c30＋04687451d） | **12-14 完整 RTH 已复核（12-15，DEB §17）**：PARITY_OK gen7/60 shards；auto_execute n9 max34.7s 无≥400s 尾；报价过龄 7 次均 skip-retry（前窗 6，**未下降**）；入场 15 vs 12-11 的 3；GC 1.139s gen0＋10.038s gen1 待 P5；额度恢复探测 9 次成功但 43 open/55 fallback，结构性饥饿未根治。下一机械点＝GC/内存自然窗＋额度结构治理（RFC-226 仍待裁） | B1 显式追认＋B2①预注册归因＋B3 观测已部署。**sidecar 完整性前提成立（PARITY_OK），无需隔离；但报价过龄未下降⇒预注册分支②不成立，不得把跨日入场差值全部归因 breaker；GC 10.038s 不得直接归因 sidecar 或宣称已消除**。cf6701c30/04687451d 已在 origin/main（B5 陈旧文本作废）。经济收益未证。回滚：FUTU_DAILY_K_QUOTA_BREAKER=0 / DAILY_KLINE_DELTA_SIDECAR=0＋重启＋冒烟；B3观测=revert 04687451d |
 | 减法重设计复查缺口修复后自然观察（DEB-20261212-simplification-redesign §10–§12） | cf/EOD/error_alert 自然 tick 已验（12-15，DEB §12）；runner 激活仍走 DEB-20261210 门；下一机械点＝runner due-surface/whitelist/spec 完整性另批 | **A/B/D/E/F 已修；C 仅 reliability 子集、激活门 open**。代码已 push（`1708ad116` 在 origin/main）；cf 12-15 05:47:18 自然产物已验但 paired n=2 不足以经济裁决；EOD 06:30 GATE_NOT_WORTH；error_alert 20:01 healthy。现役 MainPID **1024613**（12-15 19:58:04，冒烟8/8）；G-02 历史注：当时 752511，12-13 09:09:18 自愈（非本批次动作）。主隔离束 repo-default/skill path 各 117P；相关 25 文件 309P/1F（census pre-existing）；DA contract 835P/4F（双关 research-age/crossday 后 4P）；quota/sidecar/B3 12P。 |
-| RFC-227/228 外部对账平仓 ACK＋机制标注（d575e27ff→031334fbc） | 下一机械点＝下一次真实外部对账竞态 W2 复核；历史 2032/2035 不回填 | 已实施并激活；行数棘轮缺口已整改：3771>3700→**3698≤3700**，纯逐字迁移＋re-export，A/B 失败清单逐字同（40F/1735P），35P，MainPID1024613 冒烟8/8；活动账本 551 intents 全 BOOKED、META LONG2 不变；W2 窗口内未触发≠FAIL，经济/历史回填未做。 |
+| RFC-227/228 外部对账平仓 ACK＋机制标注（d575e27ff→031334fbc） | **下一新自然竞态**验标注持久化/机制一致性（W2）；历史2032/2035/2039/2041/2043不回填 | 用户「授权重启生效」后**12-16 05:49:25 CST激活MainPID1098258，冒烟8/8**；556 intents全BOOKED/858 legs全TERMINAL，META LONG2账实一致。pipeline +2/3700，主审与独立核心230P；external_close11/标注0、重启后无新竞态，W2「未触发」不当PASS。 |
+| 12-16 盘中工程修复（DEB-20261214 §13） | 原cron下一自然tick验报表/日K/备份；服务已重启，W2另待自然样本 | 12工程＋4既有文档；主审514P（230＋115＋169），独立核心230P。**05:49授权激活＋冒烟8/8**。缺净额不冒充净收益、G1/G4覆盖不足fail-close；原生日K订正＋旁锁原子合并；gzip/CRC/原件一致/大小失败关闭；signal_context停更保留事实、纠正调度死亡叙事。真实备份脚本级别6为90.45→18.40MB、恢复一致；L3仅本次用户选择跳过，零commit/push/真实CLI/回填/策略或四锁改动。 |
 
 ### B. 待用户一次性裁决（agent 不自动执行）
 
@@ -84,6 +85,19 @@
 ## 历史归档指针
 
 - 2026-11-30 及以前流水已原样移至 `docs/archive/handoff-archive-2026-11.md`；本文件只保留现役队列与 2026-12 起流水。
+
+## 2026-12-16 · 【用户「授权重启生效」】工程修复授权激活
+
+- **凭据**：前置核7源码精确路径/MD5与已验批一致，非BOOKED=0、META LONG2；获用户新的明确授权后执行`systemctl restart ftseek-us`，**MainPID1098258**（05:49:25 CST）。用户仅本次选择跳过L3扫描，不提交/推送；此前权限拒绝未被绕过。源码未再修改，仅同步4份既有治理文档：DEB-20261214 §13.4、RFC-227 §15、RFC-228 §12、本交接。
+- **验证**：`PYTHONPATH=. ./venv/bin/python scripts/startup_smoke_check.py --wait 90`于05:49:46 **8/8、exit0**，日志`/tmp/full_chain_fix_restart_smoke_20261216.log`；service active/running、NRestarts=0，556 intents全BOOKED/858 legs全TERMINAL，trade2038 META LONG2@687.06与open_positions META LONG2一致。启动Broker对账完成、Playbook自管META未误入主管线；SIM/sim与ALLOW_REAL_TRADING=False，入场独立循环/退出快循环已起。新启动窗journal err无记录、无新增ERROR/CRITICAL/Traceback。
+- **未验证**：external_close11/标注0，重启后无新竞态；W2记「未触发」不当PASS，下一新自然样本验独立连接可读/机制一致/幂等，不制造交易或回填历史。scripts-only仍待原cron自然tick，未真实运行备份推送/刷新/report CLI，收益/配额结构根治/全仓验收不宣称完成。
+
+## 2026-12-16 · 【用户「按照建议完成优化修复落地」】盘中工程修复与隔离验收（当时未重启，后续激活见上）
+
+- **结论**：已修退出标注事务、净收益缺失语义/展示门覆盖、原生日K同日订正与并发合并、备份压缩/完整性/大小闸、signal_context 停更叙事。ET12-15 的 2039/2041/2043 ACK 收口有效但标注丢失，根因为自建连接 UPDATE 未提交、关闭回滚；此证据足以解释，不绝对排除其他时窗覆盖风险。费用/净额/MFE 缺列是独立的外部落账记录合同问题，**补 commit 不补这些列**；本批不强填，不改变部分减仓身份锚或正式 A11 计算。
+- **凭据**：本批归属已由主审核定：**7 源码＋5 测试＝12 文件**，不是无归属他人 WIP。源码为 `app/playbook/pipeline.py`（+2，3700行）、`scripts/{exit_scorecard,live_readiness_report,data_freshness_watchdog,refresh_daily_bars}.py`、`scripts/{db_backup,git_backup_push}.sh`；测试为 `test_exit_external_close_ack`、`test_ruler_bps_and_g4_reconstruction`、`test_refresh_daily_bars_quota`、`test_watchdog_liveness`、新 `test_backup_compression`。另更新既有 DEB-20261214 §13、RFC-227 §13/§14、RFC-228 §10/§11 和本交接，共 **16 文件**；未 commit/push，原 Obsidian WIP/测试交易卡未卷入。
+- **验证**：修前 **2F/22P** → ACK＋棘轮 **26P**（`/tmp/exit_annotation_{before,after}_fix_20261216.log`）；最终工程束 **230P**（`/tmp/full_chain_fix_regression_20261216.log`）＋日K周边 **115P**（`/tmp/full_chain_data_guards_20261216.log`）＋多腿费用/恢复/partial/SIM预算 **169P**（`/tmp/full_chain_exit_guards_20261216.log`），**合计514项定向测试**，非全仓验收。定向 diff-check、shell语法、py_compile、undefined-names通过；全仓 diff-check 的3处 Obsidian 旧尾空格未改。主审对最终源码真实库 `mode=ro/query_only` compute：12-01起闭79/已知净74/未知5、覆盖93.7%、已知净子集−$515.11，G4=`UNKNOWN_FAIL_CLOSE`；不把子集合计当完整净收益。真实12-15 event_stream备份raw **90447872字节**，主审Python gzip级别9为**18091901**、独立按脚本级别6为**18402312字节**（90.45→18.40MB），临时恢复SHA256一致、SQLite integrity_check=ok；未上传，原副本不动，仍按旧合同不含raw_artifact。现场 MainPID **1052304**（12-15 23:20:48），555 intents全BOOKED/856 legs全TERMINAL，在持META LONG2/BA SHORT25；这是旧进程现场，不是本批激活凭据。
+- **未验证/剩余边界**：生产重启请求被权限系统拦截，**未重试/绕过，未完成激活**；需明确授权 `systemctl restart ftseek-us` 后重核在途出场/全量 app/scripts归属并跑启动冒烟，随后验新自然竞态W2。scripts-only等待原cron自然tick，未真实运行备份推送或刷新CLI；配额结构性饥饿/两份日K覆盖缺口并未宣称补齐，未加provider→replay桥或切源。经济补齐须独立处理partial迟到重算/权威费用数值保护/MFE共享SSOT，历史2032/2035/2039/2041/2043不回填；四锁/交易阈值/REAL/手动仓/共享资源不动。PDD合法BOOKED marker待自然预检释放，手动REAL仅盘前陈旧快照（US.MU LONG10、−20.86%，非实时亦非全球账户100%集中）；全仓12k与经济收益未验。
 
 ## 2026-12-15 · 【用户「请根源修复确保可以正常交易」/「授权你执行」】SIM 入场 marker 兼容已入账部分减仓
 

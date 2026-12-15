@@ -327,7 +327,9 @@ def _check_table_liveness(baseline: dict):
                     act = "生产者从未喂数 → 读该表的门/报表恒空"
                 elif age > TABLE_STALE_DAYS:
                     kind, detail = "stalled", f"{col} 停更 {age}天 (阈值 {TABLE_STALE_DAYS})"
-                    act = "生产者静默死亡 → 下游读陈旧快照"
+                    act = ("RFC-196 供给门可绕过上下文写方 → 测量缺口待裁，不等同调度死亡"
+                           if t.lower() == "playbook_signal_context" else
+                           "生产者静默死亡 → 下游读陈旧快照")
                 else:
                     continue
                 key = f"D1:{t}:{kind}"

@@ -3279,6 +3279,8 @@ def _book_playbook_exit_result(dual, result, conn=None):
             booked = False
             if _annotate_external_close_race(
                     conn, owner, intent_id=intent_id, reason=exit_reason, marked_at=closed_at):
+                if owned_connection:
+                    conn.commit()
                 logger.info(
                     "[playbook] 外部对账竞态已标注真实出场机制 trade=%s symbol=%s reason=%s",
                     owner.get("trade_id"), owner.get("symbol"), exit_reason)

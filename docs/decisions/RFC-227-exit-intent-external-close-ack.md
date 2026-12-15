@@ -242,3 +242,35 @@ DEB-20261008 §9.5「新增逻辑一律进新模块」。本批与 RFC-228 的 A
 §4 的 V1–V5 与 RFC-228 的 W1–W5 判据及结论不受影响。W2 仍待下一次真实竞态复核。
 
 **最后更新：2026-12-15（棘轮整改后）。**
+
+## §13 标注事务持久化缺口修复（2026-12-16 CST，尚未部署）
+
+- ET 12-15 盘中复核发现：ACK 已收口并不代表机制标注已持久化。自建 SQLite 连接的 `_annotate_external_close_race` 执行 UPDATE 后未 commit，`finally: conn.close()` 回滚；新自然样本 2039/2041/2043 缺标注，此路径足以解释，不依赖“后续 metadata 覆盖”假设。
+- 最小修复：`pipeline._book_playbook_exit_result` 仅在标注成功且 `owned_connection` 时提交，再记录成功日志和 ACK；调用方传入连接时不代提交。提交异常上抛，不能假成功或 ACK。新增 2 行，pipeline 恰 **3700≤3700**，不改身份锚、出场判定、落账方、费用或 cohort。
+- 隔离反例：修前 `tests/test_exit_external_close_ack.py` **2F/22P**（独立读连接看不到标注、提交失败测试未抛错）；修后加棘轮 **26P**。日志 `/tmp/exit_annotation_before_fix_20261216.log`、`/tmp/exit_annotation_after_fix_20261216.log`。新增磁盘 fixture 验证 ACK 前持久化、幂等、保留 external_close、调用方事务自治及提交失败不 ACK/不记成功。
+- RFC-228 §5 的毛额 fallback 历史建议不能解释为“毛额即净额”：本批读侧仅用 `COALESCE(pnl_net, realized_pnl-fees_est)`，费用未知且无权威净额仍未知，披露覆盖率，详见全链 DEB §13。
+- **部署未完成**：独立复核的重启请求被权限系统拦截，未重试或换方式绕过。现场仍 MainPID **1052304**（12-15 23:20:48 CST），555 intents 全 BOOKED、856 legs 全 TERMINAL；此为旧进程现场，不是修复激活凭据。无生产 DB 写、历史回填、交易或 commit/push。
+- **下一验证**：获得明确生产重启授权后重核在途出场与全部 app/scripts WIP，再按 `systemctl restart ftseek-us`＋启动冒烟执行；之后等待新自然竞态验证持久化。历史 2032/2035 及本轮新缺口不回填。
+
+
+## §14 自然窗首验（2026-12-16 盘中）
+
+12-15 ET 外部对账竞态自然触发 3 次（2041 US.NET 10:33、2043 US.PDD 10:54、2039 US.MSFT 11:10）：
+本 RFC 的 ACK 收口路径 **3/3 有效**——unsettled-leg 守卫先阻释放并钉钉送达
+（logs/ftseek_us.log:58232/58825，ok=True），随后 `_exit_already_booked_elsewhere` 命中 →
+仅补 ACK → intent BOOKED；无 FILLED_UNBOOKED 滞留、无 exit_symbol_busy 冻结、
+`exit_intents` 非 BOOKED 保持 0（555 全 BOOKED @ 12-16 00:11 CST）。
+V1–V5 判据在自然触发下维持。同批样本暴露 RFC-228 标注原语持久性缺陷
+（UPDATE 未 commit 被 owned-connection finally 回滚），不属本 RFC 收口面；
+根因/修复/凭据见 RFC-228 §10。
+
+## §15 标注修复授权激活（2026-12-16 05:49 CST）
+
+用户「授权重启生效」后，主审复核精确7源码及MD5、非BOOKED=0/在持META LONG2，执行
+`systemctl restart ftseek-us`＋启动冒烟。**MainPID1098258**（05:49:25 CST），active/running、
+NRestarts=0；冒烟**8/8 exit0**，凭据`/tmp/full_chain_fix_restart_smoke_20261216.log`。
+重启后556 intents全BOOKED/858 legs全TERMINAL，META LONG2账实一致，新启动窗无
+ERROR/CRITICAL/Traceback。用户仅本次跳过L3扫描，不授权commit/push或回填，未执行这些动作。
+标注事务修复已加载；external_close11/标注0、无新自然竞态，RFC-228 W2仍待样本，不能记PASS。
+
+**最后更新：2026-12-16（授权激活后）。**
