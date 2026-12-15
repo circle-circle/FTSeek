@@ -1,0 +1,219 @@
+"""外部对账已落账 ⇒ 只补 ACK 的身份核验 (RFC-227)。
+
+病灶: position_sync 外部平仓不写 metadata.exit_intent_id ⇒ pipeline ack 撞
+close_flow 双重记账守卫 ⇒ intent 滞留 FILLED_UNBOOKED ⇒ exit_symbol_busy 冻结
+该标的后续出场。身份锚是平仓订单号/指令号/数量/成交价; 刻意不用成交时刻
+(`confirmed_at=now` 会随每轮重试刷新, 滞留后必然失配)。
+"""
+import json
+import sqlite3
+
+import pytest
+
+from app.playbook.pipeline import _exit_already_booked_elsewhere
+
+
+def _conn(row="default"):
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE trade_records (id INTEGER PRIMARY KEY, symbol TEXT, direction TEXT,"
+        " quantity REAL, exit_price REAL, close_futu_order_id TEXT, metadata_json TEXT)")
+    if row == "default":
+        row = {}
+    if row is not None:
+        conn.execute(
+            "INSERT INTO trade_records VALUES (?,?,?,?,?,?,?)",
+            (2032, row.get("symbol", "US.MSFT"), row.get("direction", "SHORT"),
+             row.get("quantity", 9.0), row.get("exit_price", 438.91),
+             row.get("close_futu_order_id", "8462718"),
+             row.get("metadata_json", json.dumps({"playbook_instruction_id": 5993}))))
+    return conn
+
+
+def _owner(**kw):
+    base = {"trade_id": 2032, "symbol": "US.MSFT", "direction": "SHORT",
+            "instruction_id": 5993, "quantity": 9.0}
+    base.update(kw)
+    return base
+
+
+def _verify(conn, **kw):
+    kw.setdefault("price", 438.91)
+    kw.setdefault("close_order_id", "8462718")
+    return _exit_already_booked_elsewhere(conn, _owner(), **kw)
+
+
+def test_close_order_identity_match():
+    assert _verify(_conn())
+
+
+def test_without_order_ids_other_anchors_suffice():
+    # 两侧都无平仓订单号: 指令号 + 数量 + 成交价 + 方向 + 标的 联合证明同一笔。
+    assert _verify(_conn({"close_futu_order_id": None}), close_order_id=None)
+
+
+def test_one_sided_order_id_is_not_identity():
+    # 运行侧有单号而台账没记: 不因此拒绝, 其余锚仍须全部吻合。
+    assert _verify(_conn({"close_futu_order_id": None}))
+
+
+@pytest.mark.parametrize("patch", [
+    {"close_futu_order_id": "9999999"},   # 另一张平仓单 = 另一笔平仓
+    {"exit_price": 440.24},               # 价格不符
+    {"exit_price": None},                 # 未平仓
+    {"symbol": "US.ARM"},                 # 串标的
+    {"direction": "LONG"},                # 串方向
+    {"quantity": 23.0},                   # 数量不符 (ARM 的 23 股)
+])
+def test_mismatched_anchor_rejected(patch):
+    assert not _verify(_conn(patch))
+
+
+def test_instruction_identity_mismatch_rejected():
+    assert not _verify(_conn({"metadata_json": json.dumps({"playbook_instruction_id": 9999})}))
+
+
+def test_unparseable_metadata_fails_closed():
+    assert not _verify(_conn({"metadata_json": "{not json"}))
+
+
+def test_missing_trade_row_rejected():
+    assert not _exit_already_booked_elsewhere(_conn(None), _owner(), price=438.91)
+
+
+def test_absent_instruction_id_on_owner_does_not_block():
+    # 老行可能没有 instruction 关联: 不因缺字段拒绝, 其余锚仍须吻合。
+    assert _exit_already_booked_elsewhere(
+        _conn(), _owner(instruction_id=None), price=438.91, close_order_id="8462718")
+
+
+class _FakeDual:
+    """只关心 ACK 是否到达; 成交腿证据故意不可用 (该路径自带降级)。"""
+
+    def __init__(self):
+        self.acked = []
+
+    def _exit_lifecycle(self):
+        raise RuntimeError("no leg evidence in this test")
+
+    def acknowledge_close(self, intent_id, receipt):
+        self.acked.append((intent_id, receipt))
+        return True
+
+
+def _book_result():
+    return {
+        "success": True, "order_filled": True, "exit_state": "FILLED_UNBOOKED",
+        "exit_intent_id": "intent-1", "filled_price": 438.91, "dealt_qty": 9.0,
+        "price_source": "broker_deal", "futu_order_id": "8462718",
+        "confirmed_at": 1797261462.32,
+        "owner": _owner(kind="playbook", db_path=":memory:", entry_price=440.24,
+                        entry_time="2026-12-14T09:54:23-05:00", entry_order_id="8462565",
+                        source_type="PLAYBOOK_SIM"),
+        "decision": {"metadata": {}, "reason": "SL_BREAKEVEN", "holding_hours": 0.4},
+    }
+
+
+def test_recovery_acks_instead_of_raising_when_already_booked(monkeypatch):
+    """控制流级验证: 双重记账守卫抛错 ⇒ 核验通过 ⇒ 不重复落账且 ACK 必达。"""
+    from app.playbook import pipeline as pl
+
+    def _raise(*args, **kwargs):
+        raise ValueError("trade is already closed without this exit receipt")
+
+    monkeypatch.setattr(pl, "_close_trade_record", _raise)
+    dual = _FakeDual()
+    assert pl._book_playbook_exit_result(dual, _book_result(), conn=_conn()) == 0
+    assert [i for i, _ in dual.acked] == ["intent-1"]
+
+
+def test_recovery_still_raises_when_identity_cannot_be_proven(monkeypatch):
+    """核验不过 ⇒ 原异常必须继续上抛 (不得静默吞掉真正的账实不符)。"""
+    from app.playbook import pipeline as pl
+
+    def _raise(*args, **kwargs):
+        raise ValueError("trade is already closed without this exit receipt")
+
+    monkeypatch.setattr(pl, "_close_trade_record", _raise)
+    dual = _FakeDual()
+    with pytest.raises(ValueError):
+        pl._book_playbook_exit_result(dual, _book_result(), conn=_conn({"symbol": "US.ARM"}))
+    assert dual.acked == []
+
+
+def test_unrelated_value_error_is_not_swallowed(monkeypatch):
+    from app.playbook import pipeline as pl
+
+    def _raise(*args, **kwargs):
+        raise ValueError("exit owner immutable entry identity mismatch")
+
+    monkeypatch.setattr(pl, "_close_trade_record", _raise)
+    dual = _FakeDual()
+    with pytest.raises(ValueError):
+        pl._book_playbook_exit_result(dual, _book_result(), conn=_conn())
+    assert dual.acked == []
+
+
+# ── 竞态的归因标注 (RFC-228): 只增不改, exit_reason 与既有 cohort 人群保持不变 ──
+
+
+def _annotate(conn, **kw):
+    kw.setdefault("intent_id", "intent-1")
+    kw.setdefault("reason", "SL_BREAKEVEN")
+    kw.setdefault("marked_at", "2026-12-15T07:49:55-05:00")
+    return pl_module()._annotate_external_close_race(conn, _owner(), **kw)
+
+
+def pl_module():
+    from app.playbook import pipeline as pl
+    return pl
+
+
+def test_annotation_is_additive_and_preserves_exit_reason():
+    conn = _conn({"metadata_json": json.dumps({"playbook_instruction_id": 5993,
+                                               "breakeven_triggered": True})})
+    assert _annotate(conn)
+    row = conn.execute("SELECT exit_price,quantity,close_futu_order_id,metadata_json "
+                       "FROM trade_records WHERE id=2032").fetchone()
+    meta = json.loads(row[3])
+    assert row[:3] == (438.91, 9.0, "8462718")            # 价格/数量/单号不动
+    assert meta["playbook_instruction_id"] == 5993          # 既有键保留
+    assert meta["breakeven_triggered"] is True
+    assert meta["exit_intent_id"] == "intent-1"
+    assert meta["external_close_race"]["engine_exit_reason"] == "SL_BREAKEVEN"
+    assert meta["external_close_race"]["booking_path"] == "position_sync.external_close"
+
+
+def test_annotation_is_idempotent():
+    conn = _conn()
+    assert _annotate(conn)
+    before = conn.execute("SELECT metadata_json FROM trade_records WHERE id=2032").fetchone()[0]
+    assert not _annotate(conn)                              # 已标注 ⇒ 不再写
+    after = conn.execute("SELECT metadata_json FROM trade_records WHERE id=2032").fetchone()[0]
+    assert before == after
+
+
+def test_annotation_fails_closed_on_bad_metadata():
+    assert not _annotate(_conn({"metadata_json": "{not json"}))
+
+
+def test_annotation_missing_row():
+    assert not _annotate(_conn(None))
+
+
+def test_recovery_annotates_real_exit_reason(monkeypatch):
+    """ACK 收口的同时把引擎真实出场原因写入台账, 供结算方选用。"""
+    pl = pl_module()
+
+    def _raise(*args, **kwargs):
+        raise ValueError("trade is already closed without this exit receipt")
+
+    monkeypatch.setattr(pl, "_close_trade_record", _raise)
+    dual = _FakeDual()
+    conn = _conn()
+    pl._book_playbook_exit_result(dual, _book_result(), conn=conn)
+    meta = json.loads(conn.execute(
+        "SELECT metadata_json FROM trade_records WHERE id=2032").fetchone()[0])
+    assert meta["external_close_race"]["engine_exit_reason"] == "SL_BREAKEVEN"
+    assert meta["exit_intent_id"] == "intent-1"
+    assert dual.acked

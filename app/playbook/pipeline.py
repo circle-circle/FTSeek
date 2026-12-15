@@ -3176,6 +3176,83 @@ def _annotate_breakeven_close_telemetry(
     meta["_be_close_telemetry"] = telemetry
 
 
+def _exit_already_booked_elsewhere(conn, owner, *, price, close_order_id=None) -> bool:
+    """该 intent 的成交是否已被外部对账路径落账 (只核验, 不写)。
+
+    position_sync 的 upsert_external_close_trade_record 会直接 UPDATE trade_records,
+    但不写 metadata.exit_intent_id; 随后 pipeline 的 ack 撞上 close_flow 的
+    「trade is already closed without this exit receipt」守卫, intent 永久停在
+    FILLED_UNBOOKED ⇒ exit_symbol_busy 冻结该标的全部后续出场 (SL/TP/时间/因子全停摆)。
+
+    身份锚用**平仓订单号 / 指令号 / 数量 / 成交价**, 刻意**不用成交时刻**:
+    `exit_lifecycle` 的 `confirmed_at=now` 是本轮巡检的观测时刻, 滞留 intent 每轮重试
+    都会刷新它, 而外部落账的 exit_time 是当初那一次观测 ⇒ 任何时间窗比对在滞留后
+    必然失配。跨库无事务, 订单号相等是同笔平仓的最强证据。
+    """
+    row = conn.execute(
+        "SELECT symbol, direction, quantity, exit_price, close_futu_order_id, metadata_json "
+        "FROM trade_records WHERE id=?", (owner.get("trade_id"),)).fetchone()
+    if row is None:
+        return False
+    symbol, direction, quantity, exit_price, booked_order_id, metadata_json = row
+    if exit_price in (None, 0, 0.0):
+        return False
+    if str(symbol or "") != str(owner.get("symbol") or ""):
+        return False
+    if str(direction or "").upper() != str(owner.get("direction") or "").upper():
+        return False
+    if abs(float(exit_price) - float(price)) > max(0.01, float(price) * 1e-4):
+        return False
+    # 两侧都带平仓订单号时必须相等; 只有一侧有 ⇒ 不作身份依据, 继续核其余维度。
+    if close_order_id and booked_order_id:
+        if str(close_order_id) != str(booked_order_id):
+            return False
+    _expected_qty = owner.get("reduce_quantity", owner.get("quantity"))
+    if _expected_qty is not None and quantity is not None:
+        if abs(float(quantity) - float(_expected_qty)) > 1e-9:
+            return False
+    try:
+        _meta = json.loads(metadata_json or "{}")
+    except (TypeError, ValueError):
+        return False
+    _inst = _meta.get("playbook_instruction_id") if isinstance(_meta, dict) else None
+    if _inst is not None and owner.get("instruction_id") is not None:
+        if str(_inst) != str(owner.get("instruction_id")):
+            return False
+    return True
+
+
+def _annotate_external_close_race(conn, owner, *, intent_id, reason, marked_at) -> bool:
+    """把「外部对账抢先落账」这一竞态的真实出场机制补进 metadata (只增不改)。
+
+    刻意**不改 trade_records.exit_reason**: 本仓 `OPEN_SIM_SQL`、
+    `scripts/playbook_event_risk_shadow.py`、`scripts/reconcile_extended_hours_exits.py`
+    都按 exit_reason='external_close' 圈人群, 改写会静默改变已裁决 cohort 的组成。
+    出场机制 (引擎 decision.reason) 与落账路径 (position_sync 外部对账) 是两个维度,
+    分别记录, 由结算方显式选用。metadata.exit_intent_id 同时让随后的 ACK
+    命中 close_flow 的幂等重放分支, 并供 repair_compensation_entry_ledger 定位。
+    """
+    row = conn.execute("SELECT metadata_json FROM trade_records WHERE id=?",
+                       (owner.get("trade_id"),)).fetchone()
+    if row is None:
+        return False
+    try:
+        meta = json.loads(row[0] or "{}")
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(meta, dict) or meta.get("exit_intent_id") == intent_id:
+        return False
+    meta["exit_intent_id"] = intent_id
+    meta["external_close_race"] = {
+        "booking_path": "position_sync.external_close",
+        "engine_exit_reason": reason,
+        "ack_marked_at": marked_at,
+    }
+    return conn.execute("UPDATE trade_records SET metadata_json=? WHERE id=?",
+                        (json.dumps(meta, ensure_ascii=False),
+                         owner.get("trade_id"))).rowcount == 1
+
+
 def _book_playbook_exit_result(dual, result, conn=None):
     from app.execution.exit_lifecycle import number
     if not (result.get("success") and result.get("order_filled")
@@ -3257,12 +3334,30 @@ def _book_playbook_exit_result(dual, result, conn=None):
             if not dual.acknowledge_close(intent_id, receipt):
                 logger.error("[playbook] partial receipt acknowledgement pending: %s", intent_id)
             return 0
-        booked = _close_trade_record(
-            conn, owner["trade_id"], price, exit_reason, pnl, pnl / (entry * qty),
-            decision.get("holding_hours", 0.0), inst_id=owner.get("instruction_id"),
-            symbol=owner["symbol"], close_futu_order_id=result.get("futu_order_id"),
-            exit_intent_id=intent_id, exit_owner=owner, exit_metadata=meta, exit_time=closed_at,
-            fee_broker=dual, exit_fill_legs=exit_fill_legs)
+        try:
+            booked = _close_trade_record(
+                conn, owner["trade_id"], price, exit_reason, pnl, pnl / (entry * qty),
+                decision.get("holding_hours", 0.0), inst_id=owner.get("instruction_id"),
+                symbol=owner["symbol"], close_futu_order_id=result.get("futu_order_id"),
+                exit_intent_id=intent_id, exit_owner=owner, exit_metadata=meta, exit_time=closed_at,
+                fee_broker=dual, exit_fill_legs=exit_fill_legs)
+        except ValueError as _close_error:
+            # 外部对账已按同一笔成交落账: 不重复落账, 但必须完成 ACK 收口,
+            # 否则 intent 滞留 FILLED_UNBOOKED 冻结该标的后续出场并每轮刷 ERROR。
+            if str(_close_error) != "trade is already closed without this exit receipt":
+                raise
+            if not _exit_already_booked_elsewhere(
+                    conn, owner, price=price, close_order_id=result.get("futu_order_id")):
+                raise
+            booked = False
+            if _annotate_external_close_race(
+                    conn, owner, intent_id=intent_id, reason=exit_reason, marked_at=closed_at):
+                logger.info(
+                    "[playbook] 外部对账竞态已标注真实出场机制 trade=%s symbol=%s reason=%s",
+                    owner.get("trade_id"), owner.get("symbol"), exit_reason)
+            logger.info(
+                "[playbook] 出场已被外部对账落账, 仅补 ACK trade=%s symbol=%s intent=%s",
+                owner.get("trade_id"), owner.get("symbol"), intent_id)
         # [RFC-195] 成功收口清该标的 pending 计时器/告警去重键 (状态见 close_alert_state.py)
         if booked:
             _clear_close_fail_state(owner["symbol"])
