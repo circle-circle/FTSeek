@@ -739,3 +739,17 @@ DA 输入压缩、挑战者条件化、完整 skill 镜像、registry 包拆分�
 唯一相关 F=`test_config_key_census.py::test_gate_no_new_dead_keys`（3 violations：`default_method`/`simulated_mode_force_options`/`<self_check>:reasoning_effort`），parent 隔离同 F（`/tmp/deb20261212_postimpl_parent_census.log`）⇒ pre-existing，不在本批修。DA 4F=`test_da_earnings_tristate` off/on、`test_da_shortk_na` off、`test_da_srcstatus_full` off 的真实 checkpoint 字节对拍（research-age/crossday 标注 vs 旧备份），双关后 4P ⇒ pre-existing 标注差异，非本批 Gate/备份归档引入。**披露**：DA contract 束含已登记存量测试写主库豁免（`test_da_trace_preservation` ×5，capital_state 等），非本批新增，未改该写入点。
 
 **未验证 / 不做**：下一 DA/EOD/error_alert/cf 自然 tick；runner execute 自然失败；**12-14 周一 RTH 性能验收**；Hermes outage 真实注入；全仓 12k。C 激活门仍 open；E 多产物整体非原子已披露；不激活/不重启/不推送/不跑生产 execute。回滚：仓内 git revert 本批；DA 恢复上述备份两文件（ic_writer 不变）。
+
+## 12. 12-15 自然 tick 验收（cf / EOD / error_alert）
+
+> 本节更新 §11「自然窗待验」状态；不激活 runner/auto_adjudicate，不改判据/四锁/REAL/cron/env。
+
+- **cf replay（E）已自然落盘**：`data/shadow/pullback_limit_replay_latest.json` summary generated_at=**2026-12-15T05:47:18**、date=12-14、n_instructions_with_archetype=15、n_cf_entered=3、n_actually_executed=2、actual_net_sum=13.66、cf_net_sum=165.11；summary.v2 paired **n=2**、ruler_license.verdict_eligible=**false** ⇒ 仪器/幂等/单文件原子自然 tick 已验，但**经济裁决样本不足**。standalone v2_latest 顶层是历史聚合 n=412，不得冒充当日裁决。
+- **EOD 已自然结算**：`data/shadow/eod_depth_gate_report_latest.json` generated_at=2026-12-15T06:30:02、newly_settled=3、verdict=**GATE_NOT_WORTH**；与既有 KILLED 路径一致，不复活硬闸。
+- **error_alert 自然健康 tick**：`logs/error_alert.log` 20:01:09 carrier rc=0，19:46 窗 ERROR/CRITICAL 0 条 < 阈值 1；健康路径静默，无新增推送。
+- **推送状态勘误**：§11 代码已 push，`1708ad116` 在 `origin/main`；「本批仍未激活/未推送」中「未推送」作废，**runner 激活门仍 open**（due-surface/whitelist/spec 完整性未批）。
+- **现役进程**：MainPID **1024613**（12-15 19:58:04 CST，RFC-227/228 棘轮整改重启，冒烟 8/8）；G-02 历史注保留：当时 752511，12-13 09:09:18 自愈（非本批次动作）。
+
+**凭据**：本节＋handoff 12-15 条目；cf/EOD/error_alert 产物路径如上。
+**验证**：只读 JSON/log；`git rev-list --left-right --count HEAD...origin/main` 在 push 后复核；未跑生产 execute、未激活 runner。
+**未验证**：runner execute 自然失败；Hermes outage 真实注入；全仓 12k；经济收益；DA prompt 压缩/挑战者条件化/核心重构仍另批。最后更新：2026-12-15。

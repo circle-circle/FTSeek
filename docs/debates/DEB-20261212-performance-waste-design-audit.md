@@ -438,3 +438,39 @@ PY
 
 - **回滚**：B3 观测＝git revert 04687451d＋重启（纯日志无行为）；breaker＝`FUTU_DAILY_K_QUOTA_BREAKER=0`＋重启＋冒烟；sidecar＝`DAILY_KLINE_DELTA_SIDECAR=0`＋重启＋冒烟。
 - **B5 注**：本批代码 commit **04687451d**（未 push）；cf6701c30 仍未 push。最后更新：2026-12-12。
+
+## 17. 12-15 完整 RTH 终验（勘误＋预注册判定树读数）
+
+> 本节更新 §16.3「周一 RTH 自然窗未验证」状态；**不改写 §16.2 预注册判据**。验收窗＝CST 2026-12-14 22:30:00 → 2026-12-15 05:00:00（ET 12-14 完整 RTH）。证据日志：`/tmp/full_rth_acceptance_20261215.log`、`/tmp/final_review_evidence_20261215.log`。
+
+### 17.1 实测读数
+
+| 指标 | 读数 | 边界 |
+|---|---:|---|
+| quota_breaker_open / fallback / probe | **43 / 55 / 43** | 结构性饥饿仍在，不能写成额度已恢复 |
+| 恢复探测成功 / 显式恢复探测失败 | **9 / 0** | 9 次成功解除冷却；但同窗仍 43 open/55 fallback。`outcome="quota"` 会重开 breaker 并记 `quota_breaker_open`，不记「恢复探测失败」，故显式失败 0 ≠ 所有探测均成功 |
+| auto_execute | n=9，[13.4, 6.9, 13.9, 18.9, 13.2, 5.6, 13.5, 34.7, 13.4]；min 5.6 / p50 13.4 / max 34.7s；**≥400s=0** | 前窗 12-11 独立复测 n=3、max 400.1s；长尾消除支持，但非受控 A/B |
+| 报价过龄 | **7**，全 US.HWM，均 skip-retry | 前窗 12-11 独立复测 **6**；**未下降**，不得宣称预注册「报价过龄数下降」分支成立 |
+| PLAYBOOK_SIM 入场 | 12-09=13 / 12-10=6 / 12-11=3 / **12-14=15** | 跨日差值非受控增量；15 相对 12-09 的 13 不构成异常增量证据 |
+| GC WARNING | **2**：22:45:06 1139ms gen0；23:01:21 **10038ms gen1** | P5 内存帽未裁；不得把 10s 直接归因 sidecar 或宣称历史 GC 问题已消除 |
+| sidecar parity | **PARITY_OK** symbols=812 gen=7 shards=60 bytes=2297970 diff=0 missing=0 | 完整性前提成立，无需隔离 |
+| delta 自然样本 | 06:26 gen4 bytes=36274；06:32 gen5 bytes=42275；19:58:22 启动水合 811 只 | 盘后/启动证据；不得过度宣称 RTH parent 快进时延或长期 GC |
+
+### 17.2 预注册判定树适用
+
+- **分支①（完整性破前提→隔离）不触发**：§16.4 活体逐值核对 PARITY_OK，base sha/diff/missing 均通过。
+- **分支②（逐值一致 ∧ 报价过龄下降 ∧ 入场增量→归因 breaker）不成立**：报价过龄 7 vs 前窗 6，未下降；不能把跨日入场差值全部归因 breaker。
+- **分支③（入场增量异常 ∧ 过龄不降→冻结另查）不轻率触发**：15 笔相对 12-09 的 13 笔不构成异常增量证据；跨日市场/供给差异未控制，结论＝归因不干净、继续观察，而非已证机制不符。
+- **分支④（GC/内存恶化 ∧ delta 快进字节异常→sidecar 嫌疑）不成立**：delta 快进字节 36–42KB 属小量，GC 10.038s 不能直接归因 sidecar；P5 内存帽/并发闸仍另裁。
+
+### 17.3 勘误与状态同步
+
+- **B5 陈旧文本作废**：`cf6701c30` / `04687451d` 已在 `origin/main`（12-14 复核 main==origin/main=1708ad116，0/0）；§16.4 末尾「未 push」是历史读数，不再继承。
+- **额度探测勘误**：DEB-20261214 §11 初验「额度恢复探测未成功」仅覆盖首 26 分钟；完整 RTH 窗内「恢复探测成功」=9、显式「恢复探测失败」=0。正确表述＝9 次成功解除冷却，但结构性饥饿未根治，不能写成额度已恢复。
+- **经济收益未证**：cf 12-14 paired n=2、verdict_eligible=false；EOD GATE_NOT_WORTH；不得以执行尾延下降替代经济裁决。
+
+### 17.4 凭据 / 验证 / 未验证
+
+- **凭据**：本节＋handoff 12-15 条目；代码棘轮整改 `031334fbc`（pipeline 3698≤3700）；当前 MainPID **1024613**（12-15 19:58:04 CST，冒烟 8/8）。
+- **验证**：`PYTHONPATH=. ./venv/bin/python -m pytest tests/test_exit_external_close_ack.py tests/test_pipeline_size_ratchet.py tests/test_daily_kline_quota_breaker.py tests/test_daily_kline_delta.py -q` → 35P；§16.4 parity 命令复跑 → PARITY_OK；RTH 日志按时间戳锚定统计（避免 traceback 续行误计）；SQL 一律 `mode=ro`。
+- **未验证**：全仓 12k；长期 GC/内存趋势；P5 内存帽；额度结构性饥饿/RFC-226；经济收益；受控 breaker 单变量 A/B。最后更新：2026-12-15。
