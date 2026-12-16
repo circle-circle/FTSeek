@@ -86,6 +86,12 @@
 
 - 2026-11-30 及以前流水已原样移至 `docs/archive/handoff-archive-2026-11.md`；本文件只保留现役队列与 2026-12 起流水。
 
+## 2026-12-16 · 【用户「按照建议执行，并落地根治方案」】VIX CBOE 日频真值与共享冷却上线
+
+- **凭据**：4 个 app 文件（`vix_monitor.py`、新 `cboe_series.py`、`vix_estimator.py`、`market_env_truth.py`）＋5 个 VIX 测试文件；同步 DEB-20261211 §7、RFC-190 §17 与本交接，提交 SHA 以本分支 `git log -1` 为准、未 push。盘前/盘中 VIXY-first 不变，日频段 CBOE→FRED；主链/估计共享 1h 成功缓存与失败冷却，全栈按源每小时限频。资本流/隔夜报告等 WIP 未卷入。回滚=`.env.us` 写 `VIX_CBOE_DAILY_ENABLED=0`＋重启＋冒烟。
+- **验证**：VIX/消费方/启动冒烟契约 **218P**（`/tmp/vix_cboe_final_regression_20261216.log`）；全棘轮 43P/1F（`/tmp/vix_cboe_final_ratchets_20261216.log`），唯一 `except:pass 930→931` 与干净 HEAD `c171993af` 实测 931 相同，本批净增 0、未抬基线。真实 CBOE 探针 24.61/as_of12-14/0.14s 且禁 FRED 通过。09:36:40 重启 MainPID **1123897**，启动冒烟 **8/8**（`/tmp/vix_cboe_restart_smoke_20261216.log`）；生产缓存 `source=cboe_daily`、`prev_truth_source=cboe_daily`，09:41:58 下一自然刷新仍一致，重启段 ERROR/FRED/CBOE 失败/Traceback/CRITICAL=0，META LONG2 与 556 BOOKED 不变。
+- **未验证**：FRED 与 CBOE 历史全量 parity（FRED 独立请求 30s 超时，仅最新一点同值）；CBOE 真实断供的 FRED 自然降级（故障注入已验）、长期日更、全仓 12k 与经济收益。未改阈值、交易/仓位/止损、四锁或 REAL 授权。
+
 ## 2026-12-16 · 【用户「授权重启生效」】工程修复授权激活
 
 - **凭据**：前置核7源码精确路径/MD5与已验批一致，非BOOKED=0、META LONG2；获用户新的明确授权后执行`systemctl restart ftseek-us`，**MainPID1098258**（05:49:25 CST）。用户仅本次选择跳过L3扫描，不提交/推送；此前权限拒绝未被绕过。源码未再修改，仅同步4份既有治理文档：DEB-20261214 §13.4、RFC-227 §15、RFC-228 §12、本交接。

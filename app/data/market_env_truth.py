@@ -48,6 +48,7 @@ LEDGER_MAX_AGE_HOURS = 30.0
 # VIX 取数口径词表 (与各生产者的 source 字段逐字对齐; 新增来源必须在此登记,
 # 否则 label 会是"未知口径" —— 那本身就是需要被看见的状态, 不静默成"现货")。
 _CALIBER = {
+    "cboe_daily": "CBOE 官方 VIX 现货收盘",
     "fred": "FRED VIXCLS 现货收盘",
     "alphavantage": "AlphaVantage ^VIX 现货",
     "yahoo_fallback": "Yahoo ^VIX 现货",
@@ -55,6 +56,7 @@ _CALIBER = {
     "vixy_proxy_live": "VIXY×0.85 期货代理",
 }
 _SHORT = {
+    "cboe_daily": "现货收盘",
     "fred": "现货收盘",
     "alphavantage": "现货",
     "yahoo_fallback": "现货",

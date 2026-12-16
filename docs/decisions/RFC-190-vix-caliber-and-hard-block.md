@@ -274,3 +274,15 @@ DEB §59 的 FRED 最近有效观测、全源 as-of、同日利差、动态经�
 ## 15. 第十轮（2026-12-12）：级别告警防抖 + 口径透传（推送侧，零口径变更）
 
 FRED 恢复可达后真值 26.23（WARNING）与 VIXY 代理 18.13（NORMAL）因 FRED 间歇超时交替胜出，旧"级别跳变立即推 + NORMAL 重新武装"冷却被抖动击穿 ⇒ 一夜 8 条轰炸。用户裁「要动手」批 A+D：per-level 24h 冷却（短暂反向级别不重置，新级别仍即时）+ 告警附 source/as_of。契约测试重写（旧 NORMAL-rearm 契约即病灶）。完整实证/取舍/回滚见 `docs/debates/DEB-20261212-vix-alert-flap-dedup.md`。取数/源序/阈值/守卫未动；backwardation 代理低估与 T-2 滞后仍属本 RFC 既有议题留观。VIX 十文件 123P。**已部署并抖动自然窗复核通过**（09:29 CST MainPID 646275 冒烟 8/8；10:06 病灶序列 WARNING→NORMAL→WARNING 原样复现，推送 0）。
+
+## 16. 第十一轮复核（2026-12-16）：FRED 主链超时与 CBOE 替代候选（仅提案）
+
+`VIXMonitorLoop` 盘后 FRED-first 主链未共享 `_live_estimate` 的 1h 失败冷却，备用源成功后总退避又复位，造成 5min 重试、同轮双请求与间歇成功后的重复全栈；但备用源有效，不是全源失效或线程崩溃。公共源实测 FRED 9.07s 贴近超时且另次 30s 超时，CBOE 0.24s，Yahoo 429；CBOE/FRED 最新一点均为 2026-12-14=24.61，历史全量等价未验。
+
+待裁分两批：**A** 主链与估计共享 FRED 缓存/冷却，零口径变化；**B** CBOE 官方日线影子后换源，FRED 留备用，另签 parity/as_of/降级/告警判据与回滚。B 仍受 §7「换源=改门」约束，A 不自动授权 B。完整证据与测试边界见 `docs/debates/DEB-20261211-vix-fetch-frequency-and-log-dedup.md` §6。本轮零生产改动、零重启。
+
+## 17. 第十二轮（2026-12-16）：A+B 根治方案已批准并激活
+
+用户裁「按照建议执行，并落地根治方案」。CBOE 官方日线已接为日频真值首选、FRED 留备用；主链与实时估计共享 1h 成功缓存/失败冷却，全栈按源每小时限频。盘前/盘中 VIXY-first、阈值、fail-close 与交易逻辑不变；`estimate.prev_truth_source` 和 `cboe_daily` 口径词表已透传。回滚=`VIX_CBOE_DAILY_ENABLED=0`＋重启＋冒烟。
+
+激活 MainPID **1123897**（09:36:40 CST），启动冒烟 **8/8**；生产缓存 `24.61/cboe_daily/as_of=2026-12-14`，重启段 FRED/CBOE 失败与 Traceback 均 0。VIX/消费方/冒烟契约 **218P**；全棘轮 43P/1F，唯一红与干净 HEAD 的 931>930 逐字同因，本批净增 0。完整实现、回滚和未验证边界见 DEB §7；历史全量 parity、CBOE 真实断供自然降级、长期日更与经济收益不宣称已验。

@@ -122,6 +122,7 @@ def producers(monkeypatch, tmp_path, _phase):
     monkeypatch.setattr(vm, "CACHE_FILE", tmp_path / "vix_data.json")   # 禁写生产 data/
     _vm = vm.VIXMonitor()
     monkeypatch.setattr(_vm, "_fetch_vix_finnhub", lambda: _SENTINEL_PROXY)
+    monkeypatch.setattr(_vm, "_fetch_vix_cboe", lambda: None)  # 本契约专测 FRED 备用日频腿
     monkeypatch.setattr(_vm, "_fetch_vix_fred", lambda: _SENTINEL_FRED)
     monkeypatch.setattr(_vm, "_fetch_vix_alphavantage", lambda: None)
     monkeypatch.setattr(_vm, "_fetch_vix_fallback", lambda: None)

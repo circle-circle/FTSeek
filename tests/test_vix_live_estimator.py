@@ -40,10 +40,16 @@ def test_jump_is_upside_only_and_thresholded():
 
 
 def _monitor(monkeypatch, tmp_path, *, prev_truth, prev_close, live, as_of=None):
+    monkeypatch.setattr(vm, "CACHE_FILE", tmp_path / "vix_cache.json")
     m = vm.VIXMonitor()
     monkeypatch.setattr(m, "get_vix", lambda: 28.5)          # 级别用真值 28.5 (HIGH)
-    monkeypatch.setattr(m, "_fetch_vix_fred", lambda: prev_truth)
-    m._last_as_of = as_of
+
+    def _anchor():
+        m._last_as_of = as_of
+        m._last_daily_truth_source = "cboe_daily"
+        return prev_truth
+
+    monkeypatch.setattr(m, "_get_daily_truth_anchor", _anchor)
     monkeypatch.setattr("app.data.vix_source.fetch_vixy_quote_via_opend",
                         lambda *a, **k: {"last": live, "pre_price": None, "prev_close": prev_close})
     monkeypatch.setattr(vm, "VIX_JUMP_STATE_PATH", tmp_path / "jump_state.json")
@@ -59,6 +65,8 @@ def test_level_semantics_unchanged_and_estimate_attached(monkeypatch, tmp_path):
     assert r["vix"] == 28.5
     assert r["estimate"]["est"] == pytest.approx(21.0 * (1 + 2 * (27 / 21 - 1)), abs=0.05)
     assert r["estimate"]["change_pct"] > 25
+    assert r["estimate"]["prev_truth_source"] == "cboe_daily"
+    assert "[cboe_daily]" in r["estimate"]["line"]
     assert "jump" in r and "跳变" in r["jump"]["message"]
 
 
@@ -78,10 +86,16 @@ def test_stale_anchor_suppresses_jump(monkeypatch, tmp_path):
 
 
 def test_no_quote_means_no_estimate_and_no_jump(monkeypatch, tmp_path):
+    monkeypatch.setattr(vm, "CACHE_FILE", tmp_path / "vix_cache.json")
     m = vm.VIXMonitor()
     monkeypatch.setattr(m, "get_vix", lambda: 22.0)
-    monkeypatch.setattr(m, "_fetch_vix_fred", lambda: 21.0)
-    m._last_as_of = datetime.now().date().isoformat()
+
+    def _anchor():
+        m._last_as_of = datetime.now().date().isoformat()
+        m._last_daily_truth_source = "cboe_daily"
+        return 21.0
+
+    monkeypatch.setattr(m, "_get_daily_truth_anchor", _anchor)
     monkeypatch.setattr("app.data.vix_source.fetch_vixy_quote_via_opend", lambda *a, **k: None)
     monkeypatch.setattr(vm, "VIX_JUMP_STATE_PATH", tmp_path / "s.json")
     r = m.check_vix_level()

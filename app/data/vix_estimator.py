@@ -78,10 +78,12 @@ def is_jump(prev_truth: Optional[float], est: Optional[float],
 
 def describe(prev_truth: Optional[float], prev_as_of: Optional[str],
              vixy_prev_close: Optional[float], vixy_live: Optional[float],
-             est: Optional[float], beta: float = BETA_DEFAULT) -> str:
+             est: Optional[float], beta: float = BETA_DEFAULT,
+             prev_source: Optional[str] = None) -> str:
     if est is None:
         return "VIX 实时估计: N/A (缺 T-1 真值或 VIXY 报价)"
     pct = change_pct(prev_truth, est)
     ret = (vixy_live / vixy_prev_close - 1.0) * 100 if vixy_prev_close else 0.0
-    return (f"VIX 实时估计 {est:.2f} (T-1 真值 {float(prev_truth):.2f}@{prev_as_of or '?'} "
+    source = f"[{prev_source}]" if prev_source else ""
+    return (f"VIX 实时估计 {est:.2f} (T-1 真值 {float(prev_truth):.2f}@{prev_as_of or '?'}{source} "
             f"× (1+{beta:.1f}×VIXY {ret:+.1f}%) = {pct:+.0f}%; 非今日成交真值)")

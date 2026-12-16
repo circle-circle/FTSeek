@@ -4,6 +4,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 import requests
 
+from app.data.cboe_series import latest_valid_close
 from app.data.fred_series import latest_valid_observation
 
 
@@ -38,6 +39,32 @@ def _monitor():
 ])
 def test_latest_valid_fred_observation(csv_text, expected):
     assert latest_valid_observation(csv_text) == expected
+
+
+@pytest.mark.parametrize("csv_text,expected", [
+    ("DATE,OPEN,HIGH,LOW,CLOSE\n12/10/2026,21,26,19,26.23\n12/11/2026,27,28,22,23.25\n",
+     ("2026-12-11", 23.25)),
+    # 最新坏行不得拖垮整条腿, 继续向前找有效收盘。
+    ("DATE,OPEN,HIGH,LOW,CLOSE\n12/10/2026,21,26,19,26.23\n12/11/2026,27,28,22,nan\n",
+     ("2026-12-10", 26.23)),
+    ("DATE,OPEN,HIGH,LOW,CLOSE\n12/11/2026,27,28,22,-1\n", (None, None)),
+    ("", (None, None)),
+])
+def test_latest_valid_cboe_close(csv_text, expected):
+    assert latest_valid_close(csv_text) == expected
+
+
+def test_vix_monitor_cboe_records_actual_observation_date(monkeypatch):
+    from app.risk import vix_monitor as vm
+
+    monitor = _monitor()
+    monitor._daily_fail_streaks = {}
+    monitor._daily_last_stack_at = {}
+    body = "DATE,OPEN,HIGH,LOW,CLOSE\n12/14/2026,22,25,21,24.61\n"
+    monkeypatch.setattr(vm.requests, "get", lambda *args, **kwargs: _Response(body))
+    assert monitor._fetch_vix_cboe() == pytest.approx(24.61)
+    assert monitor._last_as_of == "2026-12-14"
+    assert monitor._daily_fail_streaks["cboe_daily"] == 0
 
 
 def test_alphavantage_fred_uses_last_valid_observation(monkeypatch):

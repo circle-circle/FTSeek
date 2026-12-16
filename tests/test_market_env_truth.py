@@ -7,7 +7,6 @@
 """
 import json
 import os
-import threading
 import time
 
 import pytest
@@ -88,6 +87,9 @@ def test_unknown_source_is_named_not_silently_spot():
     assert met.caliber_label("brand_new_source") == "未知口径(brand_new_source)"
     assert met.caliber_short(None) == "未知"
     assert met.caliber_short("fred") == "现货收盘"
+    assert met.caliber_label("cboe_daily") == "CBOE 官方 VIX 现货收盘"
+    assert met.caliber_short("cboe_daily") == "现货收盘"
+    assert not met.is_proxy_source("cboe_daily")
     assert met.caliber_short("finnhub_vixy_proxy") == "代理"
 
 
@@ -111,23 +113,20 @@ def test_vix_cache_records_observation_date(monkeypatch):
 
     monkeypatch.setattr(vm.requests, "get", lambda *a, **k: _Resp())
 
-    # 绕过 __init__ (它会读写生产缓存文件): 只测取数 + 落缓存逻辑
-    m = vm.VIXMonitor.__new__(vm.VIXMonitor)
-    m._cache = {}
-    m._cache_lock = threading.Lock()
-    m._consecutive_failures = 0
-    m._next_retry_at = 0.0
-    m._last_success_time = 0.0
-    m._last_as_of = None
-    m.api_key = ""
+    # 绕过磁盘缓存; CBOE 显式失败以验证 FRED 备用腿和实际 source/as_of。
+    monkeypatch.setattr(vm.VIXMonitor, "_load_cache", lambda self: {})
+    m = vm.VIXMonitor()
     captured = {}
     m._save_cache = lambda data: captured.update(data)
 
-    # 强制走 fred_first: 视为非代理窗口; 代理腿返回 None
+    monkeypatch.setattr(m, "_fetch_vix_cboe", lambda: None)
+    monkeypatch.setenv(vm.CBOE_DAILY_ENV_FLAG, "1")
+
+    # 强制走 daily_truth_first: 视为非代理窗口; 代理腿返回 None
     monkeypatch.setattr("app.core.scheduler_triggers.get_market_phase", lambda: "OVERNIGHT")
     monkeypatch.setattr(m, "_fetch_vix_finnhub", lambda: None)
 
     assert m.get_vix() == pytest.approx(25.64)   # '.' 行被跳过, 取最近有效观测
     assert captured["source"] == "fred"
     assert captured["as_of"] == "2026-11-06"
-    assert captured["source_chain"] == "fred_first"
+    assert captured["source_chain"] == "daily_truth_first"

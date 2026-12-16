@@ -2,7 +2,7 @@
 VIX 指数监控模块 - FTSeek-US
 
 功能:
-- 获取 VIX 恐慌指数实时数据 (FRED / AlphaVantage API)
+- 获取 VIX 恐慌指数数据 (CBOE 官方日线 / FRED / 实时代理 / AlphaVantage / Yahoo)
 - VIX 预警阈值从 voting_config.py 统一读取
 - 缓存数据避免 API 超限
 - 指数退避: API 连续失败后自动延长重试间隔
@@ -51,11 +51,13 @@ CACHE_FILE = CACHE_DIR / "vix_data.json"
 CACHE_TTL_SECONDS = 180
 CACHE_MAX_AGE_SECONDS = 3600  # P0 修复 (2026-05-11): 硬超时 1 小时，超时后返回 None 触发降级
 
-# FRED T-1 锚缓存 (2026-12-11): VIXCLS 是日频序列, _live_estimate 原每 5min 直打
-# FRED (本机不可达时每次 10s 超时×2/轮)。照 market_state.VIX_DAILY_CACHE_TTL_S
-# 先例按 1h 槽位缓存; 失败也冷却 1h 再试。口径不变 (同值同 as_of), 只降取数频率。
-FRED_ANCHOR_TTL_S = 3600
-FRED_ANCHOR_RETRY_S = 3600
+# CBOE/FRED 日频真值共享槽位 (2026-12-16): 主链与 _live_estimate 复用同一次
+# 取数; CBOE 官方日线为首选, FRED 留作备用。失败冷却覆盖整条日频链, 不再
+# 因备用代理成功而在下一 5min 周期重打日频源。口径仍为现货收盘 + as_of。
+DAILY_TRUTH_TTL_S = 3600
+DAILY_TRUTH_RETRY_S = 3600
+DAILY_FETCH_STACK_INTERVAL_S = 3600  # 间歇成功不得让全栈每小时重复刷多次
+CBOE_DAILY_ENV_FLAG = "VIX_CBOE_DAILY_ENABLED"  # =0 回滚为 FRED 日频首选
 
 # 跳变告警的"今日已告警"状态 (落盘, 重启不重复刷)
 VIX_JUMP_STATE_PATH = Path(__file__).resolve().parents[2] / "data" / "vix_cache" / "vix_jump_state.json"
@@ -70,11 +72,13 @@ class VIXMonitor:
     """
     VIX 指数监控器
 
-    数据源优先级 (2026-09-14 更正; 原文只列 FRED/AV/Yahoo, 漏了 VIXY 且未写窗口):
+    数据源优先级 (2026-12-16: CBOE 官方日线上线, FRED 留备用):
       代理窗口 (盘前/交易时段, 判据 app/data/vix_source.py::is_vixy_proxy_window):
-        1. Finnhub VIXY 实时代理 (VIXY×0.85)  2. FRED CSV  3. AlphaVantage  4. Yahoo
-      其余时段 (盘后/隔夜/周末): 1. FRED CSV  2. AlphaVantage  3. Finnhub VIXY  4. Yahoo
-      全失败 → None (fail-close, 消费方各自降级; 见 CACHE_MAX_AGE_SECONDS 注释)
+        1. Finnhub VIXY 实时代理 (VIXY×0.85)  2. CBOE 日线  3. FRED CSV
+        4. AlphaVantage  5. Yahoo
+      其余时段 (盘后/隔夜/周末): 1. CBOE 日线  2. FRED CSV  3. AlphaVantage
+        4. Finnhub VIXY  5. Yahoo
+      CBOE/FRED 共用 1h 成功槽位与失败冷却; 全失败 → None (fail-close, 消费方各自降级)
     """
 
     def __init__(self, api_key: str = None):
@@ -84,11 +88,14 @@ class VIXMonitor:
         self._consecutive_failures = 0
         self._next_retry_at = 0.0
         self._last_success_time = 0.0
-        # FRED 失败栈降噪 (2026-12-11): 首次失败带全栈, 连续失败只留单行 WARNING
-        self._fred_fail_streak = 0
-        # FRED T-1 锚 1h 槽位 (value, as_of, fetched_at); 失败冷却见 _get_fred_anchor
-        self._fred_anchor = None
-        self._fred_anchor_retry_at = 0.0
+        # 日频源失败栈按时间窗限频: 每源每小时首次 WARNING 带栈, 其余 INFO 单行。
+        # 成功只清零连续次数, 不清零上次全栈时刻 (防间歇成功重置降噪)。
+        self._daily_fail_streaks: Dict[str, int] = {}
+        self._daily_last_stack_at: Dict[str, float] = {}
+        # 日频真值共享槽位 (value, as_of, fetched_at, source); 主链/估计单飞复用。
+        self._daily_truth_anchor = None
+        self._daily_truth_retry_at = 0.0
+        self._last_daily_truth_source = None
         # 观测日 (RFC-190 第三轮): 缓存里的 timestamp 是"写入时刻", 不是"数据观测日"。
         #   FRED VIXCLS 日频, 写入时刻可以是 T-2 收盘之后 ⇒ 读数面只有 timestamp
         #   时无法标注 as-of。这里记录**数据本身的日期**, 取不到则 None (不猜)。
@@ -188,29 +195,29 @@ class VIXMonitor:
         from app.data.vix_source import is_vixy_proxy_window
         phase = get_market_phase()
 
-        # 两种尝试顺序 (首个非 None 者胜) — 顺序由单一判据决定, 不再各写一份 if/else
-        # 2026-09-24: (名称, 函数) 对 — source 字段从常数串改为记录**实际胜出源**,
-        # 否则缓存里分不清 FRED 日频真值 vs VIXY×0.85 代理 (台账遗留 P1)。
+        # 两种尝试顺序 (首个非 None 者胜) — 顺序由单一判据决定, 不再各写一份 if/else。
+        # daily_truth 内部为 CBOE→FRED, 且主链/_live_estimate 共用 1h 槽位与失败冷却。
+        # source 字段记录实际胜出源, 不用 daily_truth 聚合名掩盖 CBOE/FRED 口径。
         _vixy_first = (
             ("finnhub_vixy_proxy", self._fetch_vix_finnhub),  # VIXY 实时代理 (×0.85 单一真源)
-            ("fred", self._fetch_vix_fred),                    # FRED 日频 fallback
+            ("daily_truth", self._get_daily_truth_anchor),     # CBOE 官方日线 → FRED 备用
             ("alphavantage", self._fetch_vix_alphavantage),
             ("yahoo_fallback", self._fetch_vix_fallback),      # Yahoo ^VIX (最后兜底, 失败返回 None)
         )
-        _fred_first = (
-            ("fred", self._fetch_vix_fred),           # FRED 日频 (T-1 收盘, 盘后/隔夜/周末此刻是真值)
+        _daily_first = (
+            ("daily_truth", self._get_daily_truth_anchor),     # 盘后/隔夜/周末现货收盘优先
             ("alphavantage", self._fetch_vix_alphavantage),
             ("finnhub_vixy_proxy", self._fetch_vix_finnhub),
             ("yahoo_fallback", self._fetch_vix_fallback),
         )
-        _order = _vixy_first if is_vixy_proxy_window(phase) else _fred_first
+        _order = _vixy_first if is_vixy_proxy_window(phase) else _daily_first
         vix = None
         _src_name = None
         self._last_as_of = None  # 每次取数重置: 不得把上一次源的数据日期带给出价者
         for _name, _fetch in _order:
             vix = _fetch()
             if vix is not None:
-                _src_name = _name
+                _src_name = self._last_daily_truth_source if _name == "daily_truth" else _name
                 break
 
         if vix:
@@ -220,7 +227,7 @@ class VIXMonitor:
                     "vix": vix,
                     "timestamp": time.time(),
                     "source": _src_name or "unknown",
-                    "source_chain": "vixy_first" if _order is _vixy_first else "fred_first",
+                    "source_chain": "vixy_first" if _order is _vixy_first else "daily_truth_first",
                     # 观测日 (RFC-190 第三轮): FRED → CSV 首列日期; 代理/实时源无
                     # 可核观测日 → None。读数面据此写 "as of 未知", 不拿写入时刻冒充。
                     "as_of": self._last_as_of,
@@ -231,8 +238,41 @@ class VIXMonitor:
 
         return vix
 
+    def _mark_daily_source_success(self, source: str) -> None:
+        self._daily_fail_streaks[source] = 0
+
+    def _log_daily_source_failure(self, source: str, error: Exception) -> None:
+        """失败始终可见; 全栈每源每小时最多一次, 不被间歇成功重新武装。"""
+        streak = self._daily_fail_streaks.get(source, 0) + 1
+        self._daily_fail_streaks[source] = streak
+        now = time.time()
+        last_stack = self._daily_last_stack_at.get(source)
+        label = "CBOE" if source == "cboe_daily" else "FRED"
+        if last_stack is None or now - last_stack >= DAILY_FETCH_STACK_INTERVAL_S:
+            logger.warning("%s VIX 获取失败: %s", label, error, exc_info=True)
+            self._daily_last_stack_at[source] = now
+        else:
+            logger.info("%s VIX 获取失败 (连续第%d次，全栈每小时限频): %s",
+                        label, streak, error)
+
+    def _fetch_vix_cboe(self) -> Optional[float]:
+        """CBOE 官方 VIX 日线收盘; 返回最新有效值并保留观测日。"""
+        try:
+            from app.data.cboe_series import CBOE_VIX_HISTORY_URL, latest_valid_close
+            resp = requests.get(CBOE_VIX_HISTORY_URL, timeout=10)
+            resp.raise_for_status()
+            as_of, vix = latest_valid_close(resp.text)
+            if as_of is not None and vix is not None:
+                self._mark_daily_source_success("cboe_daily")
+                self._last_as_of = as_of
+                logger.debug("VIX (CBOE daily): %.2f (as of %s)", vix, as_of)
+                return vix
+        except Exception as e:
+            self._log_daily_source_failure("cboe_daily", e)
+        return None
+
     def _fetch_vix_fred(self) -> Optional[float]:
-        """从 FRED CSV API 获取 VIX (主数据源, 免费无频率限制)
+        """从 FRED CSV API 获取 VIX (CBOE 的备用日频源, 免费无频率限制)
 
         2026-11-09 (RFC-190 第三轮): 同时记录**观测日** (CSV 首列), 并跳过
         FRED 用 '.' 占位的行 (假期/当日未发布)。修前 `lines[-1]` 直接 float(),
@@ -245,44 +285,48 @@ class VIXMonitor:
             from app.data.fred_series import latest_valid_observation
             as_of, vix = latest_valid_observation(resp.text)
             if as_of is not None and vix is not None and vix > 0:
-                self._fred_fail_streak = 0
+                self._mark_daily_source_success("fred")
                 self._last_as_of = as_of
                 logger.debug("VIX (FRED): %.2f (as of %s)", vix, self._last_as_of)
                 return vix
         except Exception as e:
-            # 首次 WARNING 带栈；连续重复用 INFO+streak 保持可见，避免重复全栈，
-            # 同时满足 W6「except 内 warning/error/critical 必须带栈」契约。
-            self._fred_fail_streak += 1
-            if self._fred_fail_streak == 1:
-                logger.warning("FRED VIX 获取失败: %s", e, exc_info=True)
-            else:
-                logger.info("FRED VIX 获取失败 (连续第%d次，首警已带栈): %s",
-                            self._fred_fail_streak, e)
+            self._log_daily_source_failure("fred", e)
         return None
 
-    def _get_fred_anchor(self) -> Optional[float]:
-        """_live_estimate 专用 FRED T-1 锚: 1h 槽位缓存 + 失败冷却 1h。
+    def _get_daily_truth_anchor(self) -> Optional[float]:
+        """CBOE→FRED 日频真值: 主链/实时估计共享 1h 槽位与失败冷却。
 
-        日频序列每 5min 重取无信息增量; 缓存命中/失败都如实返回 (不拿陈旧值
-        冒充新锚, 不兜底)。get_vix 主链与 get_term_structure 不走本槽位。
+        日频序列每 5min 重取无信息增量。成功值连同 source/as_of 一起复用; 两条
+        日频腿都失败后冷却 1h, 主链可继续走既有代理/现货备用源。过期值不冒充
+        新锚, 不用本地 market_env 账本兜底。``VIX_CBOE_DAILY_ENABLED=0`` 可回滚
+        为仅 FRED 日频链。
         """
         now = time.time()
-        if self._fred_anchor is not None:
-            value, as_of, fetched_at = self._fred_anchor
-            if now - fetched_at < FRED_ANCHOR_TTL_S:
+        if self._daily_truth_anchor is not None:
+            value, as_of, fetched_at, source = self._daily_truth_anchor
+            if now - fetched_at < DAILY_TRUTH_TTL_S:
                 self._last_as_of = as_of
+                self._last_daily_truth_source = source
                 return value
-        if now < self._fred_anchor_retry_at:
-            logger.debug("[VIX] FRED 锚失败冷却中 (%.0fs 后重试)",
-                         self._fred_anchor_retry_at - now)
+        if now < self._daily_truth_retry_at:
+            logger.debug("[VIX] 日频真值失败冷却中 (%.0fs 后重试)",
+                         self._daily_truth_retry_at - now)
             return None
-        value = self._fetch_vix_fred()
-        if value is not None:
-            self._fred_anchor = (value, self._last_as_of, now)
-            self._fred_anchor_retry_at = 0.0
-        else:
-            self._fred_anchor_retry_at = now + FRED_ANCHOR_RETRY_S
-        return value
+
+        sources = []
+        if os.getenv(CBOE_DAILY_ENV_FLAG, "1") != "0":
+            sources.append(("cboe_daily", self._fetch_vix_cboe))
+        sources.append(("fred", self._fetch_vix_fred))
+        for source, fetch in sources:
+            self._last_as_of = None  # 前一条腿失败时不得把其日期带给下一条腿
+            value = fetch()
+            if value is not None:
+                self._daily_truth_anchor = (value, self._last_as_of, now, source)
+                self._daily_truth_retry_at = 0.0
+                self._last_daily_truth_source = source
+                return value
+        self._daily_truth_retry_at = now + DAILY_TRUTH_RETRY_S
+        return None
 
     def _fetch_vix_alphavantage(self) -> Optional[float]:
         if not self.api_key:
@@ -455,22 +499,26 @@ class VIXMonitor:
         任何一环缺失 ⇒ est=None, 不猜测、不影响既有告警。
         """
         info = {"est": None, "prev_truth": None, "prev_as_of": None,
-                "vixy_prev_close": None, "vixy_live": None, "change_pct": None}
+                "prev_truth_source": None, "vixy_prev_close": None,
+                "vixy_live": None, "change_pct": None}
         try:
             from app.data.vix_source import fetch_vixy_quote_via_opend, live_vixy_price
             from app.data.vix_estimator import estimate_level, change_pct, describe
-            prev_truth = self._get_fred_anchor()
-            prev_as_of = getattr(self, "_last_as_of", None)
+            prev_truth = self._get_daily_truth_anchor()
+            prev_as_of = getattr(self, "_last_as_of", None) if prev_truth is not None else None
+            prev_source = self._last_daily_truth_source if prev_truth is not None else None
             quote = fetch_vixy_quote_via_opend()
             live = live_vixy_price(quote)
             prev_close = (quote or {}).get("prev_close")
             est = estimate_level(prev_truth, prev_close, live)
             info.update({
                 "est": est, "prev_truth": prev_truth, "prev_as_of": prev_as_of,
+                "prev_truth_source": prev_source,
                 "vixy_prev_close": prev_close, "vixy_live": live,
                 "change_pct": change_pct(prev_truth, est),
             })
-            info["line"] = describe(prev_truth, prev_as_of, prev_close, live, est)
+            info["line"] = describe(prev_truth, prev_as_of, prev_close, live, est,
+                                    prev_source=prev_source)
         except Exception as _e:
             logger.warning("[VIX] 实时估计失败 (不参与判定): %s", _e)
         return info
@@ -515,7 +563,8 @@ class VIXMonitor:
         """对外入口: 级别判定 (真值) + 实时估计 + 跳变告警标记。
 
         级别语义逐字不变; 新增字段对下游是纯加法:
-          - `estimate`: {est, prev_truth, prev_as_of, vixy_prev_close, vixy_live, change_pct, line}
+          - `estimate`: {est, prev_truth, prev_as_of, prev_truth_source,
+                         vixy_prev_close, vixy_live, change_pct, line}
           - `jump`: 仅当日内上跳 >=25% 且今日未告警时出现。
         """
         res = self._check_vix_level_base()
