@@ -175,5 +175,20 @@
 - `git diff --check`、`scripts/check_undefined_names.py`（本批 Python 文件）、`node --check dashboard.js` 均 rc0。
 - **未验证**：全仓 pytest、真实 HTTP 中间件、真实券商订单/持仓及历史 GTC 能力、90 日以前活跃单、生产服务激活、激活后启动冒烟、真实紧急 API 调用和经济效果。当前 `EMERGENCY_CONFIRM_TOKEN` 仍未配置，端点保持 503；生产重启/激活须另批，不得把独立审查 SHIP 解释为已上线或已证明真实账户可全平。
 
+## 8. 12-16 复核后执行：批次1入库/部署 + G-02失败语义 + 净额并行证据（用户「确认后执行修复」）
+
+### 8.1 复核结论（修正此前口头补充的两处口径）
+
+- 外部平仓行缺 `fees_est/pnl_net` **是 RFC-225 故意设计**（`position_sync.upsert_external_close_trade_record`：「外部路径没有完整费用证据，fees/net 不伪造」），非遗漏 bug。真正可修的是尺子侧：`settle_entry_confirm_forward.load_sim_pnl` 的 `COALESCE(pnl_net, realized_pnl)` 把 6 条仅毛额行当已知净额（真实库 190 行中 6 条、毛额合计 +$98.82，`net_used=-1346.41` vs `net_known=-1445.23`）。本批只加并行披露，不改 formal verdict/95% 门。
+- Kill Switch 忽略布尔返回一项**已在批次1未提交代码中修复**（`routes/risk.py` 改用 `activate/deactivate_kill_switch_result` 并检查 `persisted`），本批提交后已随重启进入生产进程；系统开关跨进程不生效、EXT 最终提交前不查 kill switch 仍属行为变更，未做，仍待影子＋裁决。
+- 日K配额：`test_refresh_daily_bars_quota.py` 明确契约「quota 命中不得中止扫描（窗内票重复请求免费）」；配额口径为 **7日窗按 distinct 标的计**，300 槽被 29 active cohort＋字母序前 271 冷票长期占满 ⇒ 尾部 197 冷票停在 12-07 属结构性分配问题（RFC-226 待裁），不是可单方面改排序修掉的 bug。本批不动刷新策略。
+
+### 8.2 实际改动与验证
+
+- **提交批次1** `9033c1a74`（6 生产文件＋2 测试＋本 DEB）：`git status` 原 6 个 app 文件自 12:19–12:53 未提交，G-02 安全窗（次日 09:00–12:00）将自动重启把未入库代码带进生产；按需重启前已核在仓仅 META LONG 2、`playbook_exits` 556 BOOKED/858 TERMINAL。复跑 `tests/web_dashboard + kill_switch_failclose + critical_alert* + W456` **250 passed**；清 `__pycache__` 后 `systemctl restart ftseek-us`（MainPID 1123897→**1163433**）＋ `startup_smoke_check.py --wait 90` **8/8 exit=0**；重启后 META 逐字在仓、零 Traceback/CRITICAL；未配置 token、未调真实券商。
+- **G-02 失败语义**（`scripts/deploy_freshness_check.py`）：`do_restart` 检查 `systemctl restart` 返回码（rc≠0 一律 False）；`main` 另核 restart 后 MainPID 必须变化，失败文案分「restart 未成功/MainPID 未变化」并 **返回 1**（旧实现失败也 rc0）；失败仍写 6h 冷却防重启风暴。新增 3 例：rc=1+旧服务 active ⇒ False；rc=0+active ⇒ True；MainPID 未变 ⇒ 非零退出。`tests/test_deploy_freshness_check.py` **17 passed**。
+- **entry-confirm 净额并行证据**（`scripts/settle_entry_confirm_forward.py`）：`load_sim_pnl` SELECT 加带 `pnl_net, realized_pnl` 原始列（`net` 仍 COALESCE）；新增 `net_evidence()` 与产物 `net_evidence` 键（`n_net_from_pnl_net/n_net_recomputed_from_gross_minus_fees/n_net_unknown_gross_only/net_used_by_verdict_sum/net_known_parallel_sum/net_unknown_gross_sum`，unknown 不补 0）。真实只读 dry-run（OUT 指向 /tmp）verdict 仍 INSUFFICIENT、treatment coverage 0.877 不变、net_evidence 报 190 行/6 条仅毛额/+$98.82。新增 `tests/test_entry_confirm_net_evidence.py` 4 例；与 deploy/settle 相关回归 **49 passed**。
+- **未做/未验**：日K额度分配策略（需 RFC-226 裁决）；系统开关跨进程、EXT/RTH 最终提交前急停、RESTART 后启动冒烟整合（行为变更须影子）；90 日前 GTC、真实券商/HTTP 未验；全仓 pytest 未跑；未 push；未改历史 6 条账（仍按「不伪造费用」保留 NULL，由并行读数显式披露）。
+
 
 

@@ -156,11 +156,21 @@ def newest_code_ts():
 
 
 def do_restart() -> bool:
+    """执行 systemctl restart 并核返回码 + 服务状态。
+
+    2026-12-16 (DEB-20261216 §3 P1): 旧实现丢弃 subprocess 返回码, 只看
+    service_active_state()=="active" —— restart 失败(rc≠0)但旧进程仍 active 时
+    会误报"新代码已入进程"。返回码非 0 一律判失败。
+    """
     try:
-        subprocess.run(["systemctl", "restart", SERVICE], timeout=200)
-        return service_active_state() == "active"
-    except Exception:
+        r = subprocess.run(["systemctl", "restart", SERVICE], timeout=200)
+    except Exception as e:
+        print(f"[deploy-freshness] systemctl restart 异常: {type(e).__name__}: {e}")
         return False
+    if r.returncode != 0:
+        print(f"[deploy-freshness] systemctl restart 失败 rc={r.returncode}")
+        return False
+    return service_active_state() == "active"
 
 
 def _read(path: Path):
@@ -218,7 +228,10 @@ def main() -> int:
         return 0
 
     drift = int(newest_ts - start)
-    ok = do_restart()
+    restarted = do_restart()
+    new_pid = main_pid()
+    pid_changed = new_pid is not None and new_pid != pid
+    ok = restarted and pid_changed
     try:
         STATE.write_text(str(time.time()))
     except Exception as e:
@@ -227,13 +240,19 @@ def main() -> int:
         NOTIFY_STATE.write_text(str(newest_ts))
     except Exception as e:
         print(f"[deploy-freshness] 去重态写失败 (不阻断, 下次可能重复告警): {e}")
+    if ok:
+        detail = "成功, 新代码已入进程"
+    elif not restarted:
+        detail = f"失败, 需人工介入 (restart 未成功; MainPID={new_pid})"
+    else:
+        detail = f"失败, 需人工介入 (restart 后 MainPID 未变化: {pid}→{new_pid})"
     msg = (f"🚨 [deploy-freshness] 部署断层自愈: 代码比进程新 {drift}s "
            f"(最新 {newest_file}) → systemctl restart "
-           f"{'成功, 新代码已入进程' if ok else '失败, 需人工介入'} | "
+           f"{detail} | "
            f"⚠️ 重启代价: trail_state/exit_cooldowns 内存态清零 (H-12) | G-02")
     print(f"[{ts}] {msg}")
     alert(msg)
-    return 0
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

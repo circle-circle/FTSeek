@@ -254,7 +254,7 @@ def load_sim_pnl(since_date: str):
     out = []
     for r in con.execute(
             "SELECT symbol, trade_date, entry_time, exit_time, exit_reason, fees_est, "
-            "       quantity AS qty, entry_price, "
+            "       quantity AS qty, entry_price, pnl_net, realized_pnl, "
             "       COALESCE(pnl_net, realized_pnl) AS net "
             "FROM trade_records "
             "WHERE source_type='PLAYBOOK_SIM' AND COALESCE(exit_price,0) > 0 "
@@ -265,6 +265,61 @@ def load_sim_pnl(since_date: str):
         out.append(dict(r))
     con.close()
     return out
+
+
+def net_evidence(sim_rows):
+    """并行净额证据 (DEB-20261216 §6.4): 只读披露, 不改正式判决字段/95% 门。
+
+    COALESCE(pnl_net, realized_pnl) 会把「缺费只有毛额」的行当已知净额用
+    (真实库 6 条 external_close 行)。本函数逐行分三类并给出并行合计:
+      - pnl_net 直读; - pnl_net 缺但 fees_est 可用 (realized_pnl - fees_est);
+      - 两者皆缺 (仅毛额) ⇒ net_unknown, 不补 0, 仅披露毛额。
+    """
+    rows = list(sim_rows or [])
+    n_pnl_net = 0
+    n_recomputed = 0
+    n_unknown = 0
+    net_used_sum = 0.0
+    net_known_sum = 0.0
+    unknown_gross = []
+    for r in rows:
+        def _f(key):
+            v = r.get(key)
+            if v is None:
+                return None
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                return None
+        try:
+            net_used_sum += float(r.get("net") or 0)
+        except (TypeError, ValueError):
+            pass
+        raw_net = _f("pnl_net")
+        fee = _f("fees_est")
+        gross = _f("realized_pnl")
+        if raw_net is not None:
+            n_pnl_net += 1
+            net_known_sum += raw_net
+        elif gross is not None and fee is not None:
+            n_recomputed += 1
+            net_known_sum += gross - fee
+        else:
+            n_unknown += 1
+            unknown_gross.append(gross)
+    return {
+        "n_total": len(rows),
+        "n_net_from_pnl_net": n_pnl_net,
+        "n_net_recomputed_from_gross_minus_fees": n_recomputed,
+        "n_net_unknown_gross_only": n_unknown,
+        "net_used_by_verdict_sum": round(net_used_sum, 2),
+        "net_known_parallel_sum": round(net_known_sum, 2),
+        "net_unknown_gross_sum": (round(sum(x for x in unknown_gross if x is not None), 2)
+                                  if n_unknown else 0.0),
+        "note": ("并行读数: 不改 formal net/coverage/95% 门。"
+                 "net_used_by_verdict_sum=现行COALESCE口径; "
+                 "n_net_unknown_gross_only=缺pnl_net且缺fees_est的仅毛额行, 不补0。"),
+    }
 
 
 def fee_bps(r) -> Optional[float]:
@@ -876,6 +931,7 @@ def main():
     v2_live_date = verdict_since if verdict_gen == "v2" else None
 
     sim = load_sim_pnl(verdict_since)
+    net_ev = net_evidence(sim)
     fills = load_fills(verdict_since)
 
     legacy_v1_window = None
@@ -1057,6 +1113,7 @@ def main():
             "all": p_all, "sl_initial": p_sl, "non_sl_initial": p_rest,
             "open_window_0935_0945": p_win,
         },
+        "net_evidence": {"cohort_since": verdict_since, **net_ev},
         "baseline_frozen_20261010": BASELINE,
         "criteria": {
             "min_sim_n": MIN_SIM_N, "min_sim_days": MIN_SIM_DAYS,

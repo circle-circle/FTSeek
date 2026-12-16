@@ -143,3 +143,48 @@ def test_proc_start_ts_matches_systemd():
     assert abs(got - ref) < 5.0, f"进程龄口径漂移 {got - ref:+.1f}s (守卫会误判 fresh/stale)"
     src = (REPO / "scripts" / "deploy_freshness_check.py").read_text(encoding="utf-8")
     assert "stat -c %Y" not in src.split("严禁")[0], "不得用 /proc/PID 目录 mtime 当进程龄"
+
+
+# ── 2026-12-16: restart 失败不得报"新代码已入进程" (DEB-20261216 §3 P1) ──
+
+class _Rc:
+    def __init__(self, returncode):
+        self.returncode = returncode
+
+
+def test_do_restart_fails_on_nonzero_rc_even_if_service_active(monkeypatch):
+    calls = []
+    monkeypatch.setattr(dfc.subprocess, "run",
+                        lambda *a, **k: (calls.append(a), _Rc(1))[1])
+    monkeypatch.setattr(dfc, "service_active_state", lambda: "active")
+    assert dfc.do_restart() is False, \
+        "restart rc=1 但旧服务仍 active 时不得返回 True (旧实现误报成功)"
+
+
+def test_do_restart_ok_requires_rc0_and_active(monkeypatch):
+    monkeypatch.setattr(dfc.subprocess, "run", lambda *a, **k: _Rc(0))
+    monkeypatch.setattr(dfc, "service_active_state", lambda: "active")
+    assert dfc.do_restart() is True
+    monkeypatch.setattr(dfc, "service_active_state", lambda: "failed")
+    assert dfc.do_restart() is False
+
+
+def test_main_reports_failure_and_nonzero_when_pid_unchanged(tmp_path, monkeypatch):
+    class _Now:
+        hour, minute = 10, 30
+
+        def strftime(self, fmt):
+            return "20261216_103000"
+
+    monkeypatch.setattr(dfc, "datetime", type("D", (), {"now": staticmethod(lambda: _Now())}))
+    pids = iter([100, 100])
+    monkeypatch.setattr(dfc, "main_pid", lambda: next(pids))
+    monkeypatch.setattr(dfc, "proc_start_ts", lambda pid: START)
+    monkeypatch.setattr(dfc, "newest_code_ts", lambda: (STALE_CODE, "app/x.py"))
+    monkeypatch.setattr(dfc, "service_active_state", lambda: "active")
+    monkeypatch.setattr(dfc, "do_restart", lambda: True)
+    monkeypatch.setattr(dfc, "alert", lambda msg: None)
+    monkeypatch.setattr(dfc, "STATE", tmp_path / "state")
+    monkeypatch.setattr(dfc, "NOTIFY_STATE", tmp_path / "notified")
+    code = dfc.main()
+    assert code == 1, "restart 后 MainPID 未变化必须非零退出 (可被 cron/告警看到)"
