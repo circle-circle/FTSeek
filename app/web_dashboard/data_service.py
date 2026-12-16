@@ -373,6 +373,58 @@ class DataService:
         result = await self._deduplicated_fetch("positions_raw", _fetch, ttl=5)
         return result or []
 
+    async def get_positions_snapshot_uncached(self) -> Dict[str, Any]:
+        """紧急控制专用：绕开 TTL 缓存，使用请求内独立的券商快照。
+
+        不读共享 ``_last_positions_*`` 闩，避免并发看板请求把另一轮的权威标志
+        拼到本轮 DB fallback 上。这里不返回 DB 持仓，失败只能是 unknown。
+        """
+        try:
+            snapshot = await asyncio.wait_for(
+                self._run(self._fetch_positions_emergency), timeout=10,
+            )
+        except asyncio.TimeoutError:
+            snapshot = {"positions": [], "authoritative": False,
+                        "trd_env": None, "as_of": None, "source": "unknown",
+                        "error": "position query timeout (10s)"}
+            logger.warning("[DataService] emergency position query timeout", exc_info=True)
+        except Exception as exc:
+            snapshot = {"positions": [], "authoritative": False,
+                        "trd_env": None, "as_of": None, "source": "unknown",
+                        "error": str(exc)}
+            logger.error(f"[DataService] emergency position query failed: {exc}", exc_info=True)
+        snapshot["queried_at"] = _fresh_iso()
+        return snapshot
+
+    def _fetch_positions_emergency(self) -> Dict[str, Any]:
+        """请求内局部权威快照；RET_OK+空表可信，RET_OK+None 不可信。"""
+        svc, trd_env, acc_id = self._get_env_ctx()
+        env = self._trd_env_label(trd_env)
+        result = {"positions": [], "authoritative": False, "trd_env": env,
+                  "as_of": None, "source": "unknown", "error": None}
+        if not svc:
+            result["error"] = "broker_not_connected"
+            return result
+        try:
+            from futu import RET_OK
+            ret, data = svc._broker_ctx.position_list_query(trd_env=trd_env, acc_id=acc_id)
+            if ret != RET_OK:
+                result["error"] = f"position query failed: {data}"
+                return result
+            if data is None or not hasattr(data, "empty"):
+                result["error"] = "position query returned no authoritative dataframe"
+                return result
+            result["authoritative"] = True
+            result["source"] = "broker"
+            result["as_of"] = _fresh_iso()
+            if not data.empty:
+                result["positions"] = [dict(row) for _, row in data.iterrows()]
+            return result
+        except Exception as exc:
+            result["error"] = str(exc)
+            logger.error(f"[DataService] emergency broker positions failed: {exc}", exc_info=True)
+            return result
+
     def _fetch_positions(self) -> list:
         svc, trd_env, acc_id = self._get_env_ctx()
         # 每轮先落 env 标签并把权威闩清零, 只有下面 RET_OK 分支才置回 True。

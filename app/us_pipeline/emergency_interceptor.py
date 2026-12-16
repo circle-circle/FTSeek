@@ -119,32 +119,84 @@ def check_kill_switch() -> bool:
     logger.critical(f"🚨 KILL SWITCH 已激活: {content}")
     return True
 
-def activate_kill_switch(reason: str = "Manual trigger") -> bool:
-    """激活 Kill Switch — 写入标记文件并触发紧急全仓平仓
-    P0-6 (2026-05-14): 用 atomic_write_text 原子写, 防 phantom-empty
+def activate_kill_switch_result(reason: str = "Manual trigger") -> Dict[str, Any]:
+    """激活 Kill Switch 并分别返回持久化与通知请求结果。
+
+    ``ok`` 保留旧布尔接口的语义（写文件且通知调用均未抛异常）；看板控制面
+    必须另看 ``persisted``，不能把异步通知请求冒充通道已送达。
     """
+    result = {
+        "ok": False, "persisted": False, "persistence_status": "write_failed",
+        "notification_status": "not_requested", "error": None,
+    }
+    activated_at = datetime.now().isoformat()
+    content = f"{activated_at} | {reason}"
     try:
         from app.utils.atomic_write import atomic_write_text
-        from app.utils.critical_alerts import send_critical
-        atomic_write_text(_KILL_SWITCH_FLAG, f"{datetime.now().isoformat()} | {reason}")
-        logger.critical(f"🚨 KILL SWITCH 已激活: {reason}")
-        # P0-3: 关键告警走 critical_notifier (5x 重试 + 多通道)
-        send_critical(f"🚨 KILL SWITCH 已激活\n\nReason: {reason}\n\nTime: {datetime.now().isoformat()}", async_mode=True)
-        return True
+        atomic_write_text(_KILL_SWITCH_FLAG, content)
     except Exception as e:
-        logger.error(f"Kill Switch 激活失败: {e}")
-        return False
+        result["error"] = str(e)
+        logger.error(f"Kill Switch 激活写入失败: {e}", exc_info=True)
+        return result
 
-def deactivate_kill_switch() -> bool:
-    """解除 Kill Switch — 删除标记文件"""
+    try:
+        with open(_KILL_SWITCH_FLAG, "r", encoding="utf-8") as _flag_file:
+            result["persisted"] = _flag_file.read() == content
+        result["persistence_status"] = "verified" if result["persisted"] else "content_mismatch"
+    except Exception as e:
+        result["persistence_status"] = "verification_failed"
+        result["error"] = str(e)
+        logger.error(f"Kill Switch 激活回读失败: {e}", exc_info=True)
+        return result
+    if not result["persisted"]:
+        result["error"] = "kill switch flag readback mismatch"
+        logger.error("Kill Switch 激活回读内容不一致")
+        return result
+
+    logger.critical(f"🚨 KILL SWITCH 已激活: {reason}")
+    try:
+        from app.utils.critical_alerts import send_critical
+        send_critical(f"🚨 KILL SWITCH 已激活\n\nReason: {reason}\n\nTime: {activated_at}", async_mode=True)
+        result["notification_status"] = "requested_async"
+    except Exception as e:
+        result["notification_status"] = "request_failed"
+        result["error"] = str(e)
+        logger.error(f"Kill Switch 已持久化，但通知请求失败: {e}", exc_info=True)
+    result["ok"] = result["notification_status"] == "requested_async"
+    return result
+
+
+def activate_kill_switch(reason: str = "Manual trigger") -> bool:
+    """兼容旧调用方；新控制面使用 ``activate_kill_switch_result``。"""
+    return bool(activate_kill_switch_result(reason).get("ok"))
+
+
+def deactivate_kill_switch_result() -> Dict[str, Any]:
+    """解除 Kill Switch，只有目标文件确认不存在才报持久化成功。"""
+    result = {
+        "ok": False, "persisted": False, "persistence_status": "delete_failed",
+        "notification_status": "not_applicable", "error": None,
+    }
     try:
         if os.path.exists(_KILL_SWITCH_FLAG):
             os.remove(_KILL_SWITCH_FLAG)
-        logger.info("🟢 KILL SWITCH 已解除")
-        return True
+        result["persisted"] = not os.path.exists(_KILL_SWITCH_FLAG)
+        result["persistence_status"] = "verified" if result["persisted"] else "still_present"
+        result["ok"] = result["persisted"]
+        if not result["persisted"]:
+            result["error"] = "kill switch flag still exists after delete"
+            logger.error("Kill Switch 删除后文件仍存在")
+        else:
+            logger.info("🟢 KILL SWITCH 已解除")
     except Exception as e:
-        logger.error(f"Kill Switch 解除失败: {e}")
-        return False
+        result["error"] = str(e)
+        logger.error(f"Kill Switch 解除失败: {e}", exc_info=True)
+    return result
+
+
+def deactivate_kill_switch() -> bool:
+    """兼容旧调用方；新控制面使用 ``deactivate_kill_switch_result``。"""
+    return bool(deactivate_kill_switch_result().get("ok"))
 
 
 

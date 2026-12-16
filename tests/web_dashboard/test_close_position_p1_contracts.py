@@ -28,6 +28,7 @@ class FakeBrokerCtx:
         self.place_ret_ok = place_ret_ok
         self.place_calls = []
         self.cancel_calls = []
+        self.order_calls = []
 
     def position_list_query(self, trd_env=None, acc_id=None):
         return 0, self._positions
@@ -38,8 +39,9 @@ class FakeBrokerCtx:
             return -1, "place failed"
         return 0, pd.DataFrame([{"order_id": "OID-1"}])
 
-    def order_list_query(self, order_id=None, trd_env=None, acc_id=None):
+    def order_list_query(self, order_id=None, trd_env=None, acc_id=None, **kwargs):
         # 平仓单成交状态查询; 撤旧单复查也走这里 (P1-9)
+        self.order_calls.append({"order_id": order_id, **kwargs})
         status = self.fill_status
         return 0, pd.DataFrame([{"order_id": order_id, "order_status": status,
                                  "dealt_qty": self.fill_qty}])
@@ -135,11 +137,89 @@ def test_p1_8_cancelled_close_no_record():
     assert svc.calls["record"] == []
 
 
+def test_zero_fill_cancel_unconfirmed_is_structured_not_misreported():
+    broker = FakeBrokerCtx(_pos_df(), fill_status="SUBMITTED", fill_qty=0.0, cancel_ok=False)
+    svc = FakeService(broker)
+    ret = ex.close_position(svc, "US.TEST", reason="test", close_qty=0)
+    assert ret["success"] is False
+    assert ret["execution"]["accepted"] is True
+    assert ret["execution"]["filled_qty"] == 0
+    assert ret["execution"]["residual_order_status"] == "cancel_unconfirmed"
+    assert "cancel_unconfirmed" in ret["error"]
+
+
+def test_partial_fill_cancel_unconfirmed_is_explicit():
+    broker = FakeBrokerCtx(_pos_df(), fill_status="FILLED_PART", fill_qty=40.0, cancel_ok=False)
+    svc = FakeService(broker)
+    ret = ex.close_position(svc, "US.TEST", reason="test", close_qty=0)
+    assert ret["success"] is True  # 旧契约=已受理，不代表撤余单或全平成功
+    assert ret["execution"]["outcome"] == "partial"
+    assert ret["execution"]["remaining_qty"] == 60
+    assert ret["execution"]["residual_order_status"] == "cancel_unconfirmed"
+
+
+def test_post_submit_audit_exception_preserves_accepted_and_marks_unknown(_no_cancel_group):
+    broker = FakeBrokerCtx(_pos_df(), fill_status="FILLED_ALL", fill_qty=100.0)
+    svc = FakeService(broker)
+    svc._write_audit = lambda order: (_ for _ in ()).throw(RuntimeError("audit failed"))
+    ret = ex.close_position(svc, "US.TEST", reason="test", close_qty=0)
+    assert ret["success"] is False
+    assert ret["execution"]["accepted"] is True
+    assert ret["execution"]["outcome"] == "unknown"
+    assert ret["execution"]["filled_qty"] == 100
+    assert "回执未知" in ret["error"]
+
+
+def test_open_order_snapshot_rejects_none_instead_of_authoritative_empty():
+    broker = FakeBrokerCtx(_pos_df())
+    broker.order_list_query = lambda **kw: (0, None)
+    svc = FakeService(broker)
+    ret = ex.get_open_orders_with_status(svc)
+    assert ret["broker_ok"] is False
+    assert ret["orders"] == []
+    assert "no authoritative dataframe" in ret["error"]
+
+
+def test_open_order_snapshot_merges_prior_day_active_orders():
+    broker = FakeBrokerCtx(_pos_df())
+    history_calls = []
+
+    def today_query(**kwargs):
+        broker.order_calls.append(kwargs)
+        return 0, pd.DataFrame([{
+            "order_id": "TODAY", "code": "US.TEST", "qty": 10,
+            "dealt_qty": 10, "order_status": "FILLED_ALL",
+            "create_time": "2026-12-16 10:00:00", "updated_time": "2026-12-16 10:00:01",
+        }])
+
+    def history_query(**kwargs):
+        history_calls.append(kwargs)
+        return 0, pd.DataFrame([{
+            "order_id": "GTC-OLD", "code": "US.TEST", "qty": 10,
+            "dealt_qty": 0, "order_status": "SUBMITTED",
+            "create_time": "2026-12-01 10:00:00", "updated_time": "2026-12-01 10:00:00",
+        }])
+
+    broker.order_list_query = today_query
+    broker.history_order_list_query = history_query
+    svc = FakeService(broker)
+    ret = ex.get_open_orders_with_status(svc)
+    assert ret["broker_ok"] is True
+    assert {order["order_id"] for order in ret["orders"]} == {"TODAY", "GTC-OLD"}
+    assert len(history_calls) == 1 and history_calls[0]["status_filter_list"]
+    assert history_calls[0]["start"] <= history_calls[0]["end"]
+    assert ret["history_window_days"] == 90
+    assert ret["orders"][0]["updated_time"] or ret["orders"][1]["updated_time"]
+
+
 def test_p1_8_filled_close_records_dealt_qty():
     broker = FakeBrokerCtx(_pos_df(qty=100), fill_status="FILLED_PART", fill_qty=40.0)
     svc = FakeService(broker)
     ret = ex.close_position(svc, "US.TEST", reason="test", close_qty=0)
     assert ret["success"] is True
+    assert ret["execution"]["filled_qty"] == 40
+    assert ret["execution"]["remaining_qty"] == 60
+    assert ret["execution"]["residual_order_status"] == "cancel_accepted"
     assert len(svc.calls["record"]) == 1
     assert svc.calls["record"][0]["quantity"] == 40   # 按实际成交数量记账
     assert svc.calls["mark_manual"] == []             # 部分成交 ≠ 全平, 不改判 manual

@@ -361,6 +361,11 @@ class ManualOrderService:
         from app.web_dashboard.order.executor import get_today_orders_with_status
         return get_today_orders_with_status(self)
 
+    def get_open_orders_with_status(self) -> Dict[str, Any]:
+        """紧急控制专用：只返回券商订单快照，不使用审计 DB 降级。"""
+        from app.web_dashboard.order.executor import get_open_orders_with_status
+        return get_open_orders_with_status(self)
+
     def cancel_order(self, order_id: str) -> Dict[str, Any]:
         """撤销指定订单."""
         from app.web_dashboard.order.executor import cancel_order

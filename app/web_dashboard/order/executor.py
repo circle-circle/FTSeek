@@ -20,7 +20,7 @@ import logging
 import threading
 import time
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from app.coordinator.manual_hold_registry import manual_hold_registry
@@ -427,6 +427,7 @@ def close_position(service: "ManualOrderService", symbol: str, reason: str,
         # 对齐 validator.py:86 的既定设计 (2026-06-24: 该旗标只锁 AUTO pipeline, 手动恒 REAL 不适用)。
         # 原 6/12 P0-2 闸的防护场景 (切回模拟盘后误下实盘) 在「手动恒 REAL」设计下不成立;
         # 旧闸造成「能开不能平」单向门 (买入侧无闸), 平真实持仓被拒属事故态。
+        execution = None
 
         try:
             from futu import TrdEnv, TrdSide, OrderType as FutuOrderType, RET_OK
@@ -527,6 +528,20 @@ def close_position(service: "ManualOrderService", symbol: str, reason: str,
                 reason=f"[{close_type}] {reason}",
                 mode=service._get_mode_label(),
             )
+            # 兼容 success=broker 已受理；真实成交/余量另走结构化 execution。
+            execution = {
+                "accepted": False,
+                "outcome": "pending",
+                "requested_qty": int(qty),
+                "position_qty_before": int(total_qty),
+                "filled_qty": 0,
+                "unfilled_qty": int(qty),
+                "remaining_qty": int(total_qty),
+                "order_id": "",
+                "order_status": "PENDING",
+                "residual_order_status": "not_applicable",
+                "protection_rebuild_status": "not_applicable",
+            }
 
             # P0: 平仓竞态锁 — 在提交 broker 订单前标记，阻止 ExitMonitor 同时平仓
             _lock_acquired = False
@@ -560,6 +575,8 @@ def close_position(service: "ManualOrderService", symbol: str, reason: str,
             if ret == RET_OK:
                 order.order_id = str(data.iloc[0]["order_id"]) if not data.empty else ""
                 order.status = "submitted"
+                execution.update({"accepted": True, "outcome": "accepted_pending",
+                                  "order_id": order.order_id})
                 logger.info(f"[手动平仓] ✅ {symbol} 平仓成功: {int(qty)}股 RTH外={'是' if fill_outside_rth else '否'}")
 
                 # P1-8 修复 (2026-08-16, DEB-fullchain): 成交状态前置判定 —
@@ -582,7 +599,11 @@ def close_position(service: "ManualOrderService", symbol: str, reason: str,
                         _filled_qty = float(_data2.iloc[0].get("dealt_qty", 0) or 0)
                 except Exception:
                     pass
+                execution["order_status"] = _order_status or "UNKNOWN"
                 if _filled_qty <= 0:
+                    execution["outcome"] = "no_fill"
+                    if "CANCEL" in _order_status.upper():
+                        execution["residual_order_status"] = "cancelled_by_broker"
                     if "CANCEL" in _order_status.upper():
                         # 已取消: 不写 trade_records
                         logger.warning(
@@ -615,24 +636,40 @@ def close_position(service: "ManualOrderService", symbol: str, reason: str,
                                 f"(status={_order_status or 'unknown'}), "
                                 f"挂单可能残留 → 与退出监控形成双通道平仓风险, 请人工核查!"
                             )
+                        execution["residual_order_status"] = (
+                            "cancel_accepted" if _cancel_ok else "cancel_unconfirmed"
+                        )
                     _release_close_locks(symbol)
                     service._write_audit(order)
                     return {
                         "success": False,
                         "error": f"{symbol} 平仓未成交 (status={_order_status or 'unknown'}), "
-                                 f"已撤单/取消; 仓位仍受监控保护, 可改市价重试",
+                                 f"{execution['residual_order_status']}; 不猜测仓位, 请按最新券商回执处理",
+                        "order": asdict(order),
+                        "execution": execution,
                     }
                 # 成交: 按实际成交数量处理 (部分成交只记已成交部分)
                 _record_qty = int(_filled_qty)
+                execution.update({
+                    "filled_qty": _record_qty,
+                    "unfilled_qty": max(int(qty) - _record_qty, 0),
+                    "remaining_qty": max(int(total_qty) - _record_qty, 0),
+                    "outcome": "filled" if _record_qty >= int(qty) else "partial",
+                })
                 if _record_qty < int(qty):
+                    execution["residual_order_status"] = "cancel_unconfirmed"
                     logger.warning(
                         f"[手动平仓] {symbol} 部分成交 {_record_qty}/{int(qty)}, "
                         f"撤销剩余挂单, 仅按已成交部分处理"
                     )
                     # DEB-20260904 #200: 撤余单返回值检查 — 失败意味着剩余挂单仍在,
                     # 可能继续成交与已记账仓位冲突
+                    _pc_ok = False
                     try:
                         _pc_ok = bool(service._cancel_broker_order(order.order_id))
+                        execution["residual_order_status"] = (
+                            "cancel_accepted" if _pc_ok else "cancel_unconfirmed"
+                        )
                         if not _pc_ok:
                             logger.critical(
                                 f"[手动平仓] {symbol} 部分成交后撤余单未确认 — "
@@ -712,6 +749,7 @@ def close_position(service: "ManualOrderService", symbol: str, reason: str,
                 else:
                     _remain_qty = int(total_qty) - _record_qty
                     if _remain_qty > 0:
+                        execution["protection_rebuild_status"] = "attempted_unverified"
                         try:
                             cancel_order_group(service, symbol)
                             _rebuild_protective_after_partial(
@@ -719,6 +757,7 @@ def close_position(service: "ManualOrderService", symbol: str, reason: str,
                                 _protection_snapshot,
                             )
                         except Exception as _rp_err:
+                            execution["protection_rebuild_status"] = "failed"
                             logger.warning(
                                 f"[手动平仓] {symbol} 部分平仓后保护单重建失败 "
                                 f"(剩余 {_remain_qty} 股无 broker 端 SL/TP): {_rp_err}"
@@ -864,6 +903,7 @@ def close_position(service: "ManualOrderService", symbol: str, reason: str,
             else:
                 order.status = "error"
                 order.error_msg = str(data)
+                execution.update({"outcome": "rejected", "order_status": "REJECTED"})
                 # 平仓失败 — 释放竞态锁，允许 ExitMonitor 重试 (P1-7: 统一走 helper)
                 _release_close_locks(symbol)
 
@@ -871,20 +911,102 @@ def close_position(service: "ManualOrderService", symbol: str, reason: str,
             return {
                 "success": order.status == "submitted",
                 "order": asdict(order),
+                "execution": execution,
             }
 
         except Exception as e:
-            logger.error(f"[手动平仓] 异常: {e}")
+            logger.error(f"[手动平仓] 异常: {e}", exc_info=True)
             # DEB-20260903 #117: 外层兜底释放竞态锁 — 原未释放致
             # _close_in_progress/_pending_close 永久残留,
             # 退出监控 `if _meta.get('_pending_close'): continue` 永久跳过该标的
             _release_close_locks(symbol)
+            if execution is not None:
+                # 异常可能发生在 RET_OK 之后（如审计写入）；提交状态未知时
+                # 不得把已受理订单改写为 rejected。
+                execution["accepted"] = True if execution.get("accepted") else None
+                execution["outcome"] = "unknown"
+                return {
+                    "success": False, "error": f"平仓回执未知，请按券商订单核查: {e}",
+                    "order": asdict(order) if "order" in locals() else {},
+                    "execution": execution,
+                }
             return {"success": False, "error": "操作失败，请稍后重试"}
 
 
 # ─────────────────────────────────────────────────────────────
 # 订单查询 / 撤单
 # ─────────────────────────────────────────────────────────────
+
+def get_open_orders_with_status(service: "ManualOrderService") -> Dict[str, Any]:
+    """紧急控制专用：今日全量＋近90日活跃历史单，绝不回退审计 DB。"""
+    result = {"orders": [], "broker_ok": False, "source": "unknown",
+              "trd_env": None, "error": None, "as_of": None,
+              "history_window_days": 90,
+              "coverage": "today_all_orders_plus_active_history_last_90d"}
+    try:
+        if not service.connect():
+            result["error"] = "broker_not_connected"
+            return result
+        from futu import OrderStatus, TrdEnv, RET_OK
+        from app.utils.timezone import now_et
+        trd_env = TrdEnv.REAL if service._is_live() else TrdEnv.SIMULATE
+        result["trd_env"] = "REAL" if service._is_live() else "SIMULATE"
+        acc_id = int(service._read_env(
+            "REAL_ACCOUNT_ID" if service._is_live() else "SIMULATE_ACCOUNT_ID", "0"
+        ))
+        ret, data = service._broker_ctx.order_list_query(
+            trd_env=trd_env, acc_id=acc_id, refresh_cache=True,
+        )
+        if ret != RET_OK:
+            result["error"] = f"order query failed: {data}"
+            return result
+        if data is None or not hasattr(data, "empty"):
+            result["error"] = "order query returned no authoritative dataframe"
+            return result
+
+        active_names = (
+            "UNSUBMITTED", "WAITING_SUBMIT", "SUBMITTING", "SUBMITTED",
+            "FILLED_PART", "CANCELLING_PART", "CANCELLING_ALL",
+        )
+        active_filter = [getattr(OrderStatus, name) for name in active_names]
+        active_ret, active_data = service._broker_ctx.history_order_list_query(
+            status_filter_list=active_filter,
+            start=(now_et().date() - timedelta(days=89)).isoformat(),
+            end=now_et().date().isoformat(), trd_env=trd_env, acc_id=acc_id,
+        )
+        if active_ret != RET_OK:
+            result["error"] = f"historical active-order query failed: {active_data}"
+            return result
+        if active_data is None or not hasattr(active_data, "empty"):
+            result["error"] = "historical active-order query returned no authoritative dataframe"
+            return result
+
+        merged = {}
+        for frame in (data, active_data):
+            if frame.empty:
+                continue
+            for _, row in frame.iterrows():
+                order_id = str(row.get("order_id", ""))
+                merged[order_id] = {
+                    "order_id": order_id,
+                    "code": str(row.get("code", "")),
+                    "qty": int(float(row.get("qty", 0) or 0)),
+                    "filled_qty": int(float(row.get("dealt_qty", 0) or 0)),
+                    "order_status": str(row.get("order_status", "") or "UNKNOWN"),
+                    "trd_side": str(row.get("trd_side", "")),
+                    "order_type": str(row.get("order_type", "")),
+                    "create_time": str(row.get("create_time", "")),
+                    "updated_time": str(row.get("updated_time", "")),
+                }
+        result["orders"] = list(merged.values())
+        result["broker_ok"] = True
+        result["source"] = "broker"
+        result["as_of"] = now_et().isoformat(timespec="seconds")
+    except Exception as exc:
+        result["error"] = str(exc)
+        logger.warning(f"[紧急控制] 券商订单快照查询失败: {exc}", exc_info=True)
+    return result
+
 
 def get_today_orders_with_status(service: "ManualOrderService") -> Dict[str, Any]:
     """查询今日订单并显式返回来源, 避免 DB fallback 冒充券商实时状态.
@@ -943,7 +1065,7 @@ def get_today_orders_with_status(service: "ManualOrderService") -> Dict[str, Any
                         "order_status": str(row.get("order_status", "")),
                         "trd_side": str(row.get("trd_side", "")),
                         "create_time": create_time,
-                        "update_time": str(row.get("update_time", "")),
+                        "updated_time": str(row.get("updated_time", "")),
                         # DEB-20260903 #118: 实际成交量取 dealt_qty —
                         # qty 是委托量, 部分成交时高估 filled_qty 误导对账
                         "filled_qty": int(row.get("dealt_qty", 0) or 0) if _is_filled else 0,

@@ -1776,20 +1776,39 @@
         } catch (e) { /* silent */ }
     }
 
+    async function riskCmdPost(action) {
+        const res = await fetch(action, { method: 'POST' });
+        const payload = await res.json();
+        if (!res.ok || !payload.ok) {
+            const message = payload.error?.message || `HTTP ${res.status}`;
+            throw new Error(message);
+        }
+        if (payload.data?.warning) {
+            alert(`⚠️ ${payload.data.warning}`);
+        }
+        return payload;
+    }
+
     async function riskCmdTogglePause() {
         var action = _riskCmdPaused ? '/api/risk/resume-trading' : '/api/risk/pause-trading';
         try {
-            await fetch(action, { method: 'POST' });
-            loadRiskCommand();
-        } catch (e) { /* silent */ }
+            await riskCmdPost(action);
+            await loadRiskCommand();
+        } catch (e) {
+            alert(`❌ 操作未确认成功：${e.message}`);
+            await loadRiskCommand();
+        }
     }
 
     async function riskCmdEmergencyClose() {
         if (!confirm('⚠️ 确认紧急制动？\n将停止一切交易活动（扫描+信号+下单），60分钟后自动恢复。')) return;
         try {
-            await fetch('/api/risk/pause-trading', { method: 'POST' });
-            loadRiskCommand();
-        } catch (e) { /* silent */ }
+            await riskCmdPost('/api/risk/pause-trading');
+            await loadRiskCommand();
+        } catch (e) {
+            alert(`❌ 紧急制动未确认成功：${e.message}`);
+            await loadRiskCommand();
+        }
     }
 
     // ═══════════════════════════════════════════════════════

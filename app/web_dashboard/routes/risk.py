@@ -15,6 +15,146 @@ from app.web_dashboard.api_response import api_ok, api_error, err_broker_unavail
 logger = logging.getLogger("ftseek_us.routes.risk")
 router = APIRouter()
 
+_EMERGENCY_TARGET_ENV = "REAL"
+# 未识别状态一律按未决处理；不能用未知字符串推定安全终态。
+_TERMINAL_ORDER_STATUSES = {
+    "FILLED", "FILLED_ALL", "CANCELLED", "CANCELLED_ALL", "CANCELLED_PART",
+    "FAILED", "SUBMIT_FAILED", "TIMEOUT", "DISABLED", "DELETED", "REJECTED",
+}
+
+
+def _nonnegative_qty(value):
+    try:
+        parsed = int(abs(float(value)))
+        return parsed if parsed >= 0 else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _close_execution_receipt(symbol: str, requested_qty: int, result: dict) -> dict:
+    """保留旧 success=已受理，另输出实际成交证据；缺证据只报 unknown。"""
+    execution = result.get("execution") or {}
+    order = result.get("order") or {}
+    accepted_value = execution.get("accepted", result.get("success", False))
+    accepted = None if accepted_value is None else bool(accepted_value)
+    filled_qty = _nonnegative_qty(execution.get("filled_qty", 0))
+    remaining_qty = _nonnegative_qty(execution.get("remaining_qty")) if execution else None
+    unfilled_qty = _nonnegative_qty(execution.get("unfilled_qty")) if execution else None
+    outcome = str(execution.get("outcome") or ("accepted_pending" if accepted else "rejected"))
+    return {
+        "symbol": symbol,
+        "requested_qty": requested_qty,
+        "accepted": accepted,
+        "outcome": outcome,
+        "filled_qty": filled_qty,
+        "unfilled_qty": unfilled_qty,
+        "remaining_qty": remaining_qty,
+        "verified_remaining_qty": None,
+        "order_id": str(execution.get("order_id") or order.get("order_id") or ""),
+        "order_status": str(execution.get("order_status") or order.get("status") or "UNKNOWN"),
+        "residual_order_status": str(execution.get("residual_order_status") or "unknown"),
+        "protection_rebuild_status": str(execution.get("protection_rebuild_status") or "unknown"),
+        "error": result.get("error") or order.get("error_msg") or None,
+    }
+
+
+def _apply_emergency_verification(outcomes, skipped_playbook, initial_symbols,
+                                  position_snapshot, order_snapshot):
+    """以同账户最新券商仓位和订单终态计算 fully_flat，不使用缓存/DB 降级。"""
+    remaining_positions = []
+    final_qty_by_symbol = {}
+    unknown_qty_symbols = set()
+    positions_authoritative = bool(
+        position_snapshot.get("authoritative")
+        and position_snapshot.get("trd_env") == _EMERGENCY_TARGET_ENV
+    )
+    if positions_authoritative:
+        for row in position_snapshot.get("positions") or []:
+            symbol = str(row.get("code", ""))
+            qty = _nonnegative_qty(row.get("qty"))
+            if qty is None:
+                unknown_qty_symbols.add(symbol)
+                remaining_positions.append({"symbol": symbol, "qty": None, "status": "unknown"})
+            else:
+                final_qty_by_symbol[symbol] = qty
+                if qty > 0:
+                    remaining_positions.append({"symbol": symbol, "qty": qty, "status": "remaining"})
+
+    for outcome in outcomes:
+        if not positions_authoritative:
+            continue
+        if outcome["symbol"] in unknown_qty_symbols:
+            outcome["verified_remaining_qty"] = None
+            outcome["outcome"] = "unknown"
+            continue
+        verified = final_qty_by_symbol.get(outcome["symbol"], 0)
+        outcome["verified_remaining_qty"] = verified
+        if verified == 0 and outcome["accepted"] and outcome["outcome"] == "filled":
+            outcome["outcome"] = "closed"
+        elif verified > 0 and (outcome["filled_qty"] or 0) > 0:
+            outcome["outcome"] = "partial"
+        elif verified > 0 and outcome["outcome"] != "rejected":
+            outcome["outcome"] = "unknown"
+
+    unresolved_orders = []
+    orders_authoritative = bool(
+        order_snapshot.get("broker_ok")
+        and order_snapshot.get("trd_env") == _EMERGENCY_TARGET_ENV
+    )
+    if orders_authoritative:
+        orders = order_snapshot.get("orders") or []
+        by_id = {str(order.get("order_id", "")): order for order in orders}
+        target_symbols = set(initial_symbols)
+        for order in orders:
+            status = str(order.get("order_status", "UNKNOWN")).upper()
+            code = str(order.get("code", ""))
+            # 初始即零持仓时，任何活跃美股订单都可能重新建仓；有目标仓时
+            # 只核请求标的及本批委托，避免把无关订单混入目标范围。
+            in_scope = not target_symbols or code in target_symbols
+            if in_scope and status not in _TERMINAL_ORDER_STATUSES:
+                unresolved_orders.append(order)
+        for outcome in outcomes:
+            if not outcome["accepted"]:
+                continue
+            order_id = outcome["order_id"]
+            if not order_id:
+                unresolved_orders.append({"symbol": outcome["symbol"], "status": "ORDER_ID_MISSING"})
+                continue
+            order = by_id.get(order_id)
+            if order is None:
+                unresolved_orders.append({"symbol": outcome["symbol"], "order_id": order_id,
+                                          "status": "NOT_RETURNED_BY_BROKER"})
+            elif str(order.get("order_status", "UNKNOWN")).upper() not in _TERMINAL_ORDER_STATUSES:
+                if all(str(item.get("order_id", "")) != order_id for item in unresolved_orders):
+                    unresolved_orders.append(order)
+
+    fully_flat = bool(
+        positions_authoritative and orders_authoritative
+        and all(item["accepted"] and item["outcome"] == "closed" for item in outcomes)
+        and not remaining_positions and not unresolved_orders and not skipped_playbook
+    )
+    return {
+        "fully_flat": fully_flat,
+        "flat_verified": fully_flat,
+        "verification_status": "verified" if positions_authoritative and orders_authoritative else "unknown",
+        "remaining_positions": remaining_positions,
+        "unresolved_orders": unresolved_orders,
+        "position_verification": {
+            "authoritative": positions_authoritative,
+            "source": position_snapshot.get("source"),
+            "as_of": position_snapshot.get("as_of"),
+            "error": position_snapshot.get("error"),
+        },
+        "order_verification": {
+            "authoritative": orders_authoritative,
+            "source": order_snapshot.get("source"),
+            "as_of": order_snapshot.get("as_of"),
+            "error": order_snapshot.get("error"),
+            "history_window_days": order_snapshot.get("history_window_days"),
+            "coverage": order_snapshot.get("coverage"),
+        },
+    }
+
 
 def register(app, templates):
     @router.get("/risk")
@@ -279,28 +419,46 @@ def register(app, templates):
 
     @router.post("/api/risk/pause-trading")
     async def pause_trading():
-        """激活 Kill Switch，暂停自动交易"""
+        """激活 Kill Switch；持久化与异步通知请求分别报告。"""
         try:
-            from app.us_pipeline.emergency_interceptor import activate_kill_switch
-            activate_kill_switch("Dashboard manual pause")
+            from app.us_pipeline.emergency_interceptor import activate_kill_switch_result
+            result = activate_kill_switch_result("Dashboard manual pause")
+            if not result.get("persisted"):
+                return api_error(
+                    "KILL_SWITCH_PERSIST_ERROR", "暂停标记未能持久化，不能报告已暂停",
+                    502, retryable=True, data={**result, "fully_flat": False},
+                )
             ds = get_data_service()
             ds.invalidate_cache("risk_command")
-            logger.warning("[RiskCmd] Kill Switch 已激活 (Dashboard)")
-            return api_ok({"message": "自动交易已暂停"})
+            notification_failed = result.get("notification_status") == "request_failed"
+            logger.warning(
+                "[RiskCmd] Kill Switch 已持久化 (Dashboard), notification=%s",
+                result.get("notification_status"),
+            )
+            return api_ok({
+                **result,
+                "message": "暂停标记已持久化；执行端确认范围以各消费端为准",
+                "warning": "标记已生效，但紧急通知请求失败" if notification_failed else None,
+            })
         except Exception as e:
             logger.error(f"[RiskCmd] 暂停失败: {e}")
             return api_error("INTERNAL_ERROR", "操作失败，请稍后重试", 500)
 
     @router.post("/api/risk/resume-trading")
     async def resume_trading():
-        """解除 Kill Switch，恢复自动交易"""
+        """解除 Kill Switch；文件确认不存在才返回成功。"""
         try:
-            from app.us_pipeline.emergency_interceptor import deactivate_kill_switch
-            deactivate_kill_switch()
+            from app.us_pipeline.emergency_interceptor import deactivate_kill_switch_result
+            result = deactivate_kill_switch_result()
+            if not result.get("persisted"):
+                return api_error(
+                    "KILL_SWITCH_PERSIST_ERROR", "暂停标记未能删除，不能报告已恢复",
+                    502, retryable=True, data=result,
+                )
             ds = get_data_service()
             ds.invalidate_cache("risk_command")
-            logger.info("[RiskCmd] Kill Switch 已解除 (Dashboard)")
-            return api_ok({"message": "自动交易已恢复"})
+            logger.info("[RiskCmd] Kill Switch 已删除 (Dashboard)")
+            return api_ok({**result, "message": "暂停标记已删除；执行端恢复以各消费端为准"})
         except Exception as e:
             logger.error(f"[RiskCmd] 恢复失败: {e}")
             return api_error("INTERNAL_ERROR", "操作失败，请稍后重试", 500)
@@ -335,18 +493,20 @@ def register(app, templates):
             return api_error("CONFIG_ERROR", "紧急平仓需要先在 .env.us 配置 EMERGENCY_CONFIRM_TOKEN", 503)
 
         ds = get_data_service()
-        pos_raw = await ds.get_positions_raw()
-        if not pos_raw:
-            return api_ok({"message": "无持仓需要平仓", "closed": 0})
+        initial_snapshot = await ds.get_positions_snapshot_uncached()
+        if not (initial_snapshot.get("authoritative")
+                and initial_snapshot.get("trd_env") == _EMERGENCY_TARGET_ENV):
+            return api_error(
+                "POSITIONS_NOT_AUTHORITATIVE",
+                "无法取得 REAL 账户权威持仓，拒绝按降级/空数据执行紧急全平",
+                503, retryable=True,
+                data={"target_env": _EMERGENCY_TARGET_ENV, "fully_flat": False,
+                      "flat_verified": False, "position_verification": initial_snapshot},
+            )
+        pos_raw = initial_snapshot.get("positions") or []
+        initial_symbols = [str(p.get("code", "")) for p in pos_raw if p.get("code")]
 
-        # ── R-9 (2026-08-23 DEB-20260823): playbook 仓感知 ──
-        # 原实现直接迭代券商原始持仓平仓, 零 playbook 感知 → 一按即穿透 R-7 建立的
-        # 全部排他性护栏, 与 monitor_playbook_sim_exits 争抢同一批仓 (双线平仓)。
-        # 修法不是简单拦掉 (真紧急时人就是要全平), 而是消除最危险的语义 ——
-        # "静默部分平仓": 人以为账户已全平, 实际 playbook 仓还在裸奔。
-        #   默认: 跳过 playbook 自管仓, 但在响应里显著报出 (fully_flat=false), 由人再决策;
-        #   include_playbook=true: 连 playbook 仓一起平, 并先关 auto_execute,
-        #   否则平完当日指令可能立刻重新入场。
+        # R-9: 默认跳过 Playbook 并显式报告；opt-in 时先确认暂停标记持久化。
         _include_pb = bool(body.get("include_playbook", False))
         _pb_symbols = set()
         try:
@@ -357,68 +517,100 @@ def register(app, templates):
                 if _s and playbook_open_check(_s, _pre):
                     _pb_symbols.add(_s)
         except Exception as _pb_err:
-            # fail-safe: 判不出来就当全是 playbook 仓 —— 宁可要求人显式确认,
-            # 不可静默双线平仓。
-            logger.error(f"[RiskCmd] playbook 仓判定异常, 保守要求显式确认: {_pb_err}")
+            logger.error(f"[RiskCmd] playbook 仓判定异常，保守要求显式确认: {_pb_err}")
             _pb_symbols = {str(p.get("code", "")) for p in pos_raw if p.get("code")}
 
+        kill_switch_result = None
+        warnings = []
         if _pb_symbols and _include_pb:
-            # 先激活 Kill Switch 再平 playbook 仓, 否则平完当日指令可能立刻重新入场。
-            # 用 Kill Switch 而非改 yaml: 它是本项目设计的紧急机制, 且 playbook
-            # auto_execute 路径对它 fail-close (pipeline.py:3177-3179), 已接线可靠。
-            # (ConfigWriter.update_param 有 PARAM_MAP 白名单, playbook.auto_execute 不在其中。)
             try:
-                from app.us_pipeline.emergency_interceptor import activate_kill_switch
-                activate_kill_switch("R-9 紧急全平含 Playbook 仓, 阻断重新入场")
-                logger.critical(
-                    "🚨 [RiskCmd] 紧急全平含 Playbook 仓 → Kill Switch 已激活 "
-                    "(平仓后需 /api/risk/resume-trading 手动恢复)"
+                from app.us_pipeline.emergency_interceptor import activate_kill_switch_result
+                kill_switch_result = activate_kill_switch_result(
+                    "R-9 紧急全平含 Playbook 仓, 阻断重新入场"
                 )
             except Exception as _ae:
-                logger.error(f"[RiskCmd] 激活 Kill Switch 失败 (仍继续平仓): {_ae}")
+                kill_switch_result = {"persisted": False, "error": str(_ae)}
+            if not kill_switch_result.get("persisted"):
+                return api_error(
+                    "KILL_SWITCH_PERSIST_ERROR",
+                    "暂停标记未持久化，已中止包含 Playbook 仓的全平请求",
+                    502, retryable=True,
+                    data={"target_env": _EMERGENCY_TARGET_ENV, "fully_flat": False,
+                          "kill_switch": kill_switch_result, "closed": 0, "outcomes": []},
+                )
+            if kill_switch_result.get("notification_status") == "request_failed":
+                warnings.append("Kill Switch 已持久化，但紧急通知请求失败")
+            logger.critical("[RiskCmd] 紧急全平含 Playbook 仓 → Kill Switch 已持久化")
 
-        closed = 0
         errors = []
         skipped_playbook = []
+        outcomes = []
         from app.web_dashboard.manual_order_service import get_manual_order_service
         svc = get_manual_order_service()
 
         for pos in pos_raw:
             symbol = str(pos.get("code", ""))
-            qty = int(abs(float(pos.get("qty", 0))))
+            qty = _nonnegative_qty(pos.get("qty"))
+            if qty is None:
+                errors.append(f"{symbol}: 持仓数量不可解析")
+                outcomes.append(_close_execution_receipt(symbol, 0, {
+                    "success": False, "error": "持仓数量不可解析",
+                }))
+                continue
             if qty <= 0:
                 continue
             if symbol in _pb_symbols and not _include_pb:
                 skipped_playbook.append(symbol)
-                logger.warning(
-                    f"[RiskCmd] 紧急全平跳过 Playbook 自管仓 {symbol} "
-                    f"(由 monitor_playbook_sim_exits 管理; 需 include_playbook=true 才一并平)"
-                )
+                logger.warning(f"[RiskCmd] 紧急全平跳过 Playbook 自管仓 {symbol}")
                 continue
             try:
                 result = svc.close_position(symbol=symbol, reason="紧急平仓(Dashboard)", close_qty=qty)
-                if result.get("success"):
-                    closed += 1
-                else:
-                    errors.append(f"{symbol}: {result.get('error', '未知错误')}")
+                receipt = _close_execution_receipt(symbol, qty, result)
+                outcomes.append(receipt)
+                if not receipt["accepted"]:
+                    errors.append(f"{symbol}: {receipt['error'] or '订单未受理'}")
             except Exception as e:
                 errors.append(f"{symbol}: {e}")
+                outcomes.append(_close_execution_receipt(symbol, qty, {
+                    "success": False, "error": str(e),
+                }))
 
         ds.invalidate_cache()
-        msg = f"平仓 {closed} 只" + (f", {len(errors)} 只失败" if errors else "")
+        # 最终核验绕缓存且不接受 DB fallback；查询失败只报 unknown，不自动重发。
+        final_snapshot = await ds.get_positions_snapshot_uncached()
+        order_snapshot = svc.get_open_orders_with_status()
+        verification = _apply_emergency_verification(
+            outcomes, skipped_playbook, initial_symbols, final_snapshot, order_snapshot,
+        )
+        closed = sum(item["outcome"] == "closed" for item in outcomes)
+        accepted = sum(item["accepted"] is True for item in outcomes)
+        accepted_unknown = sum(item["accepted"] is None for item in outcomes)
+        msg = (
+            f"券商核验全平 {closed} 只 / 受理 {accepted} 只"
+            f"；提交状态未知 {accepted_unknown} 只"
+            f"；剩余持仓 {len(verification['remaining_positions'])} 只"
+            f"；未决订单 {len(verification['unresolved_orders'])} 条"
+            f"；核验={verification['verification_status']}"
+        )
         if skipped_playbook:
-            msg += (
-                f"; ⚠️ 跳过 {len(skipped_playbook)} 只 Playbook 自管仓 "
-                f"({', '.join(skipped_playbook)}) — 账户未完全平仓, "
-                f"如需一并平请带 include_playbook=true 重发"
-            )
-        logger.warning(f"[RiskCmd] 紧急平仓: {msg}")
+            msg += f"；跳过 Playbook {len(skipped_playbook)} 只"
+        if errors:
+            msg += f"；错误 {len(errors)} 条"
+        logger.warning("[RiskCmd] 紧急全平回执: %s", msg)
         return api_ok({
             "message": msg,
+            "target_env": _EMERGENCY_TARGET_ENV,
+            "requested_qty_total": sum(item["requested_qty"] for item in outcomes),
+            "filled_qty_total": sum(item["filled_qty"] or 0 for item in outcomes),
+            "accepted": accepted,
+            "accepted_unknown": accepted_unknown,
             "closed": closed,
             "errors": errors,
+            "warnings": warnings,
             "skipped_playbook": skipped_playbook,
-            "fully_flat": (not skipped_playbook and not errors),
+            "outcomes": outcomes,
+            "kill_switch": kill_switch_result,
+            **verification,
         })
 
     app.include_router(router)
