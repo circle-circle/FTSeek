@@ -167,6 +167,26 @@ def _mom_quote_price(ctx: Optional[Dict[str, Any]]) -> float:
 _MOM_DEFER_AUDIT_SEEN: set = set()  # {(trade_date, instruction_id, reason)}
 
 
+DAILY_CAP_TERMINAL_SKIP_REASON = "daily_open_count_cap"
+
+
+def _mark_daily_cap_terminal(db: Any, inst: Dict[str, Any], logger: Any) -> bool:
+    """单日开仓数帽命中 ⇒ 落终态 skip_reason (2026-12-16)。
+
+    当日已开仓计数 (substr(entry_time,1,10)=today) 只增不减 ⇒ 本轮之后再复评也
+    不会有额度 (12-16 实测: 5 个标的被拦 64 轮/3.5h 直到 14:00 触发窗截止)。
+    该值已并入 INVALIDATED_SKIP_REASONS ⇒ 下一轮在 auto_execute 头检直接跳过。
+    写库失败只 warn: 退回旧行为 (下轮继续复评), 不会误放行。
+    """
+    try:
+        db.update_instruction_tracking(inst["id"], {"skip_reason": DAILY_CAP_TERMINAL_SKIP_REASON})
+    except Exception as error:
+        logger.warning(f"[playbook] 数量帽终态标记失败 {inst.get('symbol')}: {error}")
+        return False
+    inst["skip_reason"] = DAILY_CAP_TERMINAL_SKIP_REASON
+    return True
+
+
 def _record_mom_defer(db: Any, inst: Dict[str, Any], today: str, reason: str,
                       action: str, gate: str, why: str, logger: Any,
                       emit_exec_gate_audit: Callable, label: str = "MOM-ETF-V1") -> None:
@@ -1998,6 +2018,7 @@ def run_playbook_auto_execute(
                 )
                 _emit_exec_gate_audit(inst, action="skipped_max_positions", entry=_entry,
                                       size=_size, notional=_new_notional)
+                _mark_daily_cap_terminal(db, inst, logger)
                 skipped_count += 1
                 continue
 

@@ -694,3 +694,26 @@ def test_lazy_broker_constructor_timeout_keeps_global_flight_across_owners(monke
     assert flight.value is None and flight.error is None
     assert entry_data_fetch._SIM_BUDGET_QUERY_STATE.flight is None
     sdk.qctx.close.assert_called_once()
+
+
+def test_preflight_defer_carries_underlying_cause(admission, monkeypatch):
+    """2026-12-16: defer 文案必须带出 EntryDataUnavailable 的 __cause__.
+
+    原先 sim_entry_preflight 的 except 只回 "sim_entry_budget: query_failed",
+    09:47-09:56 连撞 13 次时日志里查不出是哪条取数腿坏 (纪律: 只加文案, 判定不变)。
+    """
+    def boom(*args, **kwargs):
+        try:
+            raise RuntimeError("snapshot ret=-1")
+        except RuntimeError as inner:
+            raise entry_data_fetch.EntryDataUnavailable(
+                "sim_entry_budget", "query_failed") from inner
+
+    monkeypatch.setattr(entry_data_fetch, "fetch_entry_sim_budget_snapshot", boom)
+    with budget.sim_entry_account_guard() as guard:
+        assert guard.acquired, guard.reason
+        result = preflight(admission)
+    assert result["deferred"] and result["submission_not_sent"]
+    assert result["reason"].startswith("sim_entry_budget: query_failed")
+    assert "cause=RuntimeError: snapshot ret=-1" in result["reason"]
+    assert "retry after reconciliation" in result["message"]

@@ -568,7 +568,14 @@ def sim_entry_preflight(owner, *, source, symbol, quantity, entry_price, stop_lo
                 "reference_price": _number(entry_price, "entry_invalid", positive=True),
                 "account_id": snapshot["account_id"], **verdict}
     except Exception as error:
-        return defer(str(error) or type(error).__name__)
+        # 2026-12-16: 原先只回 "sim_entry_budget: query_failed" —— EntryDataUnavailable
+        #   把真实的取数/校验失败放进 __cause__, 这里再丢掉 ⇒ 09:47-09:56 连撞 13 次时
+        #   日志里查不出是哪条腿坏。只用附加文案带出 cause; 判定与 reason 前缀不变。
+        _why = str(error) or type(error).__name__
+        _cause = getattr(error, "__cause__", None) or getattr(error, "__context__", None)
+        if _cause is not None:
+            _why = f"{_why} (cause={type(_cause).__name__}: {_cause})"
+        return defer(_why)
 
 
 def begin_sim_submission(preflight, *, client_order_id=None, instruction_id=None):

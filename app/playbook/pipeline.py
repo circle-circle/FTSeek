@@ -2292,7 +2292,7 @@ def _calc_intraday_vol_ratio(data_router, symbol: str,
 INVALIDATED_SKIP_REASONS = frozenset({
     "thesis_drift_invalidate", "TRIPWIRE_INVALIDATED",
     "archetype_ttl_expired", "archetype_level_conflict", "archetype_order_dead",
-})
+}) | {"daily_open_count_cap"}  # 2026-12-16: 单日开仓数帽命中即终态 (计数只增不减)
 
 
 def _calc_vwap_slope(data_router, symbol: str, window: int = 5) -> Optional[float]:
