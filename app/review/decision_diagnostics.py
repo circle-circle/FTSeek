@@ -89,7 +89,9 @@ def _instruction_map(
 def _enrich_rows(
     connection: sqlite3.Connection, start: str, end: str
 ) -> List[Dict[str, Any]]:
-    rows = [dict(row) for row in load_trades(connection, start, end)]
+    # 本模块全部是可核净额诊断；待核交易由 headline 单列，不能在这里按 0 盈亏参与分桶。
+    rows = [dict(row) for row in load_trades(connection, start, end)
+            if row.get("net") is not None]
     instructions = _instruction_map(connection, start, end)
     for row in rows:
         instruction = instructions.get(row.get("decision_id") or "", {})

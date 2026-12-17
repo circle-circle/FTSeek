@@ -18,6 +18,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from app.core.trade_identity import phase_cn, phase_from_time
 from app.review.metric_caliber import caliber_note, dead_rate_caliber, is_be_exit as _is_be_exit
+from app.review.net_basis import resolve_net_pnl
 from app.utils.timezone import to_et
 
 # 展示顺序: 盘前 → 盘中 → 盘后 → 未标注 (未标注恒在末尾, 不许混进任何阶段)
@@ -46,7 +47,9 @@ def load_trades(conn: sqlite3.Connection, start: str, end: str,
                 require_exit: bool = True) -> List[Dict[str, Any]]:
     """读 [start, end] (ET 出场日, 闭区间) 的成交, 归一化阶段。
 
-    require_exit=True 只取**已平仓** (pnl_net 非空), 避免把在场单混进统计。
+    require_exit=True 只取**已平仓**（exit_time 非空）。净额统一走
+    `resolve_net_pnl`：已知净额优先，毛费双已知回算，缺费则保留 None 并单列待核；
+    不再把仅毛额行过滤掉，也不把未知净额当成 0。
     """
     wanted_columns = [
         "id", "symbol", "direction", "entry_time", "exit_time", "exit_reason", "entry_session",
@@ -61,8 +64,8 @@ def load_trades(conn: sqlite3.Connection, start: str, end: str,
     sql = (f"select {', '.join(selected_columns)} "
            "from trade_records where exit_time is not null "
            "and coalesce(data_quality, '') <> 'duplicate_external_close'")
-    if require_exit:
-        sql += " and pnl_net is not null"
+    # exit_time 是已平仓边界；pnl_net/fees_est 是否齐全是另一把结算覆盖尺。
+    # 旧实现在这里追加 pnl_net IS NOT NULL，导致毛费可回算及待核交易整笔消失。
     sql += " order by exit_time, id"
     rows: List[Dict[str, Any]] = []
     for r in conn.execute(sql):
@@ -71,8 +74,10 @@ def load_trades(conn: sqlite3.Connection, start: str, end: str,
             continue
         d = dict(r) if not isinstance(r, sqlite3.Row) else {k: r[k] for k in r.keys()}
         d["stage"] = normalize_stage(d.get("entry_session"), d.get("entry_time"))
-        d["net"] = float(d.get("pnl_net") or 0.0)
-        d["gross"] = float(d.get("realized_pnl") or 0.0)
+        d["net"] = resolve_net_pnl(d)
+        d["net_measurable"] = d["net"] is not None
+        d["gross"] = (float(d["realized_pnl"])
+                      if d.get("realized_pnl") is not None else None)
         d["dir_cn"] = "做多" if str(d.get("direction") or "").upper() in ("BUY", "LONG") else "做空"
         rows.append(d)
     return rows
@@ -108,16 +113,27 @@ def rows_by_exit_stage(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def stage_breakdown(rows: Iterable[Dict[str, Any]]) -> "OrderedDict[str, Dict[str, Any]]":
-    """按阶段聚合: n / 净额 / 胜率 / MFE=0 笔数 / 方向拆分 / 出场原因拆分。"""
+    """按阶段聚合。
+
+    `closed_n` 是实际已平仓数，`n` 是可核净额数，`unknown_n` 是待核数；
+    净额、胜率和笔均只使用 `net is not None` 的可核子集，未知绝不按 0 计入。
+    """
     out: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
     for st in _STAGE_ORDER:
-        out[st] = {"n": 0, "net": 0.0, "wins": 0, "mfe0": 0, "be": 0, "dirs": {}, "reasons": {}}
+        out[st] = {"closed_n": 0, "n": 0, "unknown_n": 0, "net": 0.0,
+                   "wins": 0, "mfe0": 0, "be": 0, "dirs": {}, "reasons": {}}
     for r in rows:
         st = r.get("stage") or ""
-        b = out.setdefault(st, {"n": 0, "net": 0.0, "wins": 0, "mfe0": 0, "be": 0, "dirs": {}, "reasons": {}})
+        b = out.setdefault(st, {"closed_n": 0, "n": 0, "unknown_n": 0, "net": 0.0,
+                                "wins": 0, "mfe0": 0, "be": 0, "dirs": {}, "reasons": {}})
+        b["closed_n"] += 1
+        net = r.get("net")
+        if net is None:
+            b["unknown_n"] += 1
+            continue
         b["n"] += 1
-        b["net"] += r["net"]
-        if r["net"] > 0:
+        b["net"] += net
+        if net > 0:
             b["wins"] += 1
         if r.get("mfe_pct") is not None and float(r["mfe_pct"] or 0) <= 0:
             b["mfe0"] += 1
@@ -125,14 +141,14 @@ def stage_breakdown(rows: Iterable[Dict[str, Any]]) -> "OrderedDict[str, Dict[st
             b["be"] += 1
         d = b["dirs"].setdefault(r["dir_cn"], {"n": 0, "net": 0.0})
         d["n"] += 1
-        d["net"] += r["net"]
+        d["net"] += net
         k = str(r.get("exit_reason") or "?")
         e = b["reasons"].setdefault(k, {"n": 0, "net": 0.0})
         e["n"] += 1
-        e["net"] += r["net"]
-    # 丢掉完全为空的阶段桶 (未标注无样本时不必占位)
+        e["net"] += net
+    # 只有完全无已平仓样本的阶段才丢桶；全待核阶段仍须显示 0 可核 + 待核数。
     for st in list(out.keys()):
-        if out[st]["n"] == 0:
+        if out[st]["closed_n"] == 0:
             del out[st]
     return OrderedDict((k, out[k]) for k in _STAGE_ORDER if k in out)
 
@@ -154,22 +170,25 @@ def render_stage_section(rows: List[Dict[str, Any]], title: str = "分阶段成�
     _caliber = caliber or ("阶段=落库 entry_session 优先, 为空按 ET 时钟回退")
     _cal = dead_rate_caliber(rows)
     lines = [f"### {title}",
-             f"_口径: 净额=费后 pnl_net; {_caliber}; 样本 <{MIN_N_FOR_READING} 笔仅作方向性参考_",
+             f"_口径: 净额=已知 pnl_net 或毛费回算, 待核不补0; {_caliber}; 可核样本 <{MIN_N_FOR_READING} 笔仅作方向性参考_",
              f"_{caliber_note(_cal['nonbe_dead'], _cal['nonbe_n'])}_",
              "",
-             "| 阶段 | 笔数 | 净额 | 笔均 | 胜率 | MFE=0 | BE出场 |",
-             "| --- | --- | --- | --- | --- | --- | --- |"]
-    tot_n, tot_net = 0, 0.0
+             "| 阶段 | 已平 | 可核 | 待核 | 已知净额 | 可核笔均 | 可核胜率 | MFE=0 | BE出场 |",
+             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+    tot_closed, tot_n, tot_net = 0, 0, 0.0
     for st, b in bd.items():
+        tot_closed += b["closed_n"]
         tot_n += b["n"]
         tot_net += b["net"]
         wrt = f"{b['wins'] / b['n'] * 100:.0f}%" if b["n"] else "—"
         flag = " ⚠️样本少" if b["n"] < MIN_N_FOR_READING else ""
         _be_pct = f"{b['be'] / b['n'] * 100:.0f}%" if b["n"] else "—"
-        lines.append(f"| {_STAGE_LABEL.get(st, st)}{flag} | {b['n']} | {_fmt(b['net'])} | "
-                     f"{_fmt(b['net'] / b['n'])} | {wrt} | {b['mfe0']} | {_be_pct} |")
+        lines.append(f"| {_STAGE_LABEL.get(st, st)}{flag} | {b['closed_n']} | {b['n']} | "
+                     f"{b['unknown_n']} | {_fmt(b['net'])} | "
+                     f"{_fmt(b['net'] / b['n']) if b['n'] else '—'} | {wrt} | {b['mfe0']} | {_be_pct} |")
     _tot_be = sum(b["be"] for b in bd.values())
-    lines.append(f"| **合计** | {tot_n} | {_fmt(tot_net)} | "
+    _tot_unknown = sum(b["unknown_n"] for b in bd.values())
+    lines.append(f"| **合计** | {tot_closed} | {tot_n} | {_tot_unknown} | {_fmt(tot_net)} | "
                  f"{_fmt(tot_net / tot_n) if tot_n else '—'} | — | — | "
                  f"{(f'{_tot_be / tot_n * 100:.0f}%') if tot_n else '—'} |")
     # 阶段 × 方向 × 出场原因
@@ -179,7 +198,8 @@ def render_stage_section(rows: List[Dict[str, Any]], title: str = "分阶段成�
             for reason, rv in sorted(b["reasons"].items(), key=lambda kv: -kv[1]["n"]):
                 pair = [r for r in rows
                         if (r.get("stage") or "") == st and r["dir_cn"] == d_cn
-                        and str(r.get("exit_reason") or "?") == reason]
+                        and str(r.get("exit_reason") or "?") == reason
+                        and r.get("net") is not None]
                 if not pair:
                     continue
                 net = sum(x["net"] for x in pair)
@@ -193,13 +213,16 @@ def render_stage_section(rows: List[Dict[str, Any]], title: str = "分阶段成�
             lines.append(f"| {_STAGE_LABEL.get(st, st)} | {d_cn} | {reason} | {n} | {_fmt(net)} | "
                          f"{w / n * 100:.0f}% |")
     # 延长时段单列 (盘前+盘后): 用户关心的"延长时段链"口径
-    ext = [r for r in rows if (r.get("stage") or "") in EXT_SESSIONS]
-    if ext:
+    ext_all = [r for r in rows if (r.get("stage") or "") in EXT_SESSIONS]
+    if ext_all:
+        ext = [r for r in ext_all if r.get("net") is not None]
         net = sum(r["net"] for r in ext)
         w = sum(1 for r in ext if r["net"] > 0)
         note = " ⚠️ 样本少, 仅方向性" if len(ext) < MIN_N_FOR_READING else ""
-        lines += ["", f"**延长时段 (盘前+盘后) 单列**: {len(ext)} 笔 / 净 {_fmt(net)} / "
-                      f"胜率 {w / len(ext) * 100:.0f}%{note}",
+        unknown = len(ext_all) - len(ext)
+        lines += ["", f"**延长时段 (盘前+盘后) 单列**: 已平 {len(ext_all)} 笔 / 可核 {len(ext)} 笔"
+                      f" / 待核 {unknown} 笔 / 已知净 {_fmt(net)} / "
+                      f"可核胜率 {(w / len(ext) * 100) if ext else 0:.0f}%{note}",
                   "_盘中 (regular) 与延长时段分账: 混在一起会互相稀释 (实测盘中 327 笔"
                   " +$163 掩盖盘前 4 笔 −$649)_"]
     return "\n".join(lines)

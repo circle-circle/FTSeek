@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 from app.review.actionability_diagnostics import build_actionability_diagnostics
 from app.review.bundle_schema import Bundle, Evidence, Metric
 from app.review.decision_diagnostics import build_decision_diagnostics
+from app.review.net_basis import resolve_net_pnl
 from app.review.stage_stats import load_trades, stage_breakdown
 from app.playbook.instruction_attribution import (
     AMBIGUOUS,
@@ -78,16 +79,19 @@ def _result_metrics(rows: Iterable[Mapping[str, Any]], report_date: str) -> Dict
         truncation_checked=all(row.get("exit_time") is not None for row in ordered_rows),
         note="full-day query has no LIMIT and every selected closed trade carries exit_time",
     )
-    net = round(math.fsum(float(row.get("net") or 0.0) for row in ordered_rows), 2)
+    measurable_rows = [row for row in ordered_rows if row.get("net") is not None]
+    measurable_n = len(measurable_rows)
+    unknown_n = sample_n - measurable_n
+    net = round(math.fsum(float(row["net"]) for row in measurable_rows), 2)
     gross = round(math.fsum(float(row.get("gross") or 0.0) for row in ordered_rows), 2)
     fees = round(math.fsum(float(row.get("fees_est") or 0.0) for row in ordered_rows), 2)
-    wins = sum(1 for row in ordered_rows if float(row.get("net") or 0.0) > 0)
+    wins = sum(1 for row in measurable_rows if float(row["net"]) > 0)
     mfe0 = sum(
         1
-        for row in ordered_rows
+        for row in measurable_rows
         if row.get("mfe_pct") is not None and float(row.get("mfe_pct") or 0.0) <= 0
     )
-    win_rate = round(wins / sample_n, 6) if sample_n else 0.0
+    win_rate = round(wins / measurable_n, 6) if measurable_n else 0.0
     fee_to_gross = round(fees / abs(gross), 6) if gross else 0.0
 
     return {
@@ -96,8 +100,14 @@ def _result_metrics(rows: Iterable[Mapping[str, Any]], report_date: str) -> Dict
         "fees": _metric("fees", fees, sample_n, "usd", evidence),
         "fee_to_gross": _metric("fee_to_gross", fee_to_gross, sample_n, "ratio", evidence),
         "trade_count": _metric("trade_count", sample_n, sample_n, "count", evidence),
-        "win_count": _metric("win_count", wins, sample_n, "count", evidence),
-        "win_rate": _metric("win_rate", win_rate, sample_n, "ratio", evidence),
+        "net_measurable_count": _metric(
+            "net_measurable_count", measurable_n, sample_n, "count", evidence
+        ),
+        "net_unknown_count": _metric(
+            "net_unknown_count", unknown_n, sample_n, "count", evidence
+        ),
+        "win_count": _metric("win_count", wins, measurable_n, "count", evidence),
+        "win_rate": _metric("win_rate", win_rate, measurable_n, "ratio", evidence),
         "mfe0_count": _metric("mfe0_count", mfe0, sample_n, "count", evidence),
     }
 
@@ -124,7 +134,13 @@ def build_slices(
         wins = int(values["wins"])
         win_rate = round(wins / stage_n, 6) if stage_n else 0.0
         slices[stage] = {
-            "n": _metric("n", stage_n, stage_n, "count", evidence),
+            "closed_n": _metric(
+                "closed_n", int(values["closed_n"]), int(values["closed_n"]), "count", evidence
+            ),
+            "n": _metric("n", stage_n, int(values["closed_n"]), "count", evidence),
+            "unknown_n": _metric(
+                "unknown_n", int(values["unknown_n"]), int(values["closed_n"]), "count", evidence
+            ),
             "net": _metric("net", round(float(values["net"]), 2), stage_n, "usd", evidence),
             "gross": _metric(
                 "gross",
@@ -248,6 +264,20 @@ def build_plan_vs_actual(
         if key not in executed_keys and key not in abandoned_keys
     ]
     unplanned_symbols = list(dict.fromkeys(row["symbol"] for row in unplanned_trades))
+    ext_independent_trades = [
+        row for row in unplanned_trades
+        if str(row.get("decision_id") or "").startswith("EXT-")
+    ]
+    attribution_pending_trades = [
+        row for row in unplanned_trades
+        if not str(row.get("decision_id") or "").startswith("EXT-")
+    ]
+    ext_independent_symbols = list(dict.fromkeys(
+        row["symbol"] for row in ext_independent_trades
+    ))
+    attribution_pending_symbols = list(dict.fromkeys(
+        row["symbol"] for row in attribution_pending_trades
+    ))
     ambiguous_symbols = list(dict.fromkeys(row["symbol"] for row in ambiguous_trades))
     sample_n = len(unit_keys)
     evidence = _derived_evidence(
@@ -270,6 +300,12 @@ def build_plan_vs_actual(
         ),
         "executed_count": _metric(
             "executed_count", executed_count, sample_n, "count", evidence
+        ),
+        "executed_symbols": _metric(
+            "executed_symbols", list(dict.fromkeys(
+                key[0] for key in unit_keys if key in executed_keys
+            )),
+            sample_n, "text", evidence
         ),
         "executed_instruction_count": _metric(
             "executed_instruction_count", len(executed_ids), sample_n, "count", evidence
@@ -296,6 +332,20 @@ def build_plan_vs_actual(
         ),
         "unplanned_count": _metric(
             "unplanned_count", len(unplanned_trades), sample_n, "count", evidence
+        ),
+        # EXT 是经授权的独立盘前/盘后策略，不是 DA 计划外越权单。
+        # unplanned_* 保留作非 DA 总账兼容字段；用户面必须拆成 EXT 与真正待核。
+        "ext_independent_count": _metric(
+            "ext_independent_count", len(ext_independent_trades), sample_n, "count", evidence
+        ),
+        "ext_independent_symbols": _metric(
+            "ext_independent_symbols", ext_independent_symbols, sample_n, "text", evidence
+        ),
+        "attribution_pending_count": _metric(
+            "attribution_pending_count", len(attribution_pending_trades), sample_n, "count", evidence
+        ),
+        "attribution_pending_symbols": _metric(
+            "attribution_pending_symbols", attribution_pending_symbols, sample_n, "text", evidence
         ),
         "attribution_ambiguous_count": _metric(
             "attribution_ambiguous_count", len(ambiguous_trades), sample_n, "count", evidence
@@ -404,7 +454,7 @@ def build_da_cohort_risk(
         else:
             open_at_close.append(row)
 
-    realized_values = [row.get("pnl_net") for row in closed]
+    realized_values = [resolve_net_pnl(row) for row in closed]
     realized_complete = all(value is not None for value in realized_values)
     realized_net = (
         round(math.fsum(float(value) for value in realized_values), 2)
@@ -566,13 +616,19 @@ def build_research_arm_split(
     )
 
     def _sum(rows_, key):
-        return round(math.fsum(float(row.get(key) or 0.0) for row in rows_), 2)
+        return round(math.fsum(
+            float(row[key]) for row in rows_ if row.get(key) is not None
+        ), 2)
+
+    def _measurable(rows_):
+        return [row for row in rows_ if row.get("net") is not None]
 
     def _wins(rows_):
-        return sum(1 for row in rows_ if float(row.get("net") or 0.0) > 0)
+        return sum(1 for row in _measurable(rows_) if float(row["net"]) > 0)
 
     def _rate(rows_):
-        return round(_wins(rows_) / len(rows_), 6) if rows_ else 0.0
+        measurable = _measurable(rows_)
+        return round(_wins(measurable) / len(measurable), 6) if measurable else 0.0
 
     source_text = ", ".join(
         f"{source} {count}" for source, count in sorted(sources.items())

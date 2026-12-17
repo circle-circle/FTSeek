@@ -122,12 +122,14 @@ def render_md(bundle: Bundle, escalated: Optional[Dict[str, Any]] = None) -> Tup
         "",
         "| 指标 | 值 |",
         "|---|---:|",
-        f"| 净收益 | {_money(headline['net_pnl']['value'])} |",
-        f"| 毛收益 | {_money(headline['gross_pnl']['value'])} |",
-        f"| 费用 | {_money(headline['fees']['value'])} |",
+        f"| 已知净收益（可核子集） | {_money(headline['net_pnl']['value'])} |",
+        f"| 毛收益（全部已平仓） | {_money(headline['gross_pnl']['value'])} |",
+        f"| 已记录费用 | {_money(headline['fees']['value'])} |",
         f"| 费毛比 | {_ratio(headline['fee_to_gross']['value'])} |",
-        f"| 交易数 | {headline['trade_count']['value']} |",
-        f"| 胜率 | {_ratio(headline['win_rate']['value'])} |",
+        f"| 已平仓 / 可核 / 待核 | {headline['trade_count']['value']} / "
+        f"{headline.get('net_measurable_count', {}).get('value', headline['trade_count']['value'])} / "
+        f"{headline.get('net_unknown_count', {}).get('value', 0)} |",
+        f"| 可核胜率 | {_ratio(headline['win_rate']['value'])} |",
         f"| MFE=0 | {headline['mfe0_count']['value']} |",
         "",
         "## 阶段切片",
@@ -136,13 +138,15 @@ def render_md(bundle: Bundle, escalated: Optional[Dict[str, Any]] = None) -> Tup
     if slices:
         lines.extend(
             [
-                "| 阶段 | n | 净额 | 毛额 | 胜率 | MFE=0 |",
-                "|---|---:|---:|---:|---:|---:|",
+                "| 阶段 | 已平 | 可核 | 待核 | 已知净额 | 毛额 | 可核胜率 | MFE=0 |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|",
             ]
         )
         for stage, row in slices.items():
             lines.append(
-                f"| {_STAGE_LABEL.get(stage, stage)} | {row['n']['value']} | "
+                f"| {_STAGE_LABEL.get(stage, stage)} | "
+                f"{row.get('closed_n', row['n'])['value']} | {row['n']['value']} | "
+                f"{row.get('unknown_n', {}).get('value', 0)} | "
                 f"{_money(row['net']['value'])} | {_money(row['gross']['value'])} | "
                 f"{_ratio(row['win_rate']['value'])} | {row['mfe0']['value']} |"
             )
@@ -334,8 +338,8 @@ def render_md(bundle: Bundle, escalated: Optional[Dict[str, Any]] = None) -> Tup
             "",
             f"- 计划指令：{plan['planned_count']['value']}",
             f"- 已执行计划：{plan['executed_count']['value']}",
-            f"- 错过计划：{plan['missed_count']['value']}",
-            f"- 2分钟门放弃：{plan.get('abandoned_count', {}).get('value', 0)}"
+            f"- 错过计划（不含确认后放弃）：{plan['missed_count']['value']}",
+            f"- 入场确认后主动放弃：{plan.get('abandoned_count', {}).get('value', 0)}"
             + (
                 f"（{', '.join(plan.get('abandoned_symbols', {}).get('value', []))}）"
                 if plan.get('abandoned_symbols', {}).get('value')
@@ -347,7 +351,19 @@ def render_md(bundle: Bundle, escalated: Optional[Dict[str, Any]] = None) -> Tup
                 if plan.get('plan_gap_symbols', {}).get('value')
                 else ""
             ),
-            f"- 计划外交易（含 EXT 未归属）：{plan['unplanned_count']['value']}"
+            f"- EXT 独立策略成交：{plan.get('ext_independent_count', {}).get('value', 0)}"
+            + (
+                f"（{', '.join(plan.get('ext_independent_symbols', {}).get('value', []))}）"
+                if plan.get('ext_independent_symbols', {}).get('value')
+                else ""
+            ),
+            f"- 交易归属待核：{plan.get('attribution_pending_count', {}).get('value', 0)}"
+            + (
+                f"（{', '.join(plan.get('attribution_pending_symbols', {}).get('value', []))}）"
+                if plan.get('attribution_pending_symbols', {}).get('value')
+                else ""
+            ),
+            f"- 非 DA 成交总账（EXT＋待核，兼容字段）：{plan['unplanned_count']['value']}"
             + (
                 f"（{', '.join(plan['unplanned_symbols']['value'])}）"
                 if plan["unplanned_symbols"]["value"]
@@ -522,16 +538,25 @@ def render_md(bundle: Bundle, escalated: Optional[Dict[str, Any]] = None) -> Tup
     full_md = "\n".join(lines)
 
     stage_text = "；".join(
-        f"{_STAGE_LABEL.get(stage, stage)} {row['n']['value']}笔 {_money(row['net']['value'])}"
+        f"{_STAGE_LABEL.get(stage, stage)} 已平{row.get('closed_n', row['n'])['value']}/"
+        f"可核{row['n']['value']}笔 {_money(row['net']['value'])}"
         for stage, row in slices.items()
     ) or "无已平仓样本"
+    measurable_n = headline.get("net_measurable_count", {}).get(
+        "value", headline["trade_count"]["value"]
+    )
+    unknown_n = headline.get("net_unknown_count", {}).get("value", 0)
     push_lines = [
         f"FTSeek-US 复盘 {report_date}（已平仓·按退出日·美元）",
-        f"净 {_money(headline['net_pnl']['value'])} / {headline['trade_count']['value']}笔"
-        f" / 胜率 {_ratio(headline['win_rate']['value'])}",
+        f"已平仓 {headline['trade_count']['value']}，可核 {measurable_n}，待核 {unknown_n}",
+        f"已知净 {_money(headline['net_pnl']['value'])}"
+        f" / 可核胜率 {_ratio(headline['win_rate']['value'])}",
         stage_text,
-        f"计划 {plan['planned_count']['value']}，执行 {plan['executed_count']['value']}，"
-        f"错过 {plan['missed_count']['value']}，计划外 {plan['unplanned_count']['value']}",
+        f"DA 计划 {plan['planned_count']['value']}：成交 {plan['executed_count']['value']}，"
+        f"确认后放弃 {plan.get('abandoned_count', {}).get('value', 0)}，"
+        f"其他未成交 {plan['missed_count']['value']}",
+        f"EXT 独立成交 {plan.get('ext_independent_count', {}).get('value', 0)}，"
+        f"归属待核 {plan.get('attribution_pending_count', {}).get('value', 0)}",
     ]
     if anomalies:
         push_lines.append(f"P0 异常 {len(anomalies)}：{anomalies[0]['kind']}")
@@ -594,10 +619,11 @@ def _push_glossary(headline: dict, ready_rows: list) -> str:
     fees = (headline.get("fees") or {}).get("value")
     if gross is not None and fees is not None:
         parts.append(
-            f"「净」=毛利−费用（本日 毛 {_money(gross)} / 费 {_money(fees)}）"
+            f"毛 {_money(gross)} / 已记录费 {_money(fees)}（全部已平仓；与可核净额覆盖范围可能不同）"
         )
-    else:
-        parts.append("「净」=毛利−费用")
-    parts.append("「计划外」=系统自己加的单（越权警示），「错过」=计划了但没成交")
+    parts.append("「已知净」只覆盖可核交易，待核交易不按0或毛额补入")
+    parts.append("「EXT独立成交」=授权的延长时段策略，不属于DA指令归属；"
+                 "「归属待核」=缺少有效关联，需查证据，不等于违规")
+    parts.append("「其他未成交」=扣除入场确认后主动放弃的计划")
     parts.append("「P0 异常」=当日数据自审发现的严重不一致（0=无）")
     return "白话：" + "；".join(parts) + "。"

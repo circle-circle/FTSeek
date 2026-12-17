@@ -25,6 +25,8 @@ import os
 import json
 import logging
 import sqlite3
+import argparse
+import hashlib
 from pathlib import Path
 from datetime import datetime, timedelta
 from collections import defaultdict
@@ -60,6 +62,17 @@ load_dotenv(BASE_DIR / ".env.us")
 
 DB_PATH = BASE_DIR / "data" / "ftseek_us.db"
 BATTLE_PLAN = BASE_DIR / "data" / "daily_battle_plan_us.json"
+
+# 与 app.review.net_basis.resolve_net_pnl 同一 SQL 合同：
+# 已知净额优先；净额缺失但毛费双已知则回算；缺费保持 UNKNOWN，绝不拿毛额或 0 冒充。
+_NET_SQL = (
+    "CASE WHEN pnl_net IS NOT NULL THEN pnl_net "
+    "WHEN realized_pnl IS NOT NULL AND fees_est IS NOT NULL "
+    "THEN realized_pnl - fees_est ELSE NULL END"
+)
+_NET_MEASURABLE_SQL = f"SUM(CASE WHEN ({_NET_SQL}) IS NOT NULL THEN 1 ELSE 0 END)"
+_NET_WINS_SQL = f"SUM(CASE WHEN ({_NET_SQL}) > 0 THEN 1 ELSE 0 END)"
+_NET_UNKNOWN_SQL = f"(COUNT(*) - COALESCE({_NET_MEASURABLE_SQL}, 0))"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -104,13 +117,15 @@ def attribution_fee_net(db, today, window_days=7):
             SELECT COUNT(*) as cnt,
                    SUM(realized_pnl) as gross,
                    SUM(COALESCE(fees_est, 0)) as fees,
-                   SUM(COALESCE(pnl_net, realized_pnl)) as net,
-                   SUM(CASE WHEN COALESCE(pnl_net, realized_pnl) > 0 THEN 1 ELSE 0 END) as net_wins,
-                   SUM(CASE WHEN realized_pnl > 0 AND COALESCE(pnl_net, realized_pnl) <= 0
+                   SUM({_NET_SQL}) as net,
+                   {_NET_MEASURABLE_SQL} as net_measurable_n,
+                   {_NET_UNKNOWN_SQL} as net_unknown_count,
+                   {_NET_WINS_SQL} as net_wins,
+                   SUM(CASE WHEN realized_pnl > 0 AND {_NET_SQL} <= 0
                        THEN 1 ELSE 0 END) as fake_wins,
                    SUM(CASE WHEN fees_est IS NOT NULL THEN 1 ELSE 0 END) as fee_rows
             FROM trade_records
-            WHERE {where_date} AND realized_pnl IS NOT NULL AND exit_time IS NOT NULL
+            WHERE {where_date} AND exit_time IS NOT NULL
         """, (param,)).fetchone()
 
     # 2026-08-28 出场日记账 (同 AccountCircuitBreaker): "今日"须按出场日归集, 否则
@@ -120,12 +135,15 @@ def attribution_fee_net(db, today, window_days=7):
 
     def _pack(r):
         cnt = r["cnt"] or 0
+        measurable = r["net_measurable_n"] or 0
         return {
             "cnt": cnt,
+            "net_measurable_n": measurable,
+            "net_unknown_count": r["net_unknown_count"] or 0,
             "gross": round(r["gross"] or 0, 2),
             "fees": round(r["fees"] or 0, 2),
             "net": round(r["net"] or 0, 2),
-            "net_win_rate": (r["net_wins"] or 0) / cnt * 100 if cnt else 0,
+            "net_win_rate": (r["net_wins"] or 0) / measurable * 100 if measurable else 0,
             "fake_wins": r["fake_wins"] or 0,
             "fee_coverage": (r["fee_rows"] or 0) / cnt * 100 if cnt else 0,
         }
@@ -141,23 +159,23 @@ def attribution_strategy(db, today, window_days=7):
     _A9_WHERE = a9_clean_where(db)   # A9 schema 探测 (无该列→空串)
     since = (us_eastern_now() - timedelta(days=window_days)).strftime("%Y-%m-%d")
     rows = db.execute(f"""
-        SELECT strategy_id, COUNT(*) as cnt,
-               SUM(CASE WHEN COALESCE(pnl_net, realized_pnl) > 0 THEN 1 ELSE 0 END) as wins,
-               SUM(COALESCE(pnl_net, realized_pnl)) as total_pnl,
-               AVG(COALESCE(pnl_net, realized_pnl)) as avg_pnl,
+        SELECT strategy_id, COUNT(*) as cnt, {_NET_MEASURABLE_SQL} as net_measurable_n,
+               {_NET_WINS_SQL} as wins,
+               SUM({_NET_SQL}) as total_pnl,
+               AVG({_NET_SQL}) as avg_pnl,
                AVG(holding_hours) as avg_hold
         FROM trade_records
-        WHERE trade_date >= ? AND realized_pnl IS NOT NULL AND exit_time IS NOT NULL
+        WHERE trade_date >= ? AND exit_time IS NOT NULL
               {_A9_WHERE}
         GROUP BY strategy_id ORDER BY total_pnl DESC
     """, (since,)).fetchall()
 
     today_rows = db.execute(f"""
-        SELECT strategy_id, COUNT(*) as cnt,
-               SUM(CASE WHEN COALESCE(pnl_net, realized_pnl) > 0 THEN 1 ELSE 0 END) as wins,
-               SUM(COALESCE(pnl_net, realized_pnl)) as total_pnl
+        SELECT strategy_id, COUNT(*) as cnt, {_NET_MEASURABLE_SQL} as net_measurable_n,
+               {_NET_WINS_SQL} as wins,
+               SUM({_NET_SQL}) as total_pnl
         FROM trade_records
-        WHERE substr(exit_time, 1, 10) = ? AND realized_pnl IS NOT NULL AND exit_time IS NOT NULL
+        WHERE substr(exit_time, 1, 10) = ? AND exit_time IS NOT NULL
               {_A9_WHERE}
         GROUP BY strategy_id ORDER BY total_pnl DESC
     """, (today,)).fetchall()
@@ -166,14 +184,18 @@ def attribution_strategy(db, today, window_days=7):
     result = []
     for r in rows:
         sid = r['strategy_id'] or '(未标记)'
-        wr = r['wins'] / r['cnt'] * 100 if r['cnt'] > 0 else 0
+        wr = r['wins'] / r['net_measurable_n'] * 100 if r['net_measurable_n'] > 0 else 0
         t = today_map.get(r['strategy_id'], {})
         result.append({
             "strategy": sid,
-            "cnt": r['cnt'], "wins": r['wins'], "win_rate": wr,
+            "cnt": r['cnt'], "net_measurable_n": r['net_measurable_n'],
+            "net_unknown_count": r['cnt'] - r['net_measurable_n'],
+            "wins": r['wins'], "win_rate": wr,
             "total_pnl": r['total_pnl'] or 0, "avg_pnl": r['avg_pnl'] or 0,
             "avg_hold": r['avg_hold'] or 0,
             "today_cnt": t.get('cnt', 0),
+            "today_net_measurable_n": t.get('net_measurable_n', 0),
+            "today_net_unknown_count": t.get('cnt', 0) - t.get('net_measurable_n', 0),
             "today_pnl": t.get('total_pnl', 0) or 0,
         })
     return result
@@ -198,12 +220,12 @@ def attribution_signal(db, today, window_days=30):
                 ELSE 'NULL'
             END as strength_bucket,
             signal_strength,
-            COUNT(*) as cnt,
-            SUM(CASE WHEN COALESCE(pnl_net, realized_pnl) > 0 THEN 1 ELSE 0 END) as wins,
-            SUM(COALESCE(pnl_net, realized_pnl)) as total_pnl,
-            AVG(COALESCE(pnl_net, realized_pnl)) as avg_pnl
+            COUNT(*) as cnt, {_NET_MEASURABLE_SQL} as net_measurable_n,
+            {_NET_WINS_SQL} as wins,
+            SUM({_NET_SQL}) as total_pnl,
+            AVG({_NET_SQL}) as avg_pnl
         FROM trade_records
-        WHERE trade_date >= ? AND realized_pnl IS NOT NULL AND exit_time IS NOT NULL
+        WHERE trade_date >= ? AND exit_time IS NOT NULL
               {_A9_WHERE}
         GROUP BY strength_bucket
         ORDER BY COALESCE(signal_strength, -1) DESC
@@ -211,8 +233,10 @@ def attribution_signal(db, today, window_days=30):
 
     return [{
         "bucket": r['strength_bucket'],
-        "cnt": r['cnt'], "wins": r['wins'],
-        "win_rate": r['wins'] / r['cnt'] * 100 if r['cnt'] > 0 else 0,
+        "cnt": r['cnt'], "net_measurable_n": r['net_measurable_n'],
+        "net_unknown_count": r['cnt'] - r['net_measurable_n'],
+        "wins": r['wins'],
+        "win_rate": r['wins'] / r['net_measurable_n'] * 100 if r['net_measurable_n'] > 0 else 0,
         "total_pnl": r['total_pnl'] or 0,
         "avg_pnl": r['avg_pnl'] or 0,
     } for r in rows]
@@ -230,13 +254,13 @@ def attribution_exit(db, today, window_days=7):
     _A9_WHERE = a9_clean_where(db)   # A9 schema 探测 (无该列→空串)
     since = (us_eastern_now() - timedelta(days=window_days)).strftime("%Y-%m-%d")
     rows = db.execute(f"""
-        SELECT exit_reason, COUNT(*) as cnt,
-               SUM(CASE WHEN COALESCE(pnl_net, realized_pnl) > 0 THEN 1 ELSE 0 END) as wins,
-               SUM(COALESCE(pnl_net, realized_pnl)) as total_pnl,
-               AVG(COALESCE(pnl_net, realized_pnl)) as avg_pnl,
+        SELECT exit_reason, COUNT(*) as cnt, {_NET_MEASURABLE_SQL} as net_measurable_n,
+               {_NET_WINS_SQL} as wins,
+               SUM({_NET_SQL}) as total_pnl,
+               AVG({_NET_SQL}) as avg_pnl,
                AVG(holding_hours) as avg_hold
         FROM trade_records
-        WHERE trade_date >= ? AND realized_pnl IS NOT NULL AND exit_time IS NOT NULL AND exit_reason IS NOT NULL
+        WHERE trade_date >= ? AND exit_time IS NOT NULL AND exit_reason IS NOT NULL
               {_A9_WHERE}
         GROUP BY exit_reason ORDER BY total_pnl DESC
     """, (since,)).fetchall()
@@ -255,12 +279,13 @@ def attribution_exit(db, today, window_days=7):
         if key not in normalized:
             normalized[key] = {
                 "reason": key,
-                "cnt": 0, "wins": 0,
+                "cnt": 0, "net_measurable_n": 0, "wins": 0,
                 "total_pnl": 0, "total_hold": 0,
                 "sub_reasons": [],
             }
         n = normalized[key]
         n["cnt"] += r['cnt']
+        n["net_measurable_n"] += r['net_measurable_n']
         n["wins"] += r['wins']
         n["total_pnl"] += (r['total_pnl'] or 0)
         n["total_hold"] += (r['avg_hold'] or 0) * r['cnt']
@@ -271,10 +296,12 @@ def attribution_exit(db, today, window_days=7):
         result.append({
             "reason": n["reason"],
             "cnt": n["cnt"],
+            "net_measurable_n": n["net_measurable_n"],
+            "net_unknown_count": n["cnt"] - n["net_measurable_n"],
             "wins": n["wins"],
-            "win_rate": n["wins"] / n["cnt"] * 100 if n["cnt"] > 0 else 0,
+            "win_rate": n["wins"] / n["net_measurable_n"] * 100 if n["net_measurable_n"] > 0 else 0,
             "total_pnl": n["total_pnl"],
-            "avg_pnl": n["total_pnl"] / n["cnt"] if n["cnt"] > 0 else 0,
+            "avg_pnl": n["total_pnl"] / n["net_measurable_n"] if n["net_measurable_n"] > 0 else 0,
             "avg_hold": n["total_hold"] / n["cnt"] if n["cnt"] > 0 else 0,
             "sub_reasons": n["sub_reasons"],
         })
@@ -291,12 +318,12 @@ def attribution_regime(db, today, window_days=7):
     _A9_WHERE = a9_clean_where(db)   # A9 schema 探测 (无该列→空串)
     since = (us_eastern_now() - timedelta(days=window_days)).strftime("%Y-%m-%d")
     rows = db.execute(f"""
-        SELECT market_regime, COUNT(*) as cnt,
-               SUM(CASE WHEN COALESCE(pnl_net, realized_pnl) > 0 THEN 1 ELSE 0 END) as wins,
-               SUM(COALESCE(pnl_net, realized_pnl)) as total_pnl,
-               AVG(COALESCE(pnl_net, realized_pnl)) as avg_pnl
+        SELECT market_regime, COUNT(*) as cnt, {_NET_MEASURABLE_SQL} as net_measurable_n,
+               {_NET_WINS_SQL} as wins,
+               SUM({_NET_SQL}) as total_pnl,
+               AVG({_NET_SQL}) as avg_pnl
         FROM trade_records
-        WHERE trade_date >= ? AND realized_pnl IS NOT NULL AND exit_time IS NOT NULL
+        WHERE trade_date >= ? AND exit_time IS NOT NULL
               {_A9_WHERE}
         GROUP BY market_regime ORDER BY cnt DESC
     """, (since,)).fetchall()
@@ -314,8 +341,10 @@ def attribution_regime(db, today, window_days=7):
 
     return [{
         "regime": r['market_regime'] or '(未知)',
-        "cnt": r['cnt'], "wins": r['wins'],
-        "win_rate": r['wins'] / r['cnt'] * 100 if r['cnt'] > 0 else 0,
+        "cnt": r['cnt'], "net_measurable_n": r['net_measurable_n'],
+        "net_unknown_count": r['cnt'] - r['net_measurable_n'],
+        "wins": r['wins'],
+        "win_rate": r['wins'] / r['net_measurable_n'] * 100 if r['net_measurable_n'] > 0 else 0,
         "total_pnl": r['total_pnl'] or 0,
         "signal_cnt": signal_map.get(r['market_regime'], {}).get('cnt', 0),
         "signal_wr": (signal_map.get(r['market_regime'], {}).get('wins', 0) /
@@ -331,22 +360,24 @@ def attribution_trend(db, today):
     _A9_WHERE = a9_clean_where(db)   # A9 schema 探测 (无该列→空串)
     since_5d = (us_eastern_now() - timedelta(days=7)).strftime("%Y-%m-%d")
     rows = db.execute(f"""
-        SELECT trade_date, COUNT(*) as cnt,
-               SUM(CASE WHEN COALESCE(pnl_net, realized_pnl) > 0 THEN 1 ELSE 0 END) as wins,
-               SUM(COALESCE(pnl_net, realized_pnl)) as total_pnl,
-               AVG(COALESCE(pnl_net, realized_pnl)) as avg_pnl,
-               MAX(COALESCE(pnl_net, realized_pnl)) as best,
-               MIN(COALESCE(pnl_net, realized_pnl)) as worst
+        SELECT trade_date, COUNT(*) as cnt, {_NET_MEASURABLE_SQL} as net_measurable_n,
+               {_NET_WINS_SQL} as wins,
+               SUM({_NET_SQL}) as total_pnl,
+               AVG({_NET_SQL}) as avg_pnl,
+               MAX({_NET_SQL}) as best,
+               MIN({_NET_SQL}) as worst
         FROM trade_records
-        WHERE trade_date >= ? AND realized_pnl IS NOT NULL AND exit_time IS NOT NULL
+        WHERE trade_date >= ? AND exit_time IS NOT NULL
               {_A9_WHERE}
         GROUP BY trade_date ORDER BY trade_date DESC
     """, (since_5d,)).fetchall()
 
     daily = [{
         "date": r['trade_date'], "cnt": r['cnt'],
+        "net_measurable_n": r['net_measurable_n'],
+        "net_unknown_count": r['cnt'] - r['net_measurable_n'],
         "wins": r['wins'],
-        "win_rate": r['wins'] / r['cnt'] * 100 if r['cnt'] > 0 else 0,
+        "win_rate": r['wins'] / r['net_measurable_n'] * 100 if r['net_measurable_n'] > 0 else 0,
         "total_pnl": r['total_pnl'] or 0,
         "avg_pnl": r['avg_pnl'] or 0,
         "best": r['best'] or 0, "worst": r['worst'] or 0,
@@ -386,7 +417,7 @@ def attribution_execution(db, today, window_days=7):
     # ghost/orphan 占比
     total_trades = db.execute(f"""
         SELECT COUNT(*) FROM trade_records
-        WHERE trade_date >= ? AND realized_pnl IS NOT NULL AND exit_time IS NOT NULL
+        WHERE trade_date >= ? AND exit_time IS NOT NULL
               {_A9_WHERE}
     """, (since,)).fetchone()[0]
 
@@ -399,11 +430,11 @@ def attribution_execution(db, today, window_days=7):
 
     # 方向分布
     direction = db.execute(f"""
-        SELECT direction, COUNT(*) as cnt,
-               SUM(CASE WHEN COALESCE(pnl_net, realized_pnl) > 0 THEN 1 ELSE 0 END) as wins,
-               SUM(COALESCE(pnl_net, realized_pnl)) as total_pnl
+        SELECT direction, COUNT(*) as cnt, {_NET_MEASURABLE_SQL} as net_measurable_n,
+               {_NET_WINS_SQL} as wins,
+               SUM({_NET_SQL}) as total_pnl
         FROM trade_records
-        WHERE trade_date >= ? AND realized_pnl IS NOT NULL AND exit_time IS NOT NULL
+        WHERE trade_date >= ? AND exit_time IS NOT NULL
               {_A9_WHERE}
         GROUP BY direction
     """, (since,)).fetchall()
@@ -415,8 +446,10 @@ def attribution_execution(db, today, window_days=7):
         "ghost_orphan_pct": ghost_orphan / total_trades * 100 if total_trades > 0 else 0,
         "direction": [{
             "dir": r['direction'], "cnt": r['cnt'],
+            "net_measurable_n": r['net_measurable_n'],
+            "net_unknown_count": r['cnt'] - r['net_measurable_n'],
             "wins": r['wins'],
-            "win_rate": r['wins'] / r['cnt'] * 100 if r['cnt'] > 0 else 0,
+            "win_rate": r['wins'] / r['net_measurable_n'] * 100 if r['net_measurable_n'] > 0 else 0,
             "total_pnl": r['total_pnl'] or 0,
         } for r in direction],
     }
@@ -472,7 +505,7 @@ def attribution_risk(db, today):
     # 最大连续亏损
     recent_trades = db.execute(f"""
         SELECT realized_pnl FROM trade_records
-        WHERE trade_date >= date(?, '-7 days') AND realized_pnl IS NOT NULL AND exit_time IS NOT NULL
+        WHERE trade_date >= date(?, '-7 days') AND exit_time IS NOT NULL
               {_A9_WHERE}
         ORDER BY entry_time
     """, (today,)).fetchall()
@@ -500,43 +533,52 @@ def attribution_risk(db, today):
 # 作战计划归因
 # ════════════════════════════════════════════════════════════
 def attribution_plan(db, today, plan):
-    """计划 vs 执行: 命中/错失/计划外
+    """计划 vs 执行：与判决书共用严格指令归属和 EXT/待核分账。"""
+    from app.review.bundle_builder import build_plan_vs_actual
 
-    SSOT 是 playbook_instructions 表（当天实际指令），不是 JSON 文件
-    （JSON 可能是昨天的残留，导致用旧计划归因今天的交易）。
-    """
     rows = db.execute("""
-        SELECT symbol, direction, confidence FROM playbook_instructions
+        SELECT confidence FROM playbook_instructions
         WHERE date = ? AND direction != 'SKIP'
     """, (today,)).fetchall()
-
-    plan_targets = {r['symbol']: r for r in rows}
-    traded = db.execute("""
-        SELECT DISTINCT symbol FROM trade_records WHERE trade_date = ?
-    """, (today,)).fetchall()
-    traded_set = {r['symbol'] for r in traded}
-
-    missed = []
-    for sym, target in plan_targets.items():
-        if sym not in traded_set:
-            missed.append({
-                "symbol": sym,
-                "direction": target["direction"],
-                "urgency": "?",
-                "rationale": "",
-            })
-
-    unplanned = [sym for sym in traded_set if sym not in plan_targets]
-
-    # ponytail: confidence 从 DB 行直接取，不依赖 JSON 字段名（修 final_confidence bug）
     confidences = [r['confidence'] for r in rows if r['confidence']]
     avg_conf = round(sum(confidences) / max(len(confidences), 1), 0) if confidences else 0
 
+    metrics = build_plan_vs_actual(db, today)
+
+    def value(name, default=None):
+        metric = metrics.get(name)
+        return metric.value if metric is not None else default
+
+    missed_symbols = set(value("abandoned_symbols", []))
+    # missed_count 已排除确认放弃；详细标的由计划单元与执行/放弃状态确定。
+    planned_symbols = {
+        row["symbol"] for row in db.execute(
+            "SELECT symbol FROM playbook_instructions WHERE date = ? "
+            "AND (direction IN ('BUY','SELL_SHORT') "
+            "OR skip_reason = 'entry_confirm_reversed')", (today,)
+        ).fetchall()
+    }
+    # 标的列表只用于展示；数量与计划单元指标始终以 bundle 为准。
+    executed_count = value("executed_count", 0)
+    abandoned_count = value("abandoned_count", 0)
+    missed_count = value("missed_count", 0)
+    unresolved = value("attribution_pending_symbols", [])
+    if missed_count:
+        detail_candidates = sorted(
+            planned_symbols - set(value("executed_symbols", [])) - missed_symbols
+        )[:missed_count]
+    else:
+        detail_candidates = []
     return {
-        "plan_count": len(plan_targets),
-        "executed": len(traded_set & set(plan_targets.keys())),
-        "missed": missed,
-        "unplanned": unplanned,
+        "plan_count": value("planned_count", 0),
+        "executed": executed_count,
+        "missed": [{"symbol": symbol, "direction": "?", "urgency": "?", "rationale": ""}
+                   for symbol in detail_candidates[:missed_count]],
+        "abandoned_count": abandoned_count,
+        "abandoned_symbols": value("abandoned_symbols", []),
+        "unplanned": unresolved,
+        "ext_independent": value("ext_independent_symbols", []),
+        "attribution_ambiguous": value("attribution_ambiguous_symbols", []),
         "confidence": avg_conf,
         "risk_warnings": plan.get("risk_warnings", []),
         "debate_summary": plan.get("debate_summary", ""),
@@ -716,21 +758,24 @@ def build_report(today, strategy, signal, exit_attr, regime, trend,
         L.append("## 💰 费用净额总览 (毛/费/净)")
         if ft["cnt"]:
             L.append(
-                f"  **今日**(出场日口径, substr(exit_time,1,10)): {ft['cnt']}笔 毛${ft['gross']:+,.2f} "
-                f"费${ft['fees']:,.2f} → **净${ft['net']:+,.2f}** "
-                f"| 净胜率{ft['net_win_rate']:.0f}%"
+                f"  **今日**(出场日口径, substr(exit_time,1,10)): 已平仓{ft['cnt']}笔 / "
+                f"可核{ft['net_measurable_n']}笔 / 待核{ft['net_unknown_count']}笔 | "
+                f"毛${ft['gross']:+,.2f} 费${ft['fees']:,.2f} → **已知净${ft['net']:+,.2f}** "
+                f"| 可核净胜率{ft['net_win_rate']:.0f}%"
                 + (f" | ⚠️假盈利{ft['fake_wins']}笔" if ft["fake_wins"] else "")
             )
         if fw["cnt"]:
             L.append(
-                f"  **近{fee_net['window_days']}日**(入场日口径, trade_date 分桶): {fw['cnt']}笔 毛${fw['gross']:+,.2f} "
-                f"费${fw['fees']:,.2f} → **净${fw['net']:+,.2f}** "
-                f"| 净胜率{fw['net_win_rate']:.0f}%"
+                f"  **近{fee_net['window_days']}日**(入场日口径, trade_date 分桶): 已平仓{fw['cnt']}笔 / "
+                f"可核{fw['net_measurable_n']}笔 / 待核{fw['net_unknown_count']}笔 | "
+                f"毛${fw['gross']:+,.2f} 费${fw['fees']:,.2f} → **已知净${fw['net']:+,.2f}** "
+                f"| 可核净胜率{fw['net_win_rate']:.0f}%"
                 + (f" | ⚠️假盈利{fw['fake_wins']}笔" if fw["fake_wins"] else "")
             )
         if ft["cnt"] == 0 and fw["cnt"] == 0:
             L.append("  窗口内无已平仓记录")
         L.append(f"  (费用字段覆盖率: 今日{ft['fee_coverage']:.0f}%/窗口{fw['fee_coverage']:.0f}% — fees_est非缺失占比, 非利润覆盖费用)")
+        L.append("  (已知净额/可核净胜率只覆盖可核子集；待核交易不按0或毛额补入，最终净额暂未确定)")
         L.append("")
 
     # ─── 辩论结论 (最重要，放最前面) ───
@@ -765,7 +810,7 @@ def build_report(today, strategy, signal, exit_attr, regime, trend,
         marker = " ◀" if d['date'] == today else ""
         pnl_str = f"${d['total_pnl']:+,.0f}"
         L.append(
-            f"  {d['date']}: {d['cnt']}笔 净胜率{d['win_rate']:.0f}% "
+            f"  {d['date']}: {d['cnt']}笔(可核{d['net_measurable_n']}) 可核净胜率{d['win_rate']:.0f}% "
             f"PnL={pnl_str} "
             f"best=${d['best']:+,.0f} worst=${d['worst']:+,.0f}{marker}"
         )
@@ -781,7 +826,7 @@ def build_report(today, strategy, signal, exit_attr, regime, trend,
         today_str = f" | 今日: {s['today_cnt']}笔 ${s['today_pnl']:+,.0f}" if s['today_cnt'] > 0 else ""
         L.append(
             f"  {pnl_marker} **{s['strategy']}**: {s['cnt']}笔 "
-            f"净胜率{s['win_rate']:.0f}% PnL=${s['total_pnl']:+,.0f} "
+            f"净胜率{s['win_rate']:.0f}% (可核{s['net_measurable_n']}/{s['cnt']}) PnL=${s['total_pnl']:+,.0f} "
             f"均持{s['avg_hold']:.1f}h{today_str}"
         )
     L.append("")
@@ -792,7 +837,7 @@ def build_report(today, strategy, signal, exit_attr, regime, trend,
         pnl_marker = "🟢" if s['total_pnl'] > 0 else ("🔴" if s['total_pnl'] < 0 else "⚪")
         L.append(
             f"  {pnl_marker} {s['bucket']}: {s['cnt']}笔 "
-            f"净胜率{s['win_rate']:.0f}% PnL=${s['total_pnl']:+,.0f} "
+            f"净胜率{s['win_rate']:.0f}% (可核{s['net_measurable_n']}/{s['cnt']}) PnL=${s['total_pnl']:+,.0f} "
             f"avg=${s['avg_pnl']:+,.0f}"
         )
     L.append("")
@@ -809,7 +854,7 @@ def build_report(today, strategy, signal, exit_attr, regime, trend,
         pnl_marker = "🟢" if e['total_pnl'] > 0 else ("🔴" if e['total_pnl'] < 0 else "⚪")
         L.append(
             f"  {pnl_marker} {e['reason']}: {e['cnt']}笔 "
-            f"净胜率{e['win_rate']:.0f}% PnL=${e['total_pnl']:+,.0f} "
+            f"净胜率{e['win_rate']:.0f}% (可核{e['net_measurable_n']}/{e['cnt']}) PnL=${e['total_pnl']:+,.0f} "
             f"avg=${e['avg_pnl']:+,.0f}"
         )
         total_exit_pnl += e['total_pnl']
@@ -854,7 +899,7 @@ def build_report(today, strategy, signal, exit_attr, regime, trend,
     L.append("## 🌡️ 环境归因 (近7日)")
     for r in regime:
         L.append(
-            f"  {r['regime']}: {r['cnt']}笔 净胜率{r['win_rate']:.0f}% "
+            f"  {r['regime']}: {r['cnt']}笔(可核{r['net_measurable_n']}) 可核净胜率{r['win_rate']:.0f}% "
             f"PnL=${r['total_pnl']:+,.0f} "
             f"(信号层面: {r['signal_cnt']}条 净胜率{r['signal_wr']:.0f}%)"
         )
@@ -865,7 +910,7 @@ def build_report(today, strategy, signal, exit_attr, regime, trend,
         L.append("## 🧭 方向归因 (近7日)")
         for d in execution['direction']:
             L.append(
-                f"  {d['dir']}: {d['cnt']}笔 净胜率{d['win_rate']:.0f}% "
+                f"  {d['dir']}: {d['cnt']}笔(可核{d['net_measurable_n']}) 可核净胜率{d['win_rate']:.0f}% "
                 f"PnL=${d['total_pnl']:+,.0f}"
             )
         L.append("")
@@ -927,21 +972,25 @@ def build_report(today, strategy, signal, exit_attr, regime, trend,
         L.append("")
 
     # ─── 作战计划 ───
-    if plan_attr['plan_count'] > 0 or plan_attr['unplanned']:
+    if plan_attr['plan_count'] > 0 or plan_attr['unplanned'] or plan_attr.get('ext_independent'):
         L.append("## 📋 计划 vs 执行")
         L.append(
             f"  计划标的: {plan_attr['plan_count']} | "
             f"执行: {plan_attr['executed']} | "
-            f"错失: {len(plan_attr['missed'])} | "
-            f"计划外: {len(plan_attr['unplanned'])}"
+            f"确认后放弃: {plan_attr.get('abandoned_count', 0)} | "
+            f"其他未成交: {len(plan_attr['missed'])} | "
+            f"EXT独立成交: {len(plan_attr.get('ext_independent', []))} | "
+            f"归属待核: {len(plan_attr['unplanned'])}"
         )
         L.append(f"  信心度: {plan_attr['confidence']}")
         if plan_attr['missed']:
             L.append("  错失:")
             for m in plan_attr['missed'][:3]:
                 L.append(f"    {m['symbol']} ({m['direction']}) urgency={m['urgency']}")
+        if plan_attr.get('ext_independent'):
+            L.append(f"  EXT独立策略成交: {', '.join(plan_attr['ext_independent'][:5])}")
         if plan_attr['unplanned']:
-            L.append(f"  计划外: {', '.join(plan_attr['unplanned'][:5])}")
+            L.append(f"  交易归属待核(不等于越权): {', '.join(plan_attr['unplanned'][:5])}")
         if plan_attr.get('debate_summary'):
             L.append(f"  盘前辩论摘要: {str(plan_attr['debate_summary'])[:100]}")
         L.append("")
@@ -961,18 +1010,20 @@ def build_report(today, strategy, signal, exit_attr, regime, trend,
 # 推送
 # ════════════════════════════════════════════════════════════
 def notify(message: str):
-    # 2026-08-09 (风暴消除): 改走 PushHub 统一通道 (DingTalk>Feishu 串行备援 + 去重).
-    #   原实现裸调 FeishuNotifier + DingTalkNotifier.
-    #   Qoder 复核修正: ①level 必须 CRITICAL (仅 CRITICAL 广播全通道; NORMAL 是
-    #   任一成功即停 → 飞书静默丢消息) ②返回真实结果, 不恒 (True, True).
+    # 普通归因报告走 NORMAL 主备链，不伪装 CRITICAL 双端广播。
+    # sync=True 返回真实通道结果；只有成功才由调用方写业务级送达状态。
     try:
         from app.push import get_push_hub, PushMessage, Level, Category
+        first_nl = message.find("\n")
+        title = message[:first_nl] if first_nl > 0 else message[:60]
+        body = message[first_nl + 1:] if first_nl > 0 else ""
         ok = get_push_hub().push(PushMessage(
-            title=message[:60],
-            body=message[60:] if len(message) > 60 else "",
-            level=Level.CRITICAL,
+            title=title,
+            body=body,
+            level=Level.NORMAL,
             category=Category.SYSTEM,
-        ))
+            dedup_key=f"post-market-audit:{message[:80]}",
+        ), sync=True)
         logger.info(f"[push] PushHub 推送{'成功' if ok else '失败'}")
         return ok, ok
     except Exception as e:
@@ -983,7 +1034,7 @@ def notify(message: str):
 # ════════════════════════════════════════════════════════════
 # 主流程
 # ════════════════════════════════════════════════════════════
-def run_audit():
+def run_audit(send: bool = True):
     logger.info("🚀 开始美股盘后归因辩论报告...")
 
     today = us_eastern_now().strftime("%Y-%m-%d")
@@ -1023,34 +1074,43 @@ def run_audit():
             window_start=trend.get("window_start")
         )
 
-        # 推送 (当日幂等守卫, 2026-09-26)
-        # 根因: 本脚本无 --dry-run, 任何"验证性实跑"都会真推飞书+钉钉; PushHub 的
-        # dedup_ttl=60s 只挡秒级重复, 挡不住数小时后的重跑 ⇒ 用户当天收到两份同款报告
-        # (2026-09-26 09:34 实证: cron 04:03 已推, 复核时又推一次)。
-        # 修法 = 源头去重: 报告文件已存在即视为"今日已推过", 默认只重生成文件不再推。
-        # 需要强制重推 (如报告内容修订后要覆盖通知) → FTSEEK_AUDIT_FORCE_PUSH=1。
+        # 报告生成与通知投递分开记账。文件存在只代表 GENERATED，不代表已送达；
+        # 同一业务内容的 sha256 在同步确认成功后才落盘，失败可在下次运行补发。
+        from app.utils.atomic_write import atomic_write_json, atomic_write_text
+
         report_dir = BASE_DIR / "logs" / "audit"
         report_dir.mkdir(parents=True, exist_ok=True)
         report_path = report_dir / f"attribution_debate_{today}.md"
-        _already_pushed = report_path.exists()
-        _force = os.environ.get("FTSEEK_AUDIT_FORCE_PUSH", "").strip().lower() in ("1", "true", "yes")
-        if _already_pushed and not _force:
-            logger.info(
-                "⏭️ 跳过推送: %s 已存在 ⇒ 今日报告已推送过 (当日幂等守卫)。"
-                "仅重写报告文件。强制重推: FTSEEK_AUDIT_FORCE_PUSH=1", report_path.name
-            )
+        state_path = report_dir / f"attribution_debate_{today}.push.json"
+        atomic_write_text(report_path, report)
+        logger.info(f"📄 报告已保存: {report_path}")
+
+        business_text = "\n".join(
+            line for line in report.splitlines() if not line.startswith("> 生成时间:")
+        )
+        fingerprint = hashlib.sha256(business_text.encode("utf-8")).hexdigest()
+        state = load_json(state_path)
+        already_pushed = state.get("content_sha256") == fingerprint and state.get("pushed_at")
+        force = os.environ.get("FTSEEK_AUDIT_FORCE_PUSH", "").strip().lower() in ("1", "true", "yes")
+        if not send:
+            logger.info("⏭️ --no-push: 只生成报告，不发送，也不占用投递状态")
+            print(report)
+        elif already_pushed and not force:
+            logger.info("⏭️ 跳过推送: 同一内容已确认送达 (content_sha256=%s)", fingerprint[:12])
             print(report)
         else:
             ok_feishu, ok_dingtalk = notify(report)
             if ok_feishu or ok_dingtalk:
-                logger.info(f"✅ 归因辩论报告已推送 (飞书:{'✓' if ok_feishu else '✗'} 钉钉:{'✓' if ok_dingtalk else '✗'})")
+                atomic_write_json(state_path, {
+                    "report_date": today,
+                    "content_sha256": fingerprint,
+                    "pushed_at": datetime.now(US_EASTERN).isoformat(timespec="seconds"),
+                    "category": "POST_MARKET_AUDIT",
+                })
+                logger.info("✅ 归因辩论报告已确认投递并记录送达状态")
             else:
-                logger.warning("⚠️ 推送失败，报告已保存到日志")
+                logger.warning("⚠️ 推送失败；不写送达状态，下次可补发。报告已保存到日志")
                 print(report)
-
-        # 同时保存完整报告到文件
-        report_path.write_text(report, encoding="utf-8")
-        logger.info(f"📄 报告已保存: {report_path}")
 
         # ── 催化回看闭环 (RFC-Catalyst 2026-05-27) ──
         # 盘前催化预测 vs 实际涨跌 → 教训注入 → 下次盘前自动参考
@@ -1075,5 +1135,16 @@ def run_audit():
         db.close()
 
 
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--no-push", action="store_true",
+        help="只计算并保存/打印报告；不发送，也不改变业务投递状态",
+    )
+    args = parser.parse_args(argv)
+    run_audit(send=not args.no_push)
+    return 0
+
+
 if __name__ == "__main__":
-    run_audit()
+    raise SystemExit(main())

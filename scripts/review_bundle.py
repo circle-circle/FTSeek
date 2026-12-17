@@ -20,6 +20,7 @@ if str(ROOT) not in sys.path:
 from app.review.bundle_builder import build
 from app.review.bundle_render import render_md
 from app.review.criteria_status import (
+    commit_escalation,
     escalation_candidates,
     guard_escalation,
     pending_adjudications,
@@ -132,6 +133,7 @@ def run(
         output_dir / "criteria_escalation_state.json",
         output_dir / "criteria_escalation_state.lock",
         today,
+        mark_sent=False,
     )
     payload = bundle.to_dict()
     full_md, push_text = render_md(bundle, escalated=escalated)
@@ -167,6 +169,13 @@ def run(
             output_dir / f"bundle_{report_date}.push.lock",
             hub_factory,
         )
+        if pushed is True and escalated:
+            commit_escalation(
+                escalated,
+                output_dir / "criteria_escalation_state.json",
+                output_dir / "criteria_escalation_state.lock",
+                today,
+            )
 
     result = {
         "bundle": str(bundle_path),

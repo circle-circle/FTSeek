@@ -94,13 +94,9 @@ class FeishuNotifier:
             if len(self._send_window) >= _MAX_PER_SECOND:
                 return f"rate_window ({len(self._send_window)}/{_MAX_PER_SECOND} in 1s)"
 
-            # 通过 → 记录
+            # 通过 → 记录滑动窗口。内容去重只能在真实成功后写入，
+            # 否则 Hub 的第二次尝试会被第一次失败留下的缓存挡掉。
             self._send_window.append(now)
-            self._dedup_cache[content_hash] = now
-            # 定期清理过期去重条目
-            if len(self._dedup_cache) > 200:
-                cutoff = now - _DEDUP_TTL_SEC
-                self._dedup_cache = {k: v for k, v in self._dedup_cache.items() if v > cutoff}
             return None
 
     def _apply_backoff(self):
@@ -141,6 +137,16 @@ class FeishuNotifier:
                 logger.info(f"飞书推送成功")
                 self._send_times.append(time.time())
                 self._reset_backoff()
+                with self._rate_lock:
+                    now = time.time()
+                    raw = str(payload.get("content", ""))
+                    content_hash = hashlib.md5(raw.encode()).hexdigest()[:12]
+                    self._dedup_cache[content_hash] = now
+                    if len(self._dedup_cache) > 200:
+                        cutoff = now - _DEDUP_TTL_SEC
+                        self._dedup_cache = {
+                            k: v for k, v in self._dedup_cache.items() if v > cutoff
+                        }
                 return True
             elif result.get("code") == 11232 or "frequency" in str(result.get("msg", "")).lower():
                 # 飞书限频错误 → 指数退避

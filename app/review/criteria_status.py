@@ -70,11 +70,13 @@ def guard_escalation(
     state_path: Path,
     lock_path: Path,
     today: str,
+    mark_sent: bool = True,
 ) -> Dict[str, Any] | None:
     """每日最多 1 条催办 (caller 侧限流, flock 守门)。
 
     返回被放行的那一条 (含 `days_ready` / `ready_since`), 或 None (今日已催过)。
-    副作用: 放行时把 `last_escalated_at` 写 today。
+    `mark_sent=False` 只读候选，供“先生成、确认投递后再 commit”的载体使用；
+    默认 True 保留旧调用方行为。
     """
     state_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+", encoding="utf-8") as lock_file:
@@ -86,12 +88,34 @@ def guard_escalation(
             if not candidates:
                 return None
             pick = candidates[0]
+            if not mark_sent:
+                return pick
             atomic_write_json(state_path, {
                 "last_escalated_at": today,
                 "last_escalated_id": pick["id"],
                 "days_ready": pick["days_ready"],
             })
             return pick
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def commit_escalation(
+    pick: Dict[str, Any], state_path: Path, lock_path: Path, today: str
+) -> None:
+    """仅在主复盘同步确认送达后提交当日催办回执。"""
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            state = read_escalation_state(state_path)
+            if state.get("last_escalated_at") == today:
+                return
+            atomic_write_json(state_path, {
+                "last_escalated_at": today,
+                "last_escalated_id": pick["id"],
+                "days_ready": pick["days_ready"],
+            })
         finally:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 

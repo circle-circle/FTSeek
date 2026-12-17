@@ -39,6 +39,7 @@
 | RFC-227/228 外部对账平仓 ACK＋机制标注（d575e27ff→031334fbc） | **下一新自然竞态**验标注持久化/机制一致性（W2）；历史2032/2035/2039/2041/2043不回填 | 用户「授权重启生效」后**12-16 05:49:25 CST激活MainPID1098258，冒烟8/8**；556 intents全BOOKED/858 legs全TERMINAL，META LONG2账实一致。pipeline +2/3700，主审与独立核心230P；external_close11/标注0、重启后无新竞态，W2「未触发」不当PASS。 |
 | 12-16 盘中工程修复（DEB-20261214 §13） | 原cron下一自然tick验报表/日K/备份；服务已重启，W2另待自然样本 | 12工程＋4既有文档；主审514P（230＋115＋169），独立核心230P。**05:49授权激活＋冒烟8/8**。缺净额不冒充净收益、G1/G4覆盖不足fail-close；原生日K订正＋旁锁原子合并；gzip/CRC/原件一致/大小失败关闭；signal_context停更保留事实、纠正调度死亡叙事。真实备份脚本级别6为90.45→18.40MB、恢复一致；L3仅本次用户选择跳过，零commit/push/真实CLI/回填/策略或四锁改动。 |
 | DEB-20261217 EXT 盘前执行边界修复 A/B/C（§4 复核＋§5 实施） | **A/B 下一 EXT cron tick 自然复核（scripts-only，当日 16:02 CST 起，无需重启）**；C 待重启激活（被他人 app WIP 阻塞） | 用户裁「执行落地优化」已落地：A 共享提交边界按单在仓/金额帽复核 fail-closed＋严格臂 break；B 三处最终股数深度/费复核（决策价/点差/漂移逐字不变，SHORT 查 bid）；C DA 回填 SQL 排除 EXT 身份→幻影标记。HEAD 反例 4/4 复现→修复树 12＋5 新用例绿；回归 9F 集合与 HEAD 逐字一致（全既存）；RFC-220 判据/四锁/B档预留不动；已提交 `5942fc2de`、未 push/未重启；§3 展示增强缓行（daily_review/obsidian_writer 他人 WIP）；回滚=`git revert 5942fc2de` |
+| DEB-20261217 复盘通知准确性与投递可靠性核心批 | **17:05 CST 已重启激活并冒烟8/8**；下一盘后自然窗验审计只计算、判决书新摘要及失败补发 | 用户裁「请重启观察，commit 并 push」已执行：MainPID1307520，SIM META2/TSLA5一致、572出场全BOOKED、启动err0。Step1/Step12同净额合同、已平/可核/待核、计划去向、EXT独立成交；生成与送达分账、sync真实结果、飞书失败不耗去重、审计内容级回执、催办确认后提交。12-14真实只读=15/13/2、已知净+$430.15、16=11+1+4、EXT4/待核0；815P/1既存F/1S，棘轮36P/1既存F。第三批整合/UNKNOWN通用outbox未做；提交/推送状态以本分支为准，详见原DEB §14 |
 
 ### B. 待用户一次性裁决（agent 不自动执行）
 
@@ -88,6 +89,13 @@
 ## 历史归档指针
 
 - 2026-11-30 及以前流水已原样移至 `docs/archive/handoff-archive-2026-11.md`；本文件只保留现役队列与 2026-12 起流水。
+
+## 2026-12-17 · 【用户「确认合理有效可进行优化落地」】复盘通知准确性与投递可靠性核心批
+
+- **结论**：`DEB-20261217-review-notification-clarity-and-delivery` 的方向合理，但净额主日报已有他人在途修复，本批未重复重做。已落地 Step1/Step12 同一净额合同、已平仓/可核/待核分列、DA 计划全部去向、EXT 独立成交与归属待核分账；日报生成/送达分离、sync 真实结果、飞书失败不耗去重、审计业务内容回执、催办确认后提交。普通审计不再伪装 CRITICAL 自推，Hermes Step1 固定 `--no-push`；真实风险告警和交易执行未改。
+- **凭据**：9 个生产实现文件（`app/review/{stage_stats,bundle_builder,bundle_render,decision_diagnostics,criteria_status,daily_review}.py`、`app/core/scheduler_triggers.py`、`app/notifier/feishu.py`）＋2 个脚本（`post_market_audit.py`、`review_bundle.py`）＋Hermes runbook＋新 13 例测试及判决书渲染契约；原 DEB §14 与本交接。`daily_review.py` 仅追加本批计划归因，保留他人既有净额修复；`obsidian_writer.py` 未由本批修改。提交/推送状态以当前分支为准。
+- **验证**：新反例 13P；复盘/推送扩展束 **815P/1F/1S**（`/tmp/review_notification_final_20261217.log`），唯一 F 为既存真实库 6 笔外部平仓缺 `pnl_net`；棘轮 **36P/1F**（`/tmp/review_notification_ratchets_20261217.log`），唯一 F 为登记的既存 except:pass 基线增长。静态检查 `/tmp/review_notification_static_20261217.log` rc0。生产库 `mode=ro` 复算 12-14（`/tmp/review_notification_20261214_readonly.json`）：Step1=Step12＝已平15/可核13/待核2、已知净 **+$430.15**、可核胜率84.6154%；计划16=成交11+主动放弃1+其他未成交4，EXT4（AMZN/META/ASML/SNDK）/待核0。复跑命令见 DEB §14.5。
+- **未验证/下一步**：未跑全仓 12k、未真实网络投递、未验下一盘后自然窗。主进程已于 17:05:27 CST 按用户授权重启激活，MainPID **1307520**，启动冒烟 **8/8**（`/tmp/review_notification_restart_smoke_20261217.log`）；启动后 active/running、NRestarts=0、err 日志零条目（`/tmp/review_notification_journal_err_20261217.log`），SIM META LONG2/TSLA LONG5 一致、REAL 无持仓、572 出场全 BOOKED。UNKNOWN 回执核对、通用持久 outbox、晚到数据只发差异、日周月第三批整合未实施；回滚只反向本批 hunks，禁止整文件 checkout `daily_review.py` 误删他人净额修复。
 
 ## 2026-12-17 · 【用户「复查确认，如真实且有效，执行落地优化」】EXT 盘前执行边界修复落地（A/B 下一 tick 生效，C 待重启）
 

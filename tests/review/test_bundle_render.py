@@ -16,12 +16,12 @@ def test_render_contains_result_stage_plan_and_anomaly():
     full_md, push_text = render_md(bundle)
 
     assert "# FTSeek-US 每日复盘 2026-09-18" in full_md
-    assert "| 净收益 | +$125.00 |" in full_md
-    assert "| 盘中 | 1 | +$125.00 | +$130.00 |" in full_md
-    assert "计划外交易" in full_md
+    assert "| 已知净收益（可核子集） | +$125.00 |" in full_md
+    assert "| 盘中 | 1 | 1 | 0 | +$125.00 | +$130.00 |" in full_md
+    assert "非 DA 成交总账" in full_md
     assert "证据" in full_md
     assert "2026-09-18" in push_text
-    assert "净 +$125.00" in push_text
+    assert "已知净 +$125.00" in push_text
 
 
 def test_render_explicitly_lists_p0_anomalies():
@@ -146,12 +146,12 @@ def test_push_carries_glossary_with_caliber_numbers():
     _full, push_text = render_md(bundle)
 
     assert "白话：" in push_text, "推送必须带白话注释行"
-    assert "「净」=毛利−费用" in push_text
-    assert "毛 +$130.00" in push_text and "费 +$5.00" in push_text, (
+    assert "「已知净」只覆盖可核交易" in push_text
+    assert "毛 +$130.00" in push_text and "已记录费 +$5.00" in push_text, (
         "白话行必须就地给出本日毛/费 (口径可见, 不是要读者自己算)")
     assert "（已平仓·按退出日·美元）" in push_text, "抬头须标口径 (窗口/口径/单位)"
-    assert "「计划外」=系统自己加的单" in push_text
-    assert "「错过」" in push_text and "「P0 异常」" in push_text
+    assert "「EXT独立成交」=授权的延长时段策略" in push_text
+    assert "「其他未成交」" in push_text and "「P0 异常」" in push_text
 
 
 def test_glossary_never_invents_numbers_when_headline_lacks_gross_or_fees():
@@ -168,8 +168,8 @@ def test_glossary_never_invents_numbers_when_headline_lacks_gross_or_fees():
     payload["headline"].pop("fees", None)
     from app.review.bundle_render import _push_glossary
     text = _push_glossary(payload["headline"], [])
-    assert "「净」=毛利−费用" in text
-    assert "$" not in text.split("「净」=毛利−费用")[1][:20], "无数据时不得出现金额"
+    assert "「已知净」只覆盖可核交易" in text
+    assert "$" not in text, "无数据时不得出现金额"
     assert "「待裁决」" not in text, "无 ready 行时不该解释待裁决"
 
 
