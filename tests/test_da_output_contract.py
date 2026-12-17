@@ -100,8 +100,22 @@ def restore_call_llm():
 @pytest.fixture(autouse=True)
 def clean_env():
     old = os.environ.pop("DA_SCHEMA_ENFORCE", None)
+    new_flags = {key: os.environ.get(key) for key in
+                 ("DA_PRICED_IN_UNKNOWN", "DA_DIRECTION_PLAN_CONTRACT")}
+    config_flags = {key: getattr(L.config, key) for key in new_flags}
+    # 本文件验证旧基线；新开关有独立专项测试，须显式隔离生产 .env.us 激活值。
+    os.environ["DA_PRICED_IN_UNKNOWN"] = "0"
+    os.environ["DA_DIRECTION_PLAN_CONTRACT"] = "0"
+    L.config.DA_PRICED_IN_UNKNOWN = False
+    L.config.DA_DIRECTION_PLAN_CONTRACT = False
     yield
     os.environ.pop("DA_SCHEMA_ENFORCE", None)
+    for key, value in new_flags.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+        setattr(L.config, key, config_flags[key])
     if old is not None:
         os.environ["DA_SCHEMA_ENFORCE"] = old
 
@@ -819,7 +833,7 @@ class TestRound14:
         # 2026-09-14 v0.79 盘前数据有效性批 (VIX 代理 / 覆盖审计子项 / 板块脉搏日期守卫 /
         #   快照 T-1 口径标注): 三处版本号同步升, 本行是同步棘轮 (历史漏更两次, 见
         #   CHANGELOG 头注 "改 skill 代码的提交必须同步改 SKILL.md 的 version:")。
-        assert frontmatter_version == latest_changelog_version == "0.97"
+        assert frontmatter_version == latest_changelog_version == "0.99"
         assert '.Path(__file__).resolve().parents[1] / "SKILL.md"' in pipeline
         assert "^version:" in pipeline
 

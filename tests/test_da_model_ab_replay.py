@@ -308,6 +308,14 @@ def test_summary_failures_and_skip_only_do_not_invent_stability_or_geometry():
     assert row["stable_direction_rate"] is None
 
 
+def test_qwen4_cost_uses_uncached_and_cached_input_rates():
+    # 900 uncached + 100 cached input, 1000 output tokens.
+    # 900*1.489 + 100*0.07445 + 1000*4.467, divided by 1e6.
+    assert replay.estimate_cost_usd("qwen4-max", 1000, 1000, 100) == 0.00581
+    assert replay.estimate_cost_usd("qwen4-max", 1000, 1000, 2000) == 0.00454
+    assert replay.estimate_cost_usd("unknown", 1000, 1000) is None
+
+
 def test_summary_distinguishes_unpriced_from_zero_cost():
     row = {
         "model": "kimi-k3.1-pro", "day": "2026-11-12", "symbol": "US.NVDA",
@@ -336,6 +344,7 @@ def test_main_defaults_to_dry_run_without_key_or_output(monkeypatch, capsys, tmp
     monkeypatch.setattr(replay, "production_call_settings", lambda: {
         "model": "qwen3.7-max", "max_tokens": 16192,
     })
+    monkeypatch.setattr(replay, "load_system_prompt", lambda: "production-system")
     monkeypatch.setattr(replay, "load_dashscope_key", lambda: (_ for _ in ()).throw(
         AssertionError("dry-run must not load credentials")
     ))

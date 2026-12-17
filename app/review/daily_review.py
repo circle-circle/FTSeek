@@ -850,22 +850,22 @@ class DailyReviewGenerator:
             'executed_targets': [],
             'missed_opportunities': [],
             'unplanned_trades': [],
+            'ext_independent_trades': [],
+            'attribution_pending_trades': [],
+            'abandoned_count': 0,
             'planned_details': [],
             'direction_provenance': {},
         }
 
         try:
             instructions = self._query(
-                "SELECT id, symbol, direction, decision_id FROM playbook_instructions "
+                "SELECT id, symbol, direction, decision_id, skip_reason FROM playbook_instructions "
                 "WHERE date = ? AND (direction IN ('BUY','SELL_SHORT') "
                 "OR skip_reason = 'entry_confirm_reversed')",
                 (date,)
             )
             planned_symbols = sorted({r['symbol'] for r in instructions})
-            if not planned_symbols:
-                return result
-
-            result['plan_available'] = True
+            result['plan_available'] = bool(planned_symbols)
             result['plan_source'] = 'playbook_instructions'
             result['plan_date'] = date
             result['planned_targets'] = planned_symbols
@@ -929,10 +929,27 @@ class DailyReviewGenerator:
                  canonical_plan_direction(planned_by_id[row_id]['direction']))
                 for row_id in executed_ids
             }
+            _abandoned_pairs = {
+                (row['symbol'], canonical_plan_direction(row['direction']))
+                for row in instructions
+                if (row.get('skip_reason') or '') == 'entry_confirm_reversed'
+            }
             result['missed_opportunities'] = sorted({
-                symbol for symbol, _direction in (_planned_pairs - _executed_pairs)
+                symbol for symbol, _direction in (
+                    _planned_pairs - _executed_pairs - _abandoned_pairs
+                )
             })
+            result['abandoned_count'] = len({symbol for symbol, _ in _abandoned_pairs})
+            result['abandoned_symbols'] = sorted({symbol for symbol, _ in _abandoned_pairs})
             result['unplanned_trades'] = sorted({row['symbol'] for row in unplanned_trades})
+            _ext_trades = [row for row in unplanned_trades
+                           if str(row.get('decision_id') or '').startswith('EXT-')]
+            _pending_trades = [row for row in unplanned_trades
+                               if not str(row.get('decision_id') or '').startswith('EXT-')]
+            result['ext_independent_trades'] = sorted({row['symbol'] for row in _ext_trades})
+            result['ext_independent_count'] = len(_ext_trades)
+            result['attribution_pending_trades'] = sorted({row['symbol'] for row in _pending_trades})
+            result['attribution_pending_count'] = len(_pending_trades)
 
             result['planned_count'] = len(planned_symbols)
             result['executed_count'] = len(result['executed_targets'])
@@ -946,7 +963,7 @@ class DailyReviewGenerator:
             })
             result['execution_rate'] = round(
                 len(result['executed_targets']) / len(planned_symbols), 4
-            )
+            ) if planned_symbols else None
 
             confirm_rows = self._load_entry_confirm_directions(date)
             detailed_rows = self._query(
@@ -1543,25 +1560,32 @@ class DailyReviewGenerator:
             import sqlite3 as _s
             from app.core.paths import get_trade_records_db
             conn = _s.connect(str(get_trade_records_db()))
-            real_today = conn.execute(
-                # 2026-08-28 口径统一 (同 intraday_heartbeat._query_today_trades):
-                # ① substr 而非 date() — date() 把行内 -04:00 归一到 UTC, 20:00 ET
-                #    后的出场会被挪一天 (全仓约定 = ET 墙钟日前 10 位);
-                # ② 净额 COALESCE(pnl_net, realized_pnl) — 毛额每笔少计 ~$5 费。
-                "SELECT COUNT(*), COALESCE(SUM(COALESCE(pnl_net, realized_pnl)),0), "
-                "COALESCE(AVG(CASE WHEN COALESCE(pnl_net, realized_pnl)>0 "
-                "THEN 1.0 ELSE 0.0 END),0) "
-                "FROM trade_records WHERE substr(exit_time,1,10)=? "
-                "AND exit_price > 0 AND COALESCE(pnl_net, realized_pnl) IS NOT NULL",
-                (date,)
-            ).fetchone()
-            # REMOVED (2026-06-19): shadow_trades 变体测试不再使用
+            conn.row_factory = _s.Row
+            try:
+                real_rows = conn.execute(
+                    # 与主复盘同一人群: Playbook + 排除幽灵对账；ET 墙钟日。
+                    # 净额/胜率只覆盖可测样本，不用毛额顶替缺失净额。
+                    "SELECT pnl_net, realized_pnl, fees_est FROM trade_records "
+                    "WHERE (trade_date = ? OR substr(exit_time,1,10) = ?) AND exit_price > 0 "
+                    "AND source_type IN ('PLAYBOOK_SIM', 'PLAYBOOK_LIVE') "
+                    "AND (exit_reason IS NULL OR exit_reason != 'PHANTOM_RECONCILE_VOID')",
+                    (date, date)
+                ).fetchall()
+                real_nets = [resolve_net_pnl(dict(row)) for row in real_rows]
+                measurable = [value for value in real_nets if value is not None]
+                unknown = len(real_rows) - len(measurable)
+            finally:
+                conn.close()
+            # REMOVED (2026-06-19): shadow_trades 变体测试不再使用；保留空结果契约。
             shadow_rows = []
-            conn.close()
             return {
                 "real": {
-                    "n": real_today[0], "total_pnl": real_today[1],
-                    "win_rate": real_today[2],
+                    "n": len(real_rows),
+                    "net_measurable_n": len(measurable),
+                    "net_unknown_count": unknown,
+                    "total_pnl": sum(measurable),
+                    "win_rate": (sum(value > 0 for value in measurable) / len(measurable)
+                                 if measurable else 0),
                 },
                 "shadow_by_variant": [
                     {"variant": r[0], "n": r[1], "total_pnl": r[2], "win_rate": r[3]}
@@ -1769,6 +1793,8 @@ class DailyReviewGenerator:
                 'total_trades': summary.get('total_trades', 0),
                 'win_rate': summary.get('win_rate_net', summary.get('win_rate', 0)),
                 'total_pnl': summary.get('total_pnl_net', summary.get('total_pnl', 0)),
+                'net_measurable_n': summary.get('net_measurable_n'),
+                'net_unknown_count': summary.get('net_unknown_count', 0),
                 # 量纲声明: pp = 百分点 (源字段口径), 不是小数 — 渲染端不得再套百分比格式
                 'max_drawdown_pp': summary.get('max_position_drawdown_pp'),
                 'max_drawdown_symbol': summary.get('max_position_drawdown_symbol'),
@@ -1779,9 +1805,9 @@ class DailyReviewGenerator:
                 ),
                 'overnight_risk': report.get('overnight_risk', {}),
                 'trades': [{'code': str(t.get('symbol', '') or ''),
-                            # DEB-20260904 #212: pnl_net 键存在但为 NULL 时
-                            # dict.get 的 default 不生效 — 与 846 行同款的 NULL 感知回退
-                            'pnl': t.get('pnl_net') if t.get('pnl_net') is not None else (t.get('realized_pnl', 0) or 0),
+                            # 与 summary 共用净额真源: 缺净且缺费 = None → N/A；
+                            # 不再用 realized_pnl 毛额或 0 顶替，真实 pnl_net=0 仍保留。
+                            'pnl': resolve_net_pnl(t),
                             'id': str(t.get('id', i))}
                            for i, t in enumerate(trades)],
             }, overwrite=overwrite_postmarket)

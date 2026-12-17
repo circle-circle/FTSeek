@@ -890,8 +890,13 @@ class ObsidianWriter:
         trades = data.get('trades', [])
         # 日报持有的是 trade_records 数字主键；交易页文件名使用 entry_date + US-...-epoch。
         # 两套 ID/日期不可互推，禁止制造必然不可解析的 wikilink，改为明确展示台账 ID。
+        # 净额未知 ≠ 毛额 ≠ 0；真实数值 0 仍按 +0.00 展示。
+        def _trade_pnl(row):
+            value = row.get('pnl')
+            return "N/A（净额未知）" if value is None else f"{float(value):+.2f}"
+
         trade_list = "\n".join(
-            f"- {t['code']} | 台账 #{t.get('id', '')} | {t.get('pnl', 0):+.2f}"
+            f"- {t['code']} | 台账 #{t.get('id', '')} | {_trade_pnl(t)}"
             for t in trades
         ) if trades else "- 无交易"
 
@@ -915,8 +920,8 @@ class ObsidianWriter:
             total_trades=data.get('total_trades', 0),
             closed_trades=len(trades),
             overnight_count=len(opens),
-            win_rate=round(data.get('win_rate', 0), 2),
-            total_pnl=round(data.get('total_pnl', 0), 2),
+            win_rate=round(data['win_rate'], 2) if data.get('win_rate') is not None else None,
+            total_pnl=round(data['total_pnl'], 2) if data.get('total_pnl') is not None else None,
         )
 
         _ov_line = (f"- **总交易**: {data.get('total_trades', 0)}（今日触达；"
@@ -980,14 +985,30 @@ class ObsidianWriter:
             + (f" · {data['max_drawdown_symbol']}" if data.get('max_drawdown_symbol') else "")
             + f" | 当日 {data.get('max_drawdown_n') or 0}/{len(trades)} 笔有非零回撤"
         ) if _dd_pp is not None else f"n/a | 当日 0/{len(trades)} 笔有非零回撤"
+        _net_unknown = data.get('net_unknown_count') or 0
+        _net_measurable = data.get('net_measurable_n')
+        if _net_measurable is None:
+            _net_measurable = len(trades) - _net_unknown
+        _unknown_suffix = f" | {_net_unknown} 笔未知" if _net_unknown else ""
+        _win_rate_value = data.get('win_rate')
+        if not _net_measurable:
+            _win_rate_text = "n/a（无可测净额样本）"
+        elif _win_rate_value is None:
+            _win_rate_text = "n/a"
+        else:
+            _win_rate_text = f"{_win_rate_value:.1%}"
+        _total_pnl_value = data.get('total_pnl', 0)
+        _total_pnl_text = "n/a" if _total_pnl_value is None else f"{float(_total_pnl_value):+.2f}"
+        _net_line = (f"- **已知净额 ({_net_measurable}/{len(trades)} 笔可测)**: "
+                     f"{_total_pnl_text}{_unknown_suffix}")
         content = f"""{fm}
 
 # 盘后复盘: {market} ({date_str})
 
 ## 概览
 {_ov_line}
-- **胜率 (已平口径)**: {data.get('win_rate', 0):.1%}
-- **总盈亏 (已平口径)**: {data.get('total_pnl', 0):+.2f}
+- **胜率 (已平可测净额口径)**: {_win_rate_text}
+{_net_line}
 - **最大单笔持仓回撤**: {_dd_line}
 
 ## 交易明细 (仅已平仓)

@@ -59,6 +59,15 @@ COLLECTED = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _isolate_direction_prompt_flags(monkeypatch):
+    # 本文件验证 EventContext 基线；新 DA 定价/计划开关由专项文件覆盖。
+    monkeypatch.setenv("DA_PRICED_IN_UNKNOWN", "0")
+    monkeypatch.setenv("DA_DIRECTION_PLAN_CONTRACT", "0")
+    monkeypatch.setattr(L.config, "DA_PRICED_IN_UNKNOWN", False)
+    monkeypatch.setattr(L.config, "DA_DIRECTION_PLAN_CONTRACT", False)
+
+
 def _brief(*, as_of: str, validation_errors=None):
     return {
         "brief_id": BRIEF_ID,

@@ -42,6 +42,8 @@
 
 ### B. 待用户一次性裁决（agent 不自动执行）
 
+**2026-12-17 DA 增量优化（离线A/B完成；DA两开关已激活，自然窗待验）**：见 `docs/debates/DEB-20261217-da-instruction-prompt.md` §9–11及 `obsidian_vault/daily/review/2026-12-17_da_prompt_ab.md`。12案例36次分析师调用全部成功，成本$4.39206；8/8归档确定性定价断言消失、严格词表UNKNOWN新增5/8；3/12基线方向不稳、4/12归档与A1/A2不一致。仅1个可归因方向变化（12-11 META BUY→SKIP，但仍带执行价），7例方向—计划不一致，未测SIM经济结果。净额展示修复离线实证=已知净额+$430.15（13/15）、2未知。**已激活 `DA_PRICED_IN_UNKNOWN=1` 与 `DA_DIRECTION_PLAN_CONTRACT=1`，fresh config/指纹/SKIP清理/双关回滚均验证，hermetic 1605P/7F（全为登记存量）；`ALLOW_REAL_TRADING=false`未变，未重启主服务，下一自然DA窗待验。净额app修复因其他agent app WIP未重启部署，不顺带上线。**
+
 **2026-12-14 全链路日志/记录只读复核（仅报告，修复须另批）**：见 `docs/debates/DEB-20261214-full-chain-log-record-review.md`。结论 **周末口径下整体合理正常**（服务活/账实一致/退出链无在途/调度日历相符/备份与告警有回执/周报诚实披露），但分列 **6 项新发现**（N1 G-02 自愈重启不跑启动冒烟且不落送达回执；N2 财报全量路径影子连续 4 ET 日零记录、根因高度疑似日K额度饥饿而 `_kline` 丢弃 msg 使「无日K」成哑读数、看板误报「生产者停摆查 cron」；N3 已退役 RTH fade 车道被报停摆＋陈旧「待裁」叙事；N4 cutover 基线冻结 10-04、P4 跃迁 41 天每日 cooldown_suppressed；N5 异机快照 85.0MB 逼近 GitHub 100MB 硬拒线（≈12-26 外推，失败有钉钉告警不静默）；N6 drawdown_state 自 9-10 无新行＝主管线唯一喂方的口径事实，非故障）、**5 项已知存量**（K1 额度饥饿 F3/RFC-226 仍待裁、K2 D1 停更 32 天 cooldown 静默、K3 不变量 51 处含 W6×3 已于 12-12 05:15 实证推送、K4 Hermes 2 条未 ACK、K5 RSS↓/VmSwap↑）、**5 项文本陈旧**、**3 项未到期**（12-14 RTH 验收窗 CST 22:30 才开始 / fee_gate 今日仅「再议退役」/ cf ≈12-15 05:47）。零 code/config/env/cron/DB/Hermes 改动，零重启/推送/下单/commit；建议≠授权。**12-15 完整 RTH 终验见该 DEB §12：活动出场账本为 `data/playbook_exits.db`（`state` 列，551 全 BOOKED）；额度恢复探测全窗 9 次成功（勘误 §11 初验「未成功」），但结构性饥饿/GC/报价过龄未下降等仍开放。**
 
 **2026-12-13 FTSeek全链路能力/治理审查（仅报告，全部方案待裁）**：见 `docs/debates/DEB-20261213-ftseek-full-chain-capability-governance-audit.md`，24项分级发现＋4项P3观察，含137个安装候选/14项会话可见Skills分层与Hermes128项名称、交易链地图、30P保护测试及局部反例。优先旧指令授权污染/Hook虚假成功与暗暂存/测试隔离/通知ACK；不重新接quality_score/size_hint、不推翻RFC-157、不机械统一恢复SL。未改实现/配置/权限/Skill/Hook/cron，未重启/交易/推送/提交；A–E仅提案，不继承其他任务授权，采样队列不变。
@@ -93,6 +95,27 @@
 - **凭据**：2 生产文件（`scripts/extended_hours_entry_executor.py` +88 行：2960–2967/4574–4589/4236–4239/2386–2403/3852–3871/4171–4192；`app/playbook/pipeline_parts/auto_execute_flow.py` +7 行：803–809）＋3 既有测试 fixture 显式放行在仓帽（short_arm/_stub、research_arm 打标用例、sim_entry_budget ext_setup）＋新 `tests/test_ext_entry_deb20261217_hardening.py`（12 例）＋`tests/playbook/test_entry_data_bounded_fetch.py`（+96 行 5 例）。基线 `52b06a498`；**已提交 `5942fc2de`**（用户令「请commit」；仅本批 7 文件，工作树他人 WIP 如 obsidian_writer/daily_review 未纳入，handoff 仅剥离本批两处插入随 docs 提交）；未 push/未重启。回滚=`git revert 5942fc2de`；A/B 回滚下一 tick 即生效，C 回滚需重启。DEB §4 复核轮/§5 实施轮已写回。
 - **验证**：`./venv/bin/python -I -B /tmp/repro_deb20261217_ext_head.py`（ast 提取 HEAD 源码）反例 4/4 True；HEAD worktree 红凭据 hardening 12 全红＋C 5 例 4 红 1 绿（绿=playbook_sim 对照）；修复树 `pytest tests/test_ext_entry_deb20261217_hardening.py` **12P**、`pytest tests/playbook/test_entry_data_bounded_fetch.py` **160P**（155 既有＋5 新）；10 文件 EXT 回归束修复树 9F/176P vs HEAD 9F/164P，FAILED 集合逐字一致（`/tmp/fixed_bundleA.txt`、`/tmp/head_bundleA.txt`）⇒ 零新增失败；9F 全既存（8 例真实 sim_entry_preflight 打到 tmp 缺 capital_state 表＋1 例 REAL guard 字符串断言位置漂移，根因见 DEB §4）。
 - **未验证/下一步**：EXT 自然 cron 窗（A/B 首个生效 tick=当日 16:02 CST 起，盘前窗 17:02 起有效）；C 激活需 `systemctl restart ftseek-us`＋启动冒烟，被他人 app WIP 阻塞未执行，待独立部署批；§3 展示增强未实施（daily_review/obsidian_writer 他人 WIP 冲突，另批）；作者建议的已有订单/候选快照并行对读影子未跑（用户裁直接落地，DEB §5 已显式记录）；全仓测试束与真实券商成交未验（反例仅证闸门算术）。
+
+## 2026-12-17 · 【用户「按照建议执行优化落地，如合理且正常有效可以上线」】DA 定价与 SKIP 契约激活
+
+- **结论**：`DA_PRICED_IN_UNKNOWN=1` 与 `DA_DIRECTION_PLAN_CONTRACT=1` 已在 `.env.us` 激活，Skill v0.99。前者只改一个 system 条款并重算指纹；后者在最终 direction=SKIP 时确定性清空执行价位、保留研究观察，覆盖双模型改判。fresh config 双臂 ON、完整 synthesize、双关回滚均实证；`ALLOW_REAL_TRADING=false` 未变。
+- **凭据**：仓外 `llm_synth.py/config.py/SKILL.md/CHANGELOG.md`，仓内 model replay、`tests/test_da_direction_plan_contract.py`、版本棘轮与两处旧测试 hermetic 修正、`.env.us`、原DEB §11、本交接。回滚备份 `/opt/ftseek/backups/da-skill-pre-20261217-direction-contract/` 含 `.env.us` 及哈希；任一键置0即恢复对应旧行为，下个Hermes DA进程生效。未重启；提交状态以本分支为准。
+- **验证**：合同＋完整synthesize 8P、连同model replay 23P；激活前扩展933P/3既存F；激活后全量DA/复盘 hermetic **1605P/7F/1S**（`/tmp/da_direction_plan_activated_hermetic_final_20261217.log`），7F为4个旧research-age/crossday字节对拍及既存外部平仓缺净额/except/config三项，未扩基线；有效system修补路径追加78P（`/tmp/da_direction_plan_repair_prompt_tests_20261217.log`）。激活时无DA生产进程，未强制生成生产信号。
+- **未验证/下一步**：下一自然DA窗的真实输入、挑战者/Gate/Playbook传递及SIM经济效果未验。净额app展示修复因其他agent `auto_execute_flow.py`/`extended_hours_entry_executor.py` WIP未重启部署；未平仓META LONG2、TSLA LONG5未动，待独立部署批。
+
+## 2026-12-17 · 【用户批准$8离线A/B】DA定价Prompt真实逐票对照＋净额展示修复
+
+- **结论**：完成12案例36次真实分析师离线回放，交付归档/A1/A2/B逐票证据与计划差异，不再只是方案。8/8候选归档“未定价”断言消失、5/8严格词表UNKNOWN新增；但基线3/12方向不稳、4/12归档与A1/A2不一致，7例方向—计划不一致。只有12-11 META一个可归因方向变化且SKIP仍带执行价，不能称为干净交易改善；未进入生产SIM。
+- **凭据**：`scripts/da_model_ab_replay.py`新增qwen4缓存成本计量；新`da_instruction_prompt_compare.py`及测试；`daily_review.py`/`obsidian_writer.py`净额展示及两测试文件；原DEB §9–10、本交接。原始产物在`data/shadow/da_instruction_prompt/pilot_20261217/`，最终`comparison_final.{json,md}`，Obsidian `daily/review/2026-12-17_da_prompt_ab.md`。36/36成功，估算$4.39206（预算$8），非供应商账单。未重启；提交状态以本分支为准。
+- **验证**：对照器7P；聚焦净额/对照/W456 581P/1S后补frontmatter反例；最终完整review/Obsidian/比较器/棘轮 **760P/3F/1S**（`/tmp/da_instruction_prompt_full_review_closure_20261217.log`），3F为既存外部平仓缺净额前置断言、except 930→932、3配置死键，未扩基线。12-14离线重建=已知净额+$430.15（13/15）＋2未知、胜率84.6%，MSFT#2032/ARM#2035均N/A；证据`/tmp/da_instruction_prompt_net_basis_20261214_final.json`。
+- **未验证/下一步**：未跑挑战者/Gate/Playbook或新旧SIM成交，未证经济改善；净额app修复未重启激活。后续先做SKIP方向—计划一致性；生产Prompt/影子/SIM灰度须独立复核、五槽编额与用户另裁。
+
+## 2026-12-17 · 【用户「执行」「继续」】DA 增量优化第一批：零生产行为＋离线实验臂
+
+- **结论**：保留现役 DA/Playbook，完成预算/Gate/OKR/SKIP 语义纠偏、SKIP 真值表、字段消费登记、挑战者段落可见性与 EventContext 日期审计；新增未激活 `evidence_parity` 和 `priced_in_unknown` 离线臂。未改生产 Prompt、挑战者渲染、合并结果、Gate/仓位/执行/cron，未调用付费模型、未重启。
+- **凭据**：仓内8文件（新 `da_incremental_offline_audit.py`＋新测试、model replay＋其测试、执行契约§13、`test_da_output_contract.py`版本同步、新DEB-20261217、本交接）＋仓外 Hermes `SKILL.md`/`llm_synth.py`/`references/CHANGELOG.md` 三文档/注释文件（Skill v0.98，仅元数据归因切分）。12-16真实29份raw：53段丢失/67段截断（67/67含数字尾部），EventContext 29/29因brief ET12-15≠session12-16未注入；证据卡29份prompt/collected零变化。仓外回滚备份 `/opt/ftseek/backups/da-skill-pre-20261217-incremental-offline/` 哈希匹配实施前。提交状态以本分支为准。
+- **验证**：首轮127P（`/tmp/da_incremental_offline_tests_20261217.log`）；独立复核修正后聚焦32P（`/tmp/da_incremental_review_closure_tests_20261217.log`）；最终扩展束443P/4F（`/tmp/da_incremental_offline_expanded_final_v3_20261217.log`），干净HEAD同4F（2个动态时间brief_expired＋既存except/config棘轮，`/tmp/da_incremental_clean_head_failures_20261217.log`），本批净增失败0。真实审计 `/tmp/da_incremental_offline_20261216_v2.json`；B2 dry-run 6份/2日/实际调用0（`/tmp/da_priced_in_unknown_dryrun_20261217_v2.log`）；证据回放 `/tmp/da_recommendation_evidence_20261216.json`。py_compile/undefined-names/限定diff-check通过。
+- **未验证/下一步**：付费模型质量、生产自然窗、实际成交净收益、下一事件包更新与全仓12k未验；不宣称全仓绿或经济改善。后续付费A1/A2/B预算另裁；B1/B2分开，生产激活/持续影子另裁并处理五槽；12-24 P-A/P-C原机械点不变。
 
 ## 2026-12-16 · 【用户「按照建议执行，并落地根治方案」】VIX CBOE 日频真值与共享冷却上线
 

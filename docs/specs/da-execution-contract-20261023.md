@@ -363,3 +363,26 @@ A9 对照去掉最后一项单独复算；按 source_type 分层且本窗始于 
 - 2026-10-23：按用户要求生成本契约；推荐 B，推荐先做 P1/P2，再逐变量批准 P3/P4，P5 先修尺子。没有把文档请求解释为生产执行授权。
 - 前序只读复核的两项分歧经主审复核：现役记忆查询谓词确实可纳入 9 笔 6/24–6/26 行，不应宣称已有 A10 等价隔离；数字核验虽扣 `quality_score`，但当前 tier 不消费该分，不应宣称有 live 软门拦截。两处均按实际代码／SQL处理，不按审查方多数意见表决。
 - 本契约的独立审查与修订结论写回关联 DEB §十五；批准、实施和运行态验收尚待后续批次，不能将 §9 的目标测试误报为已通过。
+
+## 13. 2026-12-17 现役字段消费者补充登记（零行为变更）
+
+> 本节只登记当前读取面，不授权删字段、改公式、启用路由或改变生产 Prompt。完整实施与验证见 `docs/debates/DEB-20261217-da-incremental-offline-optimization.md`。
+
+| 字段／结构 | 当前分类 | 当前真实消费者与边界 |
+|---|---|---|
+| `direction`／Gate `decision` | `LIVE_ADMISSION` | 非方向结果不进入执行桥；Gate BLOCK 不写自动执行指令。分析师 SKIP 保持 SKIP 的规范见 §6。 |
+| `decision_conf`／`tier` | `LIVE_ADMISSION` | 现役 tier 主要由 score＋decision_conf 及既有约束决定；不得与 quality_score 混用。 |
+| `quality_score` | `MEASUREMENT_ONLY` | 数字溯源、claim、RR 等测量与遥测；不直接决定 final tier，不称 live 硬门。 |
+| adapter/DB `confidence` | `MEASUREMENT_AND_EXISTING_GATE_METADATA` | WARN 会降权，但当前 confidence supply gate、sizing 和 disagreement downsize 不形成额外经济尺寸约束；不同载体置信口径不得混算。 |
+| `position_size_hint` | `DISPLAY_AND_RESEARCH_ONLY` | 进入 bridge/raw 供展示和研究；实际股数由确定性风险预算、价格与既有 caps 计算。 |
+| `execution_plan.entry_price` → raw `planned_entry` | `LIVE_PRICE_ANCHOR` | 保留生成锚，参与不可变入场带及 chase-cap 归一；触发时仍按当前盘口执行，不是忠实限价单。 |
+| 原计划 SL／TP | `LIVE_RISK_INPUT_TRANSFORMED` | 原 SL 有入门前检查，ATR 缺失时可作回退；正常路径按波动桶重算，不能称为实际保护单。 |
+| `chase_cap_price` | `LIVE_PRICE_CONSTRAINT` | 现役归一化与逐轮禁追检查继续生效；违规跳过本轮，不等于永久撤单。 |
+| `conditions` | `LIVE_EXIT_PROFILE` | 由多空 claim 适配并选择退出配置；不等于 `execution_plan.confirmation` 或自然语言入场触发。 |
+| `invalidation`／`invalidation_triggers`／`tripwires` | `SHADOW_AND_MEASUREMENT_ONLY` | 保留失效研究和 checker 记录；当前不自动改指令、撤单或平仓。 |
+| `recommendation_evidence` | `OFFLINE_MEASUREMENT_ONLY` | checkpoint/bridge/raw 的证据血缘，供离线 replay；无 Gate、订单或 sizing 消费。 |
+| `confirmation`／`entry_archetype` | `RESEARCH_TELEMETRY_CURRENTLY` | 限价路由总开关关闭，不能写成机器承诺；archetype 仍有研究与归因消费者，不等于可删。 |
+
+挑战者视图补充：当前 `历史负向论据警示` 与 `本系统成交档案（背景事实）` 未进入白名单，`最新新闻`／`研报`／`社区讨论` 各截断至 600 字。新增 `scripts/da_incremental_offline_audit.py` 只审计这些差异并提供未激活的 `evidence_parity` 离线臂；生产 `_challenger_data_view` 不变。
+
+EventContext 补充：`brief_date_mismatch` 按 brief `as_of` 的 ET 日期与 DA session ET 日期比较。离线诊断只回答日期是否一致，不修改注入窗口，不把前一日 brief 冒充当日事件。

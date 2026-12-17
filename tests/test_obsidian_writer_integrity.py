@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from app.core.obsidian_writer import ObsidianWriter
+from app.review.daily_review import DailyReviewGenerator
 
 
 @pytest.fixture
@@ -64,6 +65,66 @@ def test_postmarket_does_not_mint_dead_numeric_trade_links(writer):
     assert "US.BABA" in text and "台账 #1950" in text
     assert "US.BA" in text and "台账 #1939" in text
     assert "今日触达" in text and "当前过夜持仓" in text
+
+
+def test_postmarket_unknown_net_is_na_and_zero_is_preserved(writer, tmp_path, monkeypatch):
+    monkeypatch.setattr("app.core.obsidian_writer.get_obsidian_writer", lambda **kwargs: writer)
+    monkeypatch.setattr("app.core.paths.get_obsidian_vault", lambda: writer.vault)
+    generator = DailyReviewGenerator.__new__(DailyReviewGenerator)
+    generator.output_dir = tmp_path / "reviews"
+    generator.output_dir.mkdir()
+    report = {
+        "summary": {
+            "total_trades": 2, "total_pnl_net": 0.0, "win_rate_net": 0.5,
+            "net_measurable_n": 1, "net_unknown_count": 1,
+        },
+        "trades": [
+            {"symbol": "US.ZERO", "id": 1, "realized_pnl": 5.0, "fees_est": 5.0, "pnl_net": 0.0},
+            {"symbol": "US.UNKNOWN", "id": 2, "realized_pnl": 11.97, "fees_est": None, "pnl_net": None},
+        ],
+        "open_trades": [],
+    }
+    generator._save_report(report, "2026-12-14")
+    path = Path(writer.vault) / "daily" / "postmarket" / "2026-12-14_us_postmarket.md"
+    text = path.read_text(encoding="utf-8")
+    assert "- US.ZERO | 台账 #1 | +0.00" in text
+    assert "- US.UNKNOWN | 台账 #2 | N/A（净额未知）" in text
+    assert "+11.97" not in text
+    assert "已知净额 (1/2 笔可测)**: +0.00 | 1 笔未知" in text
+    assert "胜率 (已平可测净额口径)**: 50.0%" in text
+
+
+def test_postmarket_zero_measurable_uses_na_and_legacy_coverage_falls_back(writer):
+    path = writer.write_daily_postmarket({
+        "date": "2026-12-14", "market": "US", "total_trades": 2,
+        "total_pnl": 0.0, "win_rate": 0.0,
+        "net_measurable_n": 0, "net_unknown_count": 2,
+        "trades": [
+            {"code": "US.A", "id": "1", "pnl": None},
+            {"code": "US.B", "id": "2", "pnl": None},
+        ],
+    })
+    text = Path(path).read_text(encoding="utf-8")
+    assert "胜率 (已平可测净额口径)**: n/a（无可测净额样本）" in text
+    assert "已知净额 (0/2 笔可测)**: +0.00 | 2 笔未知" in text
+    assert "0.0%" not in text
+
+    legacy_path = writer.write_daily_postmarket({
+        "date": "2026-12-15", "market": "US", "total_trades": 1,
+        "total_pnl": 1.0, "win_rate": 1.0,
+        "trades": [{"code": "US.C", "id": "3", "pnl": 1.0}],
+    })
+    legacy = Path(legacy_path).read_text(encoding="utf-8")
+    assert "已知净额 (1/1 笔可测)**: +1.00" in legacy
+
+    partial_path = writer.write_daily_postmarket({
+        "date": "2026-12-16", "market": "US", "total_trades": 1,
+        "total_pnl": None, "win_rate": None,
+        "trades": [{"code": "US.D", "id": "4", "pnl": 1.0}],
+    })
+    partial = Path(partial_path).read_text(encoding="utf-8")
+    assert "胜率 (已平可测净额口径)**: n/a\n" in partial
+    assert "已知净额 (1/1 笔可测)**: n/a" in partial
 
 
 def test_symbol_page_uses_effective_coverage_and_names_failed_sources(writer, monkeypatch):

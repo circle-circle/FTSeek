@@ -1,7 +1,7 @@
 """复盘/盘后/CLI 三站 "date(exit_time) → substr" 口径统一回归测试 (2026-08-28)。
 
 背景: 全仓"当日"自 2026-08-27/28 起统一 = 出场日 substr(exit_time,1,10) 的
-**ET 墙钟日** + 净额 COALESCE(pnl_net, realized_pnl)。本批是最后一组分叉:
+**ET 墙钟日** + `resolve_net_pnl`（已知净保留；毛费双已知回算；缺费净额未知）。本批是最后一组分叉:
 daily_review._analyze_shadow_vs_real / _analyze_coordinator、
 catalyst.postmarket_review._get_actual_returns、scripts/coordinator_status
 用 SQLite date(exit_time) —— date() 把行内 -04:00 偏移归一到 UTC (+4h),
@@ -37,8 +37,8 @@ def dr_env(tmp_path, monkeypatch):
     conn.execute(
         "CREATE TABLE trade_records ("
         "id INTEGER PRIMARY KEY, symbol TEXT, trade_date TEXT, exit_time TEXT, "
-        "exit_price REAL, realized_pnl REAL, pnl_net REAL, pnl_pct REAL, "
-        "owner_strategy TEXT)"
+        "exit_price REAL, realized_pnl REAL, pnl_net REAL, fees_est REAL, pnl_pct REAL, "
+        "owner_strategy TEXT, source_type TEXT, exit_reason TEXT)"
     )
     # _analyze_coordinator 第 2 步读活跃持仓 (生产库有, 临时库须建)
     conn.execute(
@@ -63,13 +63,15 @@ def dr_env(tmp_path, monkeypatch):
 
 
 def _closed(db, symbol, exit_time, *, net, gross=None, owner="playbook",
-            trade_date="2026-08-26", pnl_pct=None):
+            trade_date="2026-08-26", pnl_pct=None, fees=None):
     conn = sqlite3.connect(str(db))
     conn.execute(
         "INSERT INTO trade_records (symbol, trade_date, exit_time, exit_price, "
-        "realized_pnl, pnl_net, pnl_pct, owner_strategy) VALUES (?,?,?,?,?,?,?,?)",
+        "realized_pnl, pnl_net, fees_est, pnl_pct, owner_strategy, source_type, exit_reason) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (symbol, trade_date, exit_time, 100.0, gross if gross is not None else net,
-         net, pnl_pct if pnl_pct is not None else net / 1000.0, owner),
+         net, fees, pnl_pct if pnl_pct is not None else (net or 0) / 1000.0, owner,
+         "PLAYBOOK_SIM", None),
     )
     conn.commit()
     conn.close()
@@ -85,6 +87,48 @@ def test_shadow_vs_real_is_exit_day_and_net(dr_env):
     assert real["n"] == 2
     assert real["total_pnl"] == pytest.approx(-309.44)   # 净额, 非 -295.54 毛额
     assert real["win_rate"] == pytest.approx(0.0)        # 净口径下两笔皆负
+
+
+def test_shadow_vs_real_unknown_net_is_not_gross_or_zero(dr_env):
+    _closed(dr_env, "US.KNOWN", _NORMAL, net=-2.31, gross=7.06)
+    _closed(dr_env, "US.UNKNOWN", _NORMAL, net=None, gross=11.97, fees=None)
+    _closed(dr_env, "US.DERIVED", _NORMAL, net=None, gross=10.0, fees=4.0)
+    real = DailyReviewGenerator()._analyze_shadow_vs_real(_TODAY)["real"]
+    assert real["n"] == 3
+    assert real["net_measurable_n"] == 2
+    assert real["net_unknown_count"] == 1
+    assert real["total_pnl"] == pytest.approx(3.69)  # -2.31 + (10-4)，不含毛 +11.97
+    assert real["win_rate"] == pytest.approx(0.5)
+
+
+def test_shadow_vs_real_uses_playbook_population_and_excludes_phantom(dr_env):
+    _closed(dr_env, "US.KNOWN", _NORMAL, net=10.0)
+    conn = sqlite3.connect(str(dr_env))
+    conn.execute(
+        "INSERT INTO trade_records (symbol, trade_date, exit_time, exit_price, realized_pnl, "
+        "pnl_net, owner_strategy, source_type) VALUES ('US.MAIN', ?, ?, 100, 999, 999, 'x', 'MAIN_PIPELINE')",
+        (_TODAY, _NORMAL),
+    )
+    conn.execute(
+        "INSERT INTO trade_records (symbol, trade_date, exit_time, exit_price, realized_pnl, "
+        "pnl_net, owner_strategy, source_type, exit_reason) "
+        "VALUES ('US.GHOST', ?, ?, 100, 999, 999, 'x', 'PLAYBOOK_SIM', 'PHANTOM_RECONCILE_VOID')",
+        (_TODAY, _NORMAL),
+    )
+    conn.commit()
+    conn.close()
+    real = DailyReviewGenerator()._analyze_shadow_vs_real(_TODAY)["real"]
+    assert real["n"] == real["net_measurable_n"] == 1
+    assert real["total_pnl"] == pytest.approx(10.0)
+
+
+def test_shadow_vs_real_matches_summary_for_later_close(dr_env):
+    from datetime import datetime, timedelta
+    later = (datetime.fromisoformat(_TODAY) + timedelta(days=1)).date().isoformat()
+    _closed(dr_env, "US.LATER", f"{later}T10:00:00-04:00", net=7.0, trade_date=_TODAY)
+    real = DailyReviewGenerator()._analyze_shadow_vs_real(_TODAY)["real"]
+    assert real["n"] == 1
+    assert real["total_pnl"] == pytest.approx(7.0)
 
 
 def test_shadow_vs_real_late_et_exit_counted(dr_env):

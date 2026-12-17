@@ -22,6 +22,10 @@
   - 每模型同一样本集；样本按日分层，避免单日主导；可用 --repeats 量化同输入波动；
   - 结论只看"三率"（有效/方向/命中），不看个别样本的漂亮论点；
   - 默认 dry-run，只有显式 --execute 才允许付费 API 调用；输出文件不得覆盖。
+  - `--system-mode priced_in_unknown` 是离线单变量臂，只替换“盘前无异动=真 edge”条款；
+    不修改生产 SYSTEM_PROMPT，也不改变 user prompt、挑战者、Gate 或 Playbook。
+  - reachable/hit/fwd 只是日 K 几何与诊断指标，不含真实触发序列、重定价、费用、借券、
+    仓位或退出路径；manifest 恒记 economic_verdict_eligible=false，禁止作为经济毕业依据。
 
 冻结 NVDA 案例（仅回放，不写生产）:
   venv/bin/python scripts/da_model_ab_replay.py --n 8 --per-day 8 \
@@ -32,6 +36,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import collections
 import copy
 import glob
@@ -56,6 +61,7 @@ URL = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
 
 # 预注册成本表 ($/1M token)，仅用于报表，不参与判定
 PRICE = {
+    "qwen4-max": (1.489, 4.467),
     "qwen3.7-max": (9.79, 15.12),
     "deepseek-v4-pro": (1.89, 2.13),
     "deepseek-v4.1-flash": (0.64, 0.21),
@@ -63,6 +69,23 @@ PRICE = {
     "glm-5.3": (6.96, 2.13),
     "glm-5.2": (19.16, 7.68),
 }
+# qwen4-max 缓存命中输入价 ($/1M tokens)，与 unified_config.yaml 的 USD/千 Token 同源。
+CACHED_PRICE = {"qwen4-max": 0.07445}
+
+
+def estimate_cost_usd(model: str, tokens_in: int, tokens_out: int,
+                      cached_tokens: int = 0) -> Optional[float]:
+    """配置价目估算，非供应商账单；缓存命中输入按独立缓存价。"""
+    if model not in PRICE or not tokens_in:
+        return None
+    pin, pout = PRICE[model]
+    cached = max(0, min(int(cached_tokens or 0), int(tokens_in)))
+    uncached = max(0, int(tokens_in) - cached)
+    cached_rate = CACHED_PRICE.get(model, pin)
+    return round((uncached * pin + cached * cached_rate
+                  + (tokens_out or 0) * pout) / 1e6, 5)
+
+
 # 需要显式开启思考的模型 (dashscope 对 glm-5.3 缺参数会 400)
 THINKING = {"glm-5.3", "glm-5.2"}
 # 输出预算: GLM 系思考 token 计入 completion 预算, 3000 会被思考吃光 (实测 finish=length,
@@ -132,11 +155,22 @@ def load_dashscope_key() -> str:
     return str(getattr(da_config, "DASHSCOPE_KEY", "") or "")
 
 
+def _load_skill_literal(name: str) -> str:
+    path = SKILL_SCRIPTS / "llm_synth.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == name for target in node.targets
+        ):
+            value = ast.literal_eval(node.value)
+            if isinstance(value, str):
+                return value
+    raise ValueError(f"static skill literal not found: {name}")
+
+
 def load_system_prompt() -> str:
-    """从生产 skill 取静态 SYSTEM_PROMPT（不做任何改写）。"""
-    sys.path.insert(0, str(SKILL_SCRIPTS))
-    import llm_synth  # type: ignore
-    return llm_synth.SYSTEM_PROMPT
+    """Read the static production SYSTEM_PROMPT without importing skill config/keys."""
+    return _load_skill_literal("SYSTEM_PROMPT")
 
 
 SKIP_CONTRACT = """
@@ -151,6 +185,25 @@ confirmation/chase_cap_price 必须全部为 null，不得同时给出可执行 
 
 def build_prompt_variant(prompt: str, skip_contract: bool = False) -> str:
     return prompt + SKIP_CONTRACT if skip_contract else prompt
+
+
+SYSTEM_MODES = ("current", "priced_in_unknown")
+_PRICED_IN_NO_MOVE_LEGACY = _load_skill_literal("_PRICED_IN_NO_MOVE_LEGACY")
+_PRICED_IN_NO_MOVE_UNKNOWN = _load_skill_literal("_PRICED_IN_NO_MOVE_UNKNOWN")
+
+
+def build_system_variant(system: str, mode: str = "current") -> str:
+    """Offline-only single-variable system-prompt arms; production text is untouched."""
+    if mode not in SYSTEM_MODES:
+        raise ValueError(f"unknown system mode: {mode}")
+    if mode == "current":
+        return system
+    occurrences = system.count(_PRICED_IN_NO_MOVE_LEGACY)
+    if occurrences != 1:
+        raise ValueError(
+            f"priced_in_unknown requires exactly one legacy no-move clause, found {occurrences}"
+        )
+    return system.replace(_PRICED_IN_NO_MOVE_LEGACY, _PRICED_IN_NO_MOVE_UNKNOWN, 1)
 
 
 def build_input_prompt(sample: dict, input_mode: str, skip_contract: bool = False) -> str:
@@ -315,8 +368,10 @@ def call_model(model: str, system: str, user: str, timeout: Optional[int] = None
     content = (choice.get("message") or {}).get("content") or ""
     usage = data.get("usage") or {}
     details = usage.get("completion_tokens_details") or {}
+    prompt_details = usage.get("prompt_tokens_details") or {}
     return {"ok": True, "content": content, "latency": lat,
             "tokens_in": usage.get("prompt_tokens"), "tokens_out": usage.get("completion_tokens"),
+            "cached_tokens": prompt_details.get("cached_tokens"),
             "reasoning_tokens": details.get("reasoning_tokens"),
             "max_tokens": max_tokens, "thinking_budget": settings["thinking_budget"],
             "timeout": timeout,
@@ -479,6 +534,8 @@ def main() -> int:
     ap.add_argument("--no-thinking", action="store_true", help="关闭思考 (默认开, 对齐生产)")
     ap.add_argument("--skip-contract", action="store_true",
                     help="独立 Prompt 臂：SKIP 时禁止输出方向性执行字段")
+    ap.add_argument("--system-mode", choices=SYSTEM_MODES, default="current",
+                    help="离线 system Prompt 臂；current 为生产原文，priced_in_unknown 仅改无异动推断")
     ap.add_argument("--execute", action="store_true", help="显式授权付费 API；缺省仅 dry-run")
     a = ap.parse_args()
     if a.n < 1 or a.per_day < 1 or a.repeats < 1 or a.workers < 1:
@@ -495,14 +552,20 @@ def main() -> int:
     if not samples:
         raise SystemExit("无匹配样本（检查 dates/symbols 及当日 bars）")
     settings = production_call_settings()
+    production_system = load_system_prompt()
+    system = build_system_variant(production_system, a.system_mode)
     prompt_jobs = prepare_prompt_jobs(samples, input_modes, a.skip_contract)
     call_count = len(prompt_jobs) * len(models) * a.repeats
     print("样本 %d 只（%d 天）| 模型 %d | 输入臂 %d | repeats %d | API 调用 %d" % (
         len(samples), len({s["day"] for s in samples}), len(models), len(input_modes),
         a.repeats, call_count))
     print("生产基线: %s" % json.dumps(settings, ensure_ascii=False))
-    print("模型: %s | input_modes=%s | skip_contract=%s" % (
-        ", ".join(models), ",".join(input_modes), a.skip_contract))
+    print("模型: %s | input_modes=%s | skip_contract=%s | system_mode=%s" % (
+        ", ".join(models), ",".join(input_modes), a.skip_contract, a.system_mode))
+    print("system_sha256: production=%s effective=%s" % (
+        hashlib.sha256(production_system.encode()).hexdigest()[:12],
+        hashlib.sha256(system.encode()).hexdigest()[:12],
+    ))
     for input_mode in input_modes:
         rows = [job for job in prompt_jobs if job["input_mode"] == input_mode]
         print("输入臂 %s: prompts=%d chars=%d..%d hashes=%s shapes=%s" % (
@@ -523,7 +586,6 @@ def main() -> int:
     if not load_dashscope_key():
         raise SystemExit("DASHSCOPE_API_KEY 未设置")
 
-    system = load_system_prompt()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
     path = Path(a.out or OUT_DIR / f"da_model_ab_{stamp}.jsonl")
@@ -550,10 +612,10 @@ def main() -> int:
         if r.get("ok"):
             card = parse_card(r["content"])
             sc = score(card, bars)
-            cost = None
-            if m in PRICE and r.get("tokens_in"):
-                pin, pout = PRICE[m]
-                cost = round((r["tokens_in"] * pin + (r["tokens_out"] or 0) * pout) / 1e6, 5)
+            cost = estimate_cost_usd(
+                m, r.get("tokens_in") or 0, r.get("tokens_out") or 0,
+                r.get("cached_tokens") or 0,
+            )
         else:
             sc, card, cost = score(None, bars), None, None
         rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "model": m,
@@ -563,7 +625,8 @@ def main() -> int:
                "original_prompt_sha256": s["prompt_sha256"],
                "ok": bool(r.get("ok")), "error": r.get("error"),
                "latency": r.get("latency"), "tokens_in": r.get("tokens_in"),
-               "tokens_out": r.get("tokens_out"), "reasoning_tokens": r.get("reasoning_tokens"),
+               "tokens_out": r.get("tokens_out"), "cached_tokens": r.get("cached_tokens"),
+               "reasoning_tokens": r.get("reasoning_tokens"),
                "max_tokens": r.get("max_tokens"),
                "thinking_budget": r.get("thinking_budget"), "timeout": r.get("timeout"),
                "cost_usd": cost,
@@ -595,8 +658,21 @@ def main() -> int:
             "latency_s": "seconds", "fwd_pct": "percent", "tokens": "count",
         },
         "production_settings": settings,
+        "production_system_prompt_sha256": hashlib.sha256(production_system.encode()).hexdigest(),
         "system_prompt_sha256": hashlib.sha256(system.encode()).hexdigest(),
+        "system_mode": a.system_mode,
+        "system_variant": {
+            "offline_only": True,
+            "single_variable": "no_price_move_does_not_imply_unpriced_edge"
+                if a.system_mode == "priced_in_unknown" else None,
+            "economic_verdict_eligible": False,
+        },
         "models": models, "input_modes": input_modes,
+        "pricing": {
+            "usd_per_million_tokens": {model: list(PRICE[model]) for model in models if model in PRICE},
+            "cached_usd_per_million_tokens": {model: CACHED_PRICE[model] for model in models if model in CACHED_PRICE},
+            "estimate_not_supplier_invoice": True,
+        },
         "repeats": a.repeats, "thinking": not a.no_thinking,
         "skip_contract": a.skip_contract,
         "regenerated_input_contract": {
@@ -613,6 +689,8 @@ def main() -> int:
         "samples": [{k: v for k, v in s.items() if k not in ("prompt", "collected")}
                     for s in samples],
         "summary": summary, "production_write": False,
+        "economic_value_claimed": False,
+        "economic_verdict_eligible": False,
         "status": "COMPLETE_WITH_API_ERRORS" if any(not r["ok"] for r in recs) else "COMPLETE",
     }
     with manifest_path.open("x") as handle:
