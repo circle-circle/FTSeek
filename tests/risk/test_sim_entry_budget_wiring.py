@@ -82,6 +82,10 @@ def ext_setup(monkeypatch,state):
         account_id=lambda:"SIM-1",futu_trd_env=lambda:"sim"))
     monkeypatch.setattr(ext,"_reconcile_broker_entry_orders",lambda *a,**k:([],[]))
     monkeypatch.setattr(ext,"_probe_env_only",lambda:False)
+    # DEB-20261217 §2.1: 共享提交边界按单复核在仓帽 — 本 fixture 的 open_positions
+    #   是预算测试的最小 schema (无 avg_entry_price/owner_strategy), 复核读库会
+    #   fail-closed。预算接线用例不测在仓帽, 显式放行。
+    monkeypatch.setattr(ext,"_open_exposure_gate",lambda:None)
     monkeypatch.setattr(ext,"_prior_move_context",lambda *a,**k:{})
     for name in ("_audit","_push","_push_filled"):
         monkeypatch.setattr(ext,name,lambda *a,**k:None)

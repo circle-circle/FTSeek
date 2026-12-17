@@ -800,6 +800,13 @@ def run_playbook_auto_execute(
                             "pnl_net "
                             "FROM trade_records WHERE symbol = ? AND substr(entry_time,1,10) = ? "
                             "AND source_type = 'PLAYBOOK_SIM' "
+                            # DEB-20261217 §1 (2026-12-17 用户裁「执行落地优化」): EXT 盘前/盘后单
+                            #   同为 PLAYBOOK_SIM 但不是 DA 执行 — 按 symbol+方向回填会把 EXT 成交
+                            #   伪装成 DA 指令执行 (12-08 GOOG 先例)。排除 EXT 身份后若无 DA 记录,
+                            #   走下方既有幻影标记 (SKIPPED_EXISTING_POSITION, is_phantom_execution
+                            #   读数面剔除), 不再冒充 executed 成交。仅归因口径, 不改跳过行为。
+                            "AND COALESCE(owner_strategy,'') != 'extended_hours_entry' "
+                            "AND COALESCE(strategy_id,'') != 'extended_hours_entry' "
                             "AND UPPER(direction) = ? ORDER BY id DESC LIMIT 1",
                             (_symbol, today, _dir_norm)
                         ).fetchone()

@@ -365,6 +365,9 @@ def test_execute_strict_default_gate_mode(isolated_state, monkeypatch):
         return "EXT-test"
 
     monkeypatch.setattr(executor, "_mode", lambda: FakeMode())
+    # DEB-20261217 §2.1: 共享提交边界按单复核在仓帽 — 本用例不打 DB 桩,
+    #   显式放行避免读生产库 (打标用例不测在仓帽)。
+    monkeypatch.setattr(executor, "_open_exposure_gate", lambda: None)
     monkeypatch.setattr(executor, "_open_trade_context", lambda: FakeTradeContext())
     monkeypatch.setattr(
         executor, "_reconcile_broker_entry_orders", lambda *a, **k: ([], [])

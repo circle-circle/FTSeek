@@ -1269,3 +1269,99 @@ def test_after_cutoff_returns_before_any_full_or_light_context_fetch(env):
     path = env.tmp_path / "data" / "trigger_miss_telemetry.jsonl"
     rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
     assert [row["reason"] for row in rows] == ["after_cutoff"]
+
+
+# ── DEB-20261217 §1: already_held 对账回填不得把 EXT 成交伪装成 DA 执行 ──────────
+# 病灶: EXT 盘前/盘后单同为 source_type='PLAYBOOK_SIM', 按 symbol+方向回填会把
+#   EXT 成交冒充 DA 指令执行 (12-08 GOOG 先例)。修复: 回填 SQL 排除
+#   owner_strategy/strategy_id='extended_hours_entry'; EXT-only 时走既有幻影标记
+#   (mark_instruction_existing_position, is_phantom_execution 读数面剔除)。
+#   仅归因口径, 不改跳过行为。红→绿凭据见 DEB-20261217 实施轮。
+
+
+def _seed_trade_records_db(tmp_path, rows):
+    db_path = tmp_path / "trade_records_attribution.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE trade_records (id INTEGER PRIMARY KEY, symbol TEXT, direction TEXT, "
+        "entry_time TEXT, entry_price REAL, exit_price REAL, exit_time TEXT, exit_reason TEXT, "
+        "realized_pnl REAL, pnl_pct REAL, quantity REAL, pnl_net REAL, source_type TEXT, "
+        "owner_strategy TEXT, strategy_id TEXT)"
+    )
+    conn.executemany(
+        "INSERT INTO trade_records (id, symbol, direction, entry_time, entry_price, "
+        "quantity, source_type, owner_strategy, strategy_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+    conn.commit()
+    conn.close()
+    return db_path
+
+
+def _wire_attribution_db(env, monkeypatch, rows):
+    db_path = _seed_trade_records_db(env.tmp_path, rows)
+    monkeypatch.setattr(sys.modules["app.core.paths"], "get_trade_records_db_for_arm",
+                        lambda arm: str(db_path))
+    env.db.mark_instruction_existing_position = Mock()
+
+
+@pytest.mark.parametrize("inst_direction,rec_direction,qty", [
+    ("BUY", "LONG", 1), ("SELL_SHORT", "SHORT", -1),
+])
+def test_ext_only_record_is_phantom_marked_not_backfilled(env, monkeypatch, inst_direction, rec_direction, qty):
+    # EXT-only 当日记录 ⇒ 幻影标记, 绝不回填 executed=1 (HEAD 会回填 ⇒ 红)。
+    env.row["direction"] = inst_direction
+    _wire_attribution_db(env, monkeypatch, [
+        (1, "US.AAPL", rec_direction, "2026-11-20T08:17:23-05:00", 100.0, 50,
+         "PLAYBOOK_SIM", "extended_hours_entry", "extended_hours_entry"),
+    ])
+    env.broker.query_positions.return_value = {
+        "success": True, "positions": [{"code": "US.AAPL", "qty": qty}]}
+    result = env.run_auto()
+    assert result["executed"] == 0 and result["skipped"] == 1
+    env.db.mark_instruction_existing_position.assert_called_once()
+    env.service.execute_instruction.assert_not_called()
+    assert all(write.get("executed") != 1 for write in env.writes)
+
+
+@pytest.mark.parametrize("owner", ["playbook_sim", "extended_hours_entry"])
+def test_da_record_backfill_unchanged_by_ext_exclusion(env, monkeypatch, owner):
+    # DA 自成交回填口径不变 [green-on-HEAD 对照: owner=playbook_sim];
+    # owner=extended_hours_entry 的对照行在 HEAD 会误回填 ⇒ 红。
+    _wire_attribution_db(env, monkeypatch, [
+        (1, "US.AAPL", "LONG", "2026-11-20T09:35:00-05:00", 95.0, 40,
+         "PLAYBOOK_SIM", owner, owner),
+    ])
+    env.broker.query_positions.return_value = {
+        "success": True, "positions": [{"code": "US.AAPL", "qty": 1}]}
+    result = env.run_auto()
+    assert result["executed"] == 0 and result["skipped"] == 1
+    env.service.execute_instruction.assert_not_called()
+    if owner == "playbook_sim":
+        env.db.mark_instruction_existing_position.assert_not_called()
+        backfill = [w for w in env.writes if w.get("executed") == 1]
+        assert len(backfill) == 1
+        assert backfill[0]["execution_price"] == 95.0
+        assert backfill[0]["outcome"] == "holding"
+    else:
+        env.db.mark_instruction_existing_position.assert_called_once()
+        assert all(write.get("executed") != 1 for write in env.writes)
+
+
+def test_backfill_prefers_da_record_over_newer_ext_record(env, monkeypatch):
+    # 同日 DA(id1, $95) + 更新的 EXT(id2, $100): ORDER BY id DESC 在 HEAD 会取
+    #   EXT 价回填 ⇒ 红; 修复后必须取 DA 价 95。
+    _wire_attribution_db(env, monkeypatch, [
+        (1, "US.AAPL", "LONG", "2026-11-20T09:35:00-05:00", 95.0, 40,
+         "PLAYBOOK_SIM", "playbook_sim", "playbook_sim"),
+        (2, "US.AAPL", "LONG", "2026-11-20T16:05:00-05:00", 100.0, 50,
+         "PLAYBOOK_SIM", "extended_hours_entry", "extended_hours_entry"),
+    ])
+    env.broker.query_positions.return_value = {
+        "success": True, "positions": [{"code": "US.AAPL", "qty": 1}]}
+    result = env.run_auto()
+    assert result["executed"] == 0 and result["skipped"] == 1
+    env.db.mark_instruction_existing_position.assert_not_called()
+    backfill = [w for w in env.writes if w.get("executed") == 1]
+    assert len(backfill) == 1
+    assert backfill[0]["execution_price"] == 95.0

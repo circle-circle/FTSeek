@@ -2383,6 +2383,24 @@ def _research_downstream_gates_live(item, session, today, qctx, counts, pretrade
             counts.get("research_position_too_small", 0) + 1
         )
         return None
+    # DEB-20261217 §2.2 (2026-12-17 用户裁「执行落地优化」): 初算股数按决策价, 限价取整后
+    #   股数会变 (隔离反例: 初价 100.20 → 49 股过 2 倍深度闸, 限价 100.00 重算 50 股 > 深度 98×2)。
+    #   必须以最终股数对同一报价复核深度/费用; decision_price 仍用原决策价 — 点差/漂移判据
+    #   逐字不变, 只收紧不放宽。与严格臂内联管线同构 (维护义务见函数 docstring)。
+    gate, reject_reason = _pretrade_gate(
+        price, qty, quote, today,
+        max_spread_pct=spread_limit,
+        min_ask_depth_ratio=depth_ratio,
+        side="LONG",
+    )
+    if gate is None:
+        counts["research_liquidity"] = counts.get("research_liquidity", 0) + 1
+        pretrade_rejects.append({
+            "symbol": symbol, "decision_price": price, "qty": qty,
+            "reason": reject_reason, "quote": quote, "gate_mode": RESEARCH_GATE_MODE,
+            "source": source, "stage": "final_qty_recheck",
+        })
+        return None
     return qty, order_price, position_usd, grade, structure, gate
 
 
@@ -2937,6 +2955,14 @@ def _open_exposure_gate():
             "limit_usd": MAX_OPEN_NOTIONAL_USD,
         }
     return None
+
+
+# DEB-20261217 §2.1: 在仓/金额帽的 skip 集 — 共享提交边界按单复核与严格臂收口共用。
+#   ext_open_exposure_read_failed 是复核读库失败的 fail-closed 跳过 (宁漏不开)。
+_OPEN_EXPOSURE_SKIPS = {
+    "ext_open_position_limit", "ext_open_notional_limit",
+    "ext_open_notional_unavailable", "ext_open_exposure_read_failed",
+}
 
 
 def _open_trade_context():
@@ -3823,6 +3849,26 @@ def collect(session, dry=False):
                 if qty < 1:
                     counts["position_too_small"] = counts.get("position_too_small", 0) + 1
                     continue
+                # DEB-20261217 §2.2: 限价取整后股数会变 (49→50), 以最终股数对同一报价
+                #   复核深度/费用; decision_price 仍用原决策价, 点差/漂移判据不变。
+                #   与严格臂真单通道同构 (dry/live 对称义务)。
+                gate, reject_reason = _pretrade_gate(
+                    price, qty, quote, today,
+                    max_spread_pct=spread_limit,
+                    min_ask_depth_ratio=depth_ratio,
+                    side=_direction,
+                )
+                if gate is None:
+                    counts["liquidity"] = counts.get("liquidity", 0) + 1
+                    pretrade_rejects.append({
+                        "symbol": symbol,
+                        "decision_price": price,
+                        "qty": qty,
+                        "reason": reject_reason,
+                        "quote": quote,
+                        "stage": "final_qty_recheck",
+                    })
+                    continue
                 counts["ordered"] = counts.get("ordered", 0) + 1
                 results.append({
                     "ok": True, "dry": True, "symbol": symbol,
@@ -4122,6 +4168,28 @@ def collect(session, dry=False):
                 if qty < 1:
                     counts["position_too_small"] = counts.get("position_too_small", 0) + 1
                     continue
+                # DEB-20261217 §2.2 (2026-12-17 用户裁「执行落地优化」): 初算股数按决策价,
+                #   限价取整后股数会变 (隔离反例: 49 股过闸 → 提交 50 股深度不足)。
+                #   以最终股数对同一报价复核深度/费用; decision_price 仍用原决策价 —
+                #   点差/漂移判据逐字不变, 只收紧不放宽。复核后的 gate 覆盖初判 gate,
+                #   使 result["pretrade"] 的费用估计反映最终股数。
+                gate, reject_reason = _pretrade_gate(
+                    price, qty, quote, today,
+                    max_spread_pct=spread_limit,
+                    min_ask_depth_ratio=depth_ratio,
+                    side=_direction,
+                )
+                if gate is None:
+                    counts["liquidity"] = counts.get("liquidity", 0) + 1
+                    pretrade_rejects.append({
+                        "symbol": symbol,
+                        "decision_price": price,
+                        "qty": qty,
+                        "reason": reject_reason,
+                        "quote": quote,
+                        "stage": "final_qty_recheck",
+                    })
+                    continue
                 counts["ordered"] = counts.get("ordered", 0) + 1
                 attempts[attempt_key] = {
                     "status": "reserved", "session": session, "symbol": symbol,
@@ -4165,6 +4233,10 @@ def collect(session, dry=False):
                     session_today += 1
                     opened_today[day_key] = session_today
                 _save_state(state)
+                # DEB-20261217 §2.1: 在仓/金额帽已触顶 ⇒ 本轮收口 (与研究臂 break 同语义),
+                #   避免余下候选逐单空耗券商订单查询额度 (RFC-191 限频)。
+                if result.get("skip") in _OPEN_EXPOSURE_SKIPS:
+                    break
                 if total_today >= MAX_PER_DAY or (
                     session == "premarket" and session_today >= premarket_limit
                 ):
@@ -4497,6 +4569,22 @@ def _execute_account_locked(
             # 也算静默 ⇒ 会连带封死**测试对下单路径的正常断言**(实测 8 个 research_arm 用例
             # 期望 executed 非空而拿空) —— "测试不该真下单"该由 conftest/桩负责, 不该由生产代码替它决定。
             rec.update({"ok": False, "skip": "probe_mode", "symbol": symbol})
+            _audit(rec)
+            return rec
+        # DEB-20261217 §2.1 (2026-12-17 用户裁「执行落地优化」): 共享提交边界按单复核在仓/金额帽。
+        #   collect() 每轮只在循环前查一次; 严格臂同轮多候选成交后在仓数可突破 MAX_OPEN
+        #   (隔离反例: 起始 4 + 同轮提交 2 → 6 > 帽 5)。研究臂已有每单前置复查, 本层两臂都覆盖
+        #   (gate_mode 已在 rec, 研究臂跳过自动带 research_momentum 标)。只收紧不放宽:
+        #   读库失败 fail-closed 跳过本单, 绝不因读不到而放行。
+        try:
+            _exposure_gate = _open_exposure_gate()
+        except Exception as _exp_err:
+            rec.update({"ok": False, "skip": "ext_open_exposure_read_failed",
+                        "error": str(_exp_err)[:200]})
+            _audit(rec)
+            return rec
+        if _exposure_gate:
+            rec.update({"ok": False, **_exposure_gate})
             _audit(rec)
             return rec
         trd_side = TrdSide.BUY

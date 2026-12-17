@@ -87,6 +87,10 @@ def _stub(mod, monkeypatch, tmp_path, ctx, *, short_allow=False, opened=None):
     monkeypatch.setattr(mod, "_reconcile_broker_entry_orders", lambda *a, **k: ([], []))
     monkeypatch.setattr(mod, "_probe_env_only", lambda: False)
     monkeypatch.setattr(mod, "_probe_mode", lambda: False)
+    # DEB-20261217 §2.1: 共享提交边界新增按单在仓帽复核 — 本文件 DB 桩是不存在的
+    #   tmp 路径 (无 open_positions 表), 复核读库会 fail-closed。方向用例不测在仓帽,
+    #   显式放行 (在仓帽自身用例见 test_extended_hours_entry_executor / DEB-20261217 回归)。
+    monkeypatch.setattr(mod, "_open_exposure_gate", lambda: None)
     monkeypatch.setattr(mod, "_audit", lambda rec: None)
     monkeypatch.setattr(mod, "_push", lambda *a, **k: None)
     monkeypatch.setattr(mod, "_push_filled", lambda *a, **k: None)
