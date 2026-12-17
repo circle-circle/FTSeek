@@ -995,3 +995,40 @@ REAL:US:2026-W51:WEEKLY_REVIEW
 - 超时后的 UNKNOWN 回执核对、通用持久 outbox、晚到数据只发差异、周/月报内容重设计及其他历史报表的旧净额点不在本批完成范围内，不得宣称第三批评审已闭环。
 - 回滚仅反向应用本节所列改动；`daily_review.py` 必须保留本批前已有的净额修复，禁止整文件 checkout 误删他人改动。
 - 提交与推送状态以当前分支 `feat/da-pricing-plan-contract-20261217` 的 git 记录为准；未向 `a1 kbase` 或任何外部知识库发布。
+
+## 14.7 独立复核轮次（合并前第三模型只读复现，2026-12-17）
+
+> 角色：独立复核方（非实现者，第三模型）。只读复现，未改生产代码/配置/DB/四锁/REAL 授权，未重启服务，未发真实通知/付费模型调用。结论：**本批两 commit 无误，可合并；main 已含两 commit 且与 origin/main 一致**。
+
+### A. 复核范围与合并状态
+
+- 复核对象 = base `c796d8d7d` 之上两 commit：`a16bf9bf3`（DA 定价/SKIP 契约离线对照、复盘净额口径、激活验证）+ `8d0d8b63e`（复盘通知净额归因与投递可靠性收口），31 文件 +5044/−298。
+- 合并已成立：`HEAD == main == origin/main == feat/da-pricing-plan-contract-20261217 == 8d0d8b63e`；`git rev-list --left-right --count main...origin/main = 0/0`；`git merge-base --is-ancestor c796d8d7d/a16bf9bf3/8d0d8b63e main` 全 YES；`git merge --ff-only feat/...` = **Already up to date**（线性 FF，无新增合并 commit）。
+
+### B. 独立重跑（不引用作者数字）
+
+- 定向束（通知 13 + DA 契约/回放/增量/指令对照 + exit_day + stage_stats + bundle + obsidian）：**118 passed**（`/tmp/commit_review_independent_targeted_20261217.log`）。
+- 改动契约/注入测试 `test_da_output_contract` + `test_da_prompt_injection`：**93 passed**。
+- `tests/review/` 全量：**667 passed / 1 skipped / 1 failed**（`/tmp/commit_review_broader_review_20261217.log`）。
+- 棘轮家族（except / utc4 / naive-now / pipeline / W2 / W456 / config 正反普查）：**68 passed / 4 failed**（`/tmp/commit_review_ratchets_20261217.log`）。
+- 静态：改动 24 个 `.py` `py_compile` rc0；`check_undefined_names.py` 14 个 app/scripts rc0；`git diff --check c796d8d7d..8d0d8b63e` rc0。
+
+### C. 失败逐项归因（均非本批新增）
+
+1. `test_monthly_net_basis::TestPrerequisiteStillHolds::test_pnl_net_and_fees_are_filled_in_production`：该测试本批未改、base 已存在，读活库断言已平仓行 `pnl_net` 全填；真实库 6 笔外部平仓缺 `pnl_net`（数据态），任何 checkout 同果。本批 `resolve_net_pnl` 正是优雅处理该缺口（缺费待核 N/A + 披露可核覆盖），非回归。
+2. `except_pass_not_growing`（930→931）：**全提交树实测 base `c796d8d7d`=932 → tip `8d0d8b63e`=931，本批净 −1**；两个新 DA 脚本 `except:pass`=0。931>930 是 BASELINE=930 校准漂移（base 已 932>930），本批只降不升，非新增。
+3. `hardcoded_utc4_not_growing` + `hits_are_exactly_whitelisted`（20→21）：唯一白名单外新增点 = `tests/test_ext_entry_deb20261217_hardening.py`，由 `5942fc2de`（EXT 盘前边界批）引入，是 base 的祖先 → 既存，非本批。
+4. `config_key_census::test_gate_no_new_dead_keys`（`default_method` / `simulated_mode_force_options` / `reasoning_effort` 三死键）：`config/unified_config.yaml` 本批未改，既存配置漂移，非本批。
+
+### D. 攻击点 / 边界（证伪式复核）
+
+- **`--no-push` 与催化回看的潜在耦合**：`run_audit(send=False)` 仍无条件调用 `run_postmarket_catalyst_review(scheduler=None)`（该块由旧 commit `e92fce995` 引入，本批未改）。当前生产为**确证 no-op**：battle plan 无 `catalyst_events` 键 → `_load_today_verdicts()` 返回 `[]` → 在 `_save_review_result` / `push_postmarket_report` 之前早退 `{skipped:True}`；且 `catalyst.postmarket.generate_lessons=false`。故 `--no-push` 当前真静默。**潜在风险**：若日后 `catalyst_events` 复活，`--no-push` 仍会触发催化推送（该路径不受 `send` 门控）。建议后续把催化回看也纳入 `send` 门控或显式声明其独立投递语义；本批不阻塞（既存死路径，TOMBSTONE 2026-07-31 在案）。
+- **DA 经济效果未证**：A/B pilot 12 例 / 36 调用、估 $4.39206（预算 $8），8/8 定价断言清除，但 3/12 方向不稳、7 方向计划不一致 —— 本批是契约/确定性改进，**非已证经济 alpha**，与 §11 自述一致；离线脚本确证 offline-only（AST 读 skill 字面量、输出拒覆盖、无 DB/notifier/LLM；`da_model_ab_replay` 默认 dry-run，`--execute` 才付费）。
+- 净额合同 `resolve_net_pnl`（已知净额优先 → 毛费双已知回算 → 否则 None，绝不 0/毛额）、`stage_stats` 不再过滤 `pnl_net IS NOT NULL` 且 `closed_n/n/unknown_n` 披露、feishu 去重移至成功后（`_rate_lock` 内）、`_push_review_text` `sync=True` 后备返回真实 bool、日报/周/月仅投递成功才 mark sent、失败补发读已存 JSON 不重生成 —— 均经反例测试覆盖，复核无误。
+
+### E. 边界声明
+
+- 未跑全仓 12k；未真实网络/钉钉/飞书发送；未改交易参数/四锁/券商/REAL/生产交易数据；未重启（主进程已于 17:05:27 CST 由前批授权激活，MainPID 1307520，冒烟 8/8，本复核未再重启）。
+- 工作区另有**无关在途 WIP**（measurement closure 批：`scripts/capital_flow_*`、`overnight_gap_budget_canary_report.py` 及其测试 + DEB-20261208/12-11/12-14/12-16 + `handoff.md`；`docs/DA-plan.md`；obsidian_vault 运行产物含 `None_US_TEST_*` 测试卡），**不属本两 commit，未提交/未合并/未丢弃**。其中 measurement closure 批 §9.1 有已知阻塞回归（空/非法 `date_et` → `_next_session_date` `ValueError` 中止 canary 报告），归该批另案处置。
+- 「本地与主线一致」按分支指针解读成立（`main == origin/main == tip`）；上述 WIP 为未提交工作区差异，单独披露，不在本次合并范围。
+- DA 两 DEB（`DEB-20261217-da-incremental-offline-optimization` §10、`DEB-20261217-da-instruction-prompt` §十一）已各有独立复核轮次；本轮为合并前合并复核，结论与之一致，不重复改写其正文。
