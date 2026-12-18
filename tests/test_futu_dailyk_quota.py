@@ -85,7 +85,7 @@ class TestGetDailyKlineGate:
         provider._verify_connection_alive = lambda: True
         provider._quote_ctx = ctx
 
-    def test_quota_full_degrades_to_cache_without_request(self, provider, monkeypatch):
+    def test_quota_full_rejected_cache_returns_none_without_request(self, provider, monkeypatch):
         clock = _FakeClock(1_000_000.0)
         monkeypatch.setattr(time, "time", clock.now)
         monkeypatch.setattr(time, "sleep", lambda s: None)
@@ -119,9 +119,9 @@ class TestGetDailyKlineGate:
 
         self._make_live(provider, clock.t, Ctx())
         out = provider.get_daily_kline("US.PAL", count=30)
-        # 门闸挡住: OpenD 一次都没被打, 走缓存降级
+        # 门闸挡住: OpenD 一次都没被打；已被判不合格的缓存不得因配额不足复活。
         assert calls == []
-        assert out == bars[-30:]
+        assert out is None
 
     def test_phase_fresh_cache_skips_request_and_quota(self, provider, monkeypatch):
         """[RFC-171] 相位新鲜 (末端=上一交易日) 的缓存: 既不打 OpenD 也不耗配额。

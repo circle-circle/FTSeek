@@ -90,34 +90,66 @@ def _parse_kill_switch_timestamp(content: str) -> Optional[datetime]:
     except Exception:
         return None
 
-def check_kill_switch() -> bool:
-    """检查 Kill Switch 是否被激活 (文件标记)
-    P1 修复 (2026-05-11): 超过最大 HALT 时长自动解除，防止系统永久死亡
-    P0-6 (2026-05-14): 用 atomic_read_with_mtime 防 phantom-empty (写到一半被读)
+KILL_SWITCH_RUNNING = "RUNNING"
+KILL_SWITCH_HALTED = "HALTED"
+KILL_SWITCH_UNKNOWN = "UNKNOWN"
+
+
+def read_kill_switch_state() -> str:
+    """读取急停三态；只有明确不存在才是 RUNNING，其他异常一律 UNKNOWN。
+
+    退出、对账和恢复不消费本状态做阻断；新增风险必须在最终提交边界检查。
+    保留原有超时自动解除语义，但删除未确认成功时不得恢复新开仓。
     """
-    from app.utils.atomic_write import atomic_read_with_mtime
-    content, _mtime = atomic_read_with_mtime(_KILL_SWITCH_FLAG)
-    if content is None:
-        # 文件不存在 OR 正在被改 (mtime 不一致) → 都视为未激活, 安全侧
-        return False
+    try:
+        mtime_before = os.stat(_KILL_SWITCH_FLAG).st_mtime_ns
+        with open(_KILL_SWITCH_FLAG, "r", encoding="utf-8") as flag_file:
+            content = flag_file.read()
+        mtime_after = os.stat(_KILL_SWITCH_FLAG).st_mtime_ns
+    except FileNotFoundError:
+        return KILL_SWITCH_RUNNING
+    except Exception as exc:
+        logger.error("Kill Switch 读取失败，按 UNKNOWN 禁止新开仓: %s", exc, exc_info=True)
+        return KILL_SWITCH_UNKNOWN
+
+    if mtime_before != mtime_after:
+        logger.error("Kill Switch 读取期间文件发生变化，按 UNKNOWN 禁止新开仓")
+        return KILL_SWITCH_UNKNOWN
     content = content.strip()
     if not content:
-        # 空内容 — 视为未激活
-        return False
+        logger.error("Kill Switch 空文件无法证明运行状态，按 UNKNOWN 禁止新开仓")
+        return KILL_SWITCH_UNKNOWN
 
     activated_at = _parse_kill_switch_timestamp(content)
     if activated_at:
-        elapsed_minutes = (datetime.now() - activated_at).total_seconds() / 60.0
+        try:
+            elapsed_minutes = (datetime.now() - activated_at).total_seconds() / 60.0
+        except Exception as exc:
+            logger.error("Kill Switch 时间戳无法比较，按 UNKNOWN 禁止新开仓: %s", exc, exc_info=True)
+            return KILL_SWITCH_UNKNOWN
         if elapsed_minutes > _MAX_HALT_DURATION_MINUTES:
             logger.critical(
                 f"🚨 KILL SWITCH 已超时 ({elapsed_minutes:.0f}min > {_MAX_HALT_DURATION_MINUTES}min), "
-                f"自动解除"
+                "尝试自动解除"
             )
-            deactivate_kill_switch()
-            return False
+            result = deactivate_kill_switch_result()
+            if result.get("persisted"):
+                return KILL_SWITCH_RUNNING
+            logger.error("Kill Switch 超时解除未持久化，按 UNKNOWN 禁止新开仓: %s",
+                         result.get("error"))
+            return KILL_SWITCH_UNKNOWN
 
-    logger.critical(f"🚨 KILL SWITCH 已激活: {content}")
-    return True
+    # 非空但时间戳不可解析沿用旧语义：持续 HALT，而不是自动放行。
+    return KILL_SWITCH_HALTED
+
+
+def check_kill_switch() -> bool:
+    """兼容旧布尔接口：HALTED 与 UNKNOWN 都禁止新增风险。"""
+    state = read_kill_switch_state()
+    if state != KILL_SWITCH_RUNNING:
+        logger.critical("🚨 KILL SWITCH 状态=%s，禁止新开仓", state)
+        return True
+    return False
 
 def activate_kill_switch_result(reason: str = "Manual trigger") -> Dict[str, Any]:
     """激活 Kill Switch 并分别返回持久化与通知请求结果。

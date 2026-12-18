@@ -208,6 +208,7 @@ def test_multiline_record_continuation_counted_as_unparsed(env, caplog):
     _run(env)
     st = json.loads(env["state"].read_text(encoding="utf-8"))
     assert st["last_run"]["unparsed"] == 4, f"续行计数错: {st['last_run']}"
+    assert st["coverage_until"] == env["now"].strftime("%Y-%m-%d %H:%M")
 
 
 # ─────────────────── 缺陷 5: 冷却键逐指纹 ───────────────────
@@ -270,6 +271,7 @@ def test_push_failure_does_not_write_cooldown(env, monkeypatch):
     st = json.loads(env["state"].read_text(encoding="utf-8"))
     assert st["cooldown"] == {}, "推送失败却写了冷却键 ⇒ 该错误永久静默"
     assert st["last_run"]["push_failed"] is True
+    assert "coverage_until" not in st, "推送失败不得推进扫描水位"
 
 
 # ─────────────────── 告警链断裂: 多日志覆盖 ───────────────────

@@ -289,7 +289,7 @@ def _resolve_trd_env(scheduler):
 
 
 def _query_broker_open_orders(scheduler, symbol: str) -> Optional[List[Dict[str, Any]]]:
-    """查询 broker 端该 symbol 的待成交订单 (status 为 SUBMITTED/SUBMITTING/WAITING_SUBMIT).
+    """查询 broker 端该 symbol 的活跃订单（含部分成交和撤单处理中）。
 
     返回 [{"order_id", "status", "qty", "dealt_qty"}, ...];
     None 表示查询失败 (无法判定, 与"确认无未结订单"严格区分).
@@ -317,12 +317,11 @@ def _query_broker_open_orders(scheduler, symbol: str) -> Optional[List[Dict[str,
         if _data.empty:
             return []
         _open: List[Dict[str, Any]] = []
-        # 富途未结订单状态
-        _open_status_keys = ("SUBMITTED", "SUBMITTING", "WAITING_SUBMIT")
+        from app.execution.exit_lifecycle import order_status_state
         for _idx in range(len(_data)):
             _row = _data.iloc[_idx]
             _status = str(_row.get("order_status", "")).upper()
-            if any(_k in _status for _k in _open_status_keys):
+            if order_status_state(_status) != 'TERMINAL':
                 _open.append({
                     "order_id": str(_row.get("order_id", "")),
                     "status": _status,

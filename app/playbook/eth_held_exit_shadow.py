@@ -118,7 +118,8 @@ def build_eth_held_rth_event(
       无持仓 ⇒ 不落样本。查询失败一律 **fail-open** (照常落 + WARNING),
       绝不因守卫自身故障静默丢真样本。
     """
-    if str(result.get("error") or "") != _ETH_HELD_ERROR:
+    error = str(result.get("error") or "")
+    if error not in (_ETH_HELD_ERROR, "exit_stale_unsubmitted_intent"):
         return None
     if str(intent.get("session") or "") != "ETH":
         return None
@@ -161,7 +162,7 @@ def build_eth_held_rth_event(
         "target_env": str(intent.get("target_env") or ""),
         "session": "ETH",
         "exit_state": str(result.get("exit_state") or "HELD"),
-        "error": _ETH_HELD_ERROR,
+        "error": error,
         "quantity": quantity,
         "dealt_qty": dealt_qty,
         "remaining_qty": remaining_qty,

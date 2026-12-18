@@ -136,11 +136,17 @@ class TestSkipInstruction:
         # Verify DB updated
         inst = db.get_instruction("2026-06-18", "US.NTES")
         assert inst["outcome"] == "skipped"
+        assert inst["execution_state"] == "SKIPPED_BY_USER"
+        assert db.try_claim_execution(inst_id) is None
 
         # Verify feedback saved
         feedbacks = db.get_user_feedback(inst_id)
         assert len(feedbacks) == 1
         assert feedbacks[0]["action"] == "skipped"
+
+        # 幂等重放不重复写反馈，也不恢复执行资格。
+        assert svc.skip_instruction(inst_id, reason="risk_too_high")["success"] is True
+        assert len(db.get_user_feedback(inst_id)) == 1
 
     def test_skip_with_custom_reason(self, svc, db):
         inst_id = _save_inst(db)
@@ -153,6 +159,30 @@ class TestSkipInstruction:
     def test_skip_nonexistent(self, svc):
         result = svc.skip_instruction(99999, reason="test")
         assert result["success"] is False
+
+    def test_claim_wins_then_user_skip_cannot_report_success(self, svc, db):
+        inst_id = _save_inst(db)
+        assert db.try_claim_execution(inst_id) == 1
+
+        result = svc.skip_instruction(inst_id, reason="risk_too_high")
+
+        assert result["success"] is False
+        assert db.get_instruction("2026-06-18", "US.NTES")["execution_state"] == "UNKNOWN"
+        assert db.get_user_feedback(inst_id) == []
+
+    def test_regeneration_cannot_revive_user_skipped_instruction(self, svc, db):
+        inst_id = _save_inst(db, decision_id="DA-20260618-NTES")
+        assert svc.skip_instruction(inst_id, reason="risk_too_high")["success"] is True
+
+        regenerated_id = _save_inst(
+            db, decision_id="DA-20260618-NTES", direction="SELL_SHORT", confidence=99)
+
+        assert regenerated_id == inst_id
+        inst = db.get_instruction("2026-06-18", "US.NTES")
+        assert inst["execution_state"] == "SKIPPED_BY_USER"
+        assert inst["direction"] == "BUY"
+        assert inst["confidence"] == 72
+        assert db.try_claim_execution(inst_id) is None
 
 
 class TestModifyInstruction:

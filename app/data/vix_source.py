@@ -51,6 +51,7 @@
 回滚: 删本文件 + 把 VIXY_CONTANGO_FACTOR 引用还原为字面量 0.85。
 """
 import logging
+import math
 import os
 import threading
 from contextvars import ContextVar
@@ -94,10 +95,12 @@ def _log_opend_vix_read(vix: float, vixy_price: float) -> None:
 def vixy_to_vix(vixy_price: Optional[float]) -> Optional[float]:
     """VIXY 价格 → VIX 估算值 (系数唯一入口). 无效输入返回 None, 绝不兜底。"""
     try:
+        if isinstance(vixy_price, bool):
+            return None
         _p = float(vixy_price) if vixy_price is not None else 0.0
     except (TypeError, ValueError):
         return None
-    if _p <= 0:
+    if not math.isfinite(_p) or _p <= 0:
         return None
     return round(_p * VIXY_CONTANGO_FACTOR, 2)
 

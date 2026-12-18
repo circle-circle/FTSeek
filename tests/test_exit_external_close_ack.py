@@ -264,19 +264,32 @@ def test_owned_recovery_annotation_is_durable_before_ack(tmp_path, monkeypatch):
     assert len(dual.acked) == 2
 
 
-def test_caller_owned_recovery_does_not_commit_callers_transaction(tmp_path, monkeypatch):
+def test_caller_owned_recovery_is_durable_without_committing_caller_transaction(tmp_path, monkeypatch):
     pl, path, result = _disk_recovery(tmp_path, monkeypatch)
     conn = sqlite3.connect(path)
     try:
-        dual = _FakeDual()
+        class DurableAck(_FakeDual):
+            def acknowledge_close(self, intent_id, receipt):
+                with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as reader:
+                    raw = reader.execute(
+                        "SELECT metadata_json FROM trade_records WHERE id=2032"
+                    ).fetchone()[0]
+                assert json.loads(raw)["exit_intent_id"] == intent_id
+                return super().acknowledge_close(intent_id, receipt)
+
+        dual = DurableAck()
         assert pl._book_playbook_exit_result(dual, result, conn=conn) == 0
+        # 调用方自己的未提交业务不受独立恢复事务影响。
+        conn.execute("CREATE TABLE caller_scratch (value TEXT)")
+        conn.execute("INSERT INTO caller_scratch VALUES ('rollback-me')")
         assert conn.in_transaction
         conn.rollback()
         meta = json.loads(conn.execute(
             "SELECT metadata_json FROM trade_records WHERE id=2032"
         ).fetchone()[0])
-        assert "exit_intent_id" not in meta
-        assert "external_close_race" not in meta
+        assert meta["exit_intent_id"] == "intent-1"
+        assert meta["external_close_race"]["engine_exit_reason"] == "SL_BREAKEVEN"
+        assert conn.execute("SELECT value FROM caller_scratch").fetchall() == []
     finally:
         conn.close()
 
@@ -301,3 +314,82 @@ def test_annotation_commit_failure_does_not_ack_or_log_success(tmp_path, monkeyp
             "SELECT metadata_json FROM trade_records WHERE id=2032"
         ).fetchone()[0])
     assert "exit_intent_id" not in meta
+
+
+def _partial_recovery_conn():
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE trade_records (id INTEGER PRIMARY KEY, symbol TEXT, direction TEXT,"
+        "quantity REAL, exit_price REAL, close_futu_order_id TEXT, metadata_json TEXT,"
+        "realized_pnl REAL, entry_price REAL, entry_time TEXT, source_type TEXT,"
+        "futu_order_id TEXT, exit_time TEXT)"
+    )
+    state = {
+        "events": [{"intent_id": "trim-10", "qty": 10.0, "filled_price": 101.0,
+                    "gross_pnl": 10.0}],
+        "completed_totals": {"qty": 10.0, "gross": 10.0, "exit_notional": 1010.0},
+    }
+    conn.execute(
+        "INSERT INTO trade_records VALUES (2032,'US.FCX','LONG',17,?,?,?,24,100,?,?,?,'2026-12-18')",
+        (101.41176470588235, "FINAL-7",
+         json.dumps({"playbook_instruction_id": 5993,
+                     "overnight_gap_budget_canary": state}),
+         "2026-12-18T09:30:00-05:00", "PLAYBOOK_SIM", "ENTRY-17"),
+    )
+    return conn
+
+
+def _partial_owner():
+    return _owner(
+        kind="playbook", db_path=":memory:", symbol="US.FCX", direction="LONG", quantity=7.0, entry_price=100.0,
+        entry_time="2026-12-18T09:30:00-05:00", entry_order_id="ENTRY-17",
+        source_type="PLAYBOOK_SIM", exit_intent_id="intent-final",
+    )
+
+
+def test_partial_reduction_external_close_full_leg_conservation():
+    from app.playbook.pipeline_parts.exit_external_close import (
+        _exit_already_booked_with_partials)
+    assert _exit_already_booked_with_partials(
+        _partial_recovery_conn(), _partial_owner(), price=102.0,
+        close_order_id="FINAL-7")
+
+
+@pytest.mark.parametrize("field,value", [
+    ("quantity", 7.0), ("exit_price", 102.0), ("realized_pnl", 14.0),
+    ("close_futu_order_id", "OTHER"), ("futu_order_id", "OTHER"),
+    ("source_type", "OTHER"),
+])
+def test_partial_recovery_rejects_broken_conservation(field, value):
+    from app.playbook.pipeline_parts.exit_external_close import (
+        _exit_already_booked_with_partials)
+    conn = _partial_recovery_conn()
+    conn.execute(f"UPDATE trade_records SET {field}=? WHERE id=2032", (value,))
+    assert not _exit_already_booked_with_partials(
+        conn, _partial_owner(), price=102.0, close_order_id="FINAL-7")
+
+
+def test_partial_recovery_rejects_mismatched_canary_totals():
+    from app.playbook.pipeline_parts.exit_external_close import (
+        _exit_already_booked_with_partials)
+    conn = _partial_recovery_conn()
+    raw = conn.execute("SELECT metadata_json FROM trade_records WHERE id=2032").fetchone()[0]
+    meta = json.loads(raw)
+    meta["overnight_gap_budget_canary"]["completed_totals"]["gross"] = 9.0
+    conn.execute("UPDATE trade_records SET metadata_json=? WHERE id=2032",
+                 (json.dumps(meta),))
+    assert not _exit_already_booked_with_partials(
+        conn, _partial_owner(), price=102.0, close_order_id="FINAL-7")
+
+
+def test_partial_identity_mismatch_recovers_and_acks(monkeypatch):
+    pl = pl_module()
+    monkeypatch.setattr(pl, "_close_trade_record", lambda *a, **k: (_ for _ in ()).throw(
+        ValueError("exit owner immutable entry identity mismatch")))
+    result = _book_result()
+    result.update(filled_price=102.0, dealt_qty=7.0, futu_order_id="FINAL-7")
+    result["owner"] = _partial_owner()
+    dual = _FakeDual()
+
+    assert pl._book_playbook_exit_result(dual, result, conn=_partial_recovery_conn()) == 0
+    assert [intent for intent, _ in dual.acked] == ["intent-1"]

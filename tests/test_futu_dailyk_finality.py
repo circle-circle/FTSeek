@@ -118,6 +118,38 @@ class TestDailyCacheAcceptableFinalityGate:
             "2026-11-25", half.timestamp(), now, now.timestamp()) is False
 
 
+class TestDailyKlineFallbackFinalityGate:
+    def _provider(self, monkeypatch, fetched_at, mode):
+        monkeypatch.setattr(tzmod, "now_et", lambda: D1_MORNING)
+        monkeypatch.setattr(lv3.time, "time", lambda: D1_MORNING.timestamp())
+        provider = object.__new__(lv3.FutuLV3Provider)
+        bars = [{"time": "2026-12-03 00:00:00", "close": 100.0} for _ in range(5)]
+        provider._daily_kline_cache = {"US.HALF": bars}
+        provider._daily_kline_cache_time = {"US.HALF": fetched_at.timestamp()}
+        provider._daily_kline_nodata_until = {}
+        provider._daily_disk_load = lambda: None
+        if mode == "quota":
+            provider._connected = True
+            provider._quote_ctx = object()
+            provider._verify_connection_alive = lambda: True
+            provider._daily_quota_before = lambda: {"action": "fallback"}
+        else:
+            provider._connected = False
+            provider._quote_ctx = None
+            provider._connect_for_historical = lambda: None
+        return provider
+
+    @pytest.mark.parametrize("mode", ["quota", "offline"])
+    def test_rejected_half_bar_never_revives_on_fallback(self, monkeypatch, mode):
+        provider = self._provider(monkeypatch, D_HALF_FETCH, mode)
+        assert provider.get_daily_kline("US.HALF", count=5) is None
+
+    def test_final_cache_still_saves_quota(self, monkeypatch):
+        provider = self._provider(monkeypatch, D_FINAL_FETCH, "quota")
+        result = provider.get_daily_kline("US.HALF", count=5)
+        assert result is not None and len(result) == 5
+
+
 class TestDiskMergeFinalityGate:
     def test_half_bar_entry_not_loaded_final_entry_loaded(self, monkeypatch):
         """磁盘装载 (_merge_daily_disk_entries) 与内存命中共用同一定稿判据。"""

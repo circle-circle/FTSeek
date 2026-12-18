@@ -60,6 +60,7 @@ ROW_KIND_EXCLUDE_PLACEHOLDER_SQL = (
 #   注: executed=1 保留 —— 它是 save_instruction 覆盖仲裁的 "已认领/不得重写" 闩,
 #   与 "是否真的有单" 是两件事。判 "有没有成交" 一律走 is_phantom_execution()。
 EXISTING_POSITION_STATE = "SKIPPED_EXISTING_POSITION"
+USER_SKIPPED_STATE = "SKIPPED_BY_USER"
 ALREADY_HELD_OUTCOME = "already_held"
 REAL_EXECUTION_SQL = f"COALESCE(outcome, '') <> '{ALREADY_HELD_OUTCOME}'"
 
@@ -518,6 +519,14 @@ class PlaybookDB:
             "UPDATE playbook_instructions SET execution_attempt = 0 "
             "WHERE execution_attempt IS NULL"
         )
+        # 用户主动跳过是执行终态，不是仍可供自动执行器认领的 PENDING。
+        # 只迁移有交易方向的用户撤销行；AI 原生 direction=SKIP 不属于用户撤销。
+        conn.execute(
+            "UPDATE playbook_instructions SET execution_state = ? "
+            "WHERE execution_state = 'PENDING' AND COALESCE(executed, 0) = 0 "
+            "AND COALESCE(outcome, '') = 'skipped' AND COALESCE(direction, '') <> 'SKIP'",
+            (USER_SKIPPED_STATE,),
+        )
         conn.commit()
 
 
@@ -698,7 +707,7 @@ class PlaybookDB:
 
         _existing = conn.execute(
             "SELECT id, decision_id, executed, outcome, direction, skip_reason, "
-            "entry_price, stop_loss, take_profit, confidence "
+            "entry_price, stop_loss, take_profit, confidence, execution_state "
             "FROM playbook_instructions "
             "WHERE date = ? AND symbol = ? ORDER BY id",
             (_date, _symbol),
@@ -800,6 +809,13 @@ class PlaybookDB:
                 return _existing[-1][0]
 
         if _target_id is not None:
+            _target = next((r for r in _existing if r[0] == _target_id), None)
+            if _target is not None and _target[10] == USER_SKIPPED_STATE:
+                logger.info(
+                    f"[save_instruction] 用户撤销终态不可复活: {_symbol} ({_date}) "
+                    f"行#{_target_id} 保持 {USER_SKIPPED_STATE}，生成字段不重写"
+                )
+                return _target_id
             _preserve_same_decision_trace(conn, inst, _target_id, _did_new)
 
         _params = (
@@ -1164,6 +1180,36 @@ class PlaybookDB:
                 instruction_id, e, exc_info=True,
             )
             return False
+
+    def try_skip_instruction_by_user(self, instruction_id: int, reason: str) -> str:
+        """原子撤销一条尚未认领的指令；与自动认领竞争同一执行状态。
+
+        Returns: ``skipped``（本次撤销成功）、``already_skipped``（幂等重放）
+        或 ``blocked``（已认领/已成交/方向本身为 SKIP）。任何异常由调用方处理，
+        绝不把数据库失败伪装成用户撤销成功。
+        """
+        conn = self._conn()
+        now = now_utc().isoformat()
+        try:
+            cur = conn.execute(
+                "UPDATE playbook_instructions SET execution_state = ?, outcome = 'skipped', "
+                "skip_reason = ?, updated_at = ? "
+                "WHERE id = ? AND execution_state = 'PENDING' "
+                "AND COALESCE(executed, 0) = 0 AND COALESCE(direction, '') <> 'SKIP'",
+                (USER_SKIPPED_STATE, str(reason or "用户主动跳过"), now, instruction_id),
+            )
+            if cur.rowcount == 1:
+                conn.commit()
+                return "skipped"
+            conn.rollback()
+            row = conn.execute(
+                "SELECT execution_state FROM playbook_instructions WHERE id = ?",
+                (instruction_id,),
+            ).fetchone()
+            return "already_skipped" if row and row[0] == USER_SKIPPED_STATE else "blocked"
+        except Exception:
+            conn.rollback()
+            raise
 
     def try_claim_execution(self, instruction_id: int) -> Optional[int]:
         """原子抢占并返回本次 attempt；只有 PENDING 指令可被领取。

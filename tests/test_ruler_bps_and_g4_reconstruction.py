@@ -634,6 +634,22 @@ def test_compute_unknown_net_makes_both_g4_legs_unknown(scorecard_compute_db):
     assert g4["verdict"] == "UNKNOWN_FAIL_CLOSE"
 
 
+def test_compute_real_zero_stays_in_expectancy_denominator(scorecard_compute_db):
+    rep = scorecard_compute_db([
+        {"realized_pnl": 14.0, "fees_est": 4.0, "pnl_net": 10.0,
+         "entry_price": 100.0, "quantity": 20.0},
+        {"realized_pnl": 4.0, "fees_est": 4.0, "pnl_net": 0.0,
+         "entry_price": 100.0, "quantity": 20.0},
+    ])
+    pf = rep["payoff"]
+    assert (pf["closed_n"], pf["known_net_n"], pf["n"], pf["breakeven_n"]) == (2, 2, 1, 1)
+    assert pf["expectancy_n"] == 2
+    assert pf["win_rate"] == 100.0  # 胜负样本与期望样本刻意分开
+    assert pf["expectancy_per_trade"] == 5.0
+    assert pf["avg_notional"] == 2000.0
+    assert pf["expectancy_slip_adj"] == -1.0
+
+
 def test_compute_complete_net_samples_keep_existing_metrics(scorecard_compute_db):
     rep = scorecard_compute_db([
         {"realized_pnl": 10.0, "fees_est": 1.0, "pnl_net": 9.0},

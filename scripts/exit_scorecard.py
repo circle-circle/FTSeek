@@ -258,12 +258,14 @@ def compute(since: str) -> dict:
     wins = [p for p in pnls if p > 0]
     losses = [-p for p in pnls if p < 0]  # 存正数, 便于算 R:R
     nwl = len(wins) + len(losses)
+    breakeven_n = len(pnls) - nwl  # 真实持平属于已知净样本，但不属于胜负/R:R样本
     wr = len(wins) / nwl if nwl else 0.0
     avg_win = _mean(wins)
     avg_loss = _mean(losses)
     rr = (avg_win / avg_loss) if avg_loss else float("inf")
     breakeven_rr = ((1 - wr) / wr) if wr else float("inf")   # 当前胜率的盈亏平衡 R:R
-    expectancy = (wr * avg_win - (1 - wr) * avg_loss) if pnls else None  # 已知净样本期望 ($)
+    # 每笔净期望覆盖全部已知净样本；真实 0 不得被胜负样本分母静默剔除。
+    expectancy = (sum(pnls) / len(pnls)) if pnls else None  # 已知净样本期望 ($)
     gross_win = sum(wins)
     gross_loss = sum(losses)
     profit_factor = (gross_win / gross_loss) if gross_loss > 0 else float("inf")
@@ -281,6 +283,8 @@ def compute(since: str) -> dict:
 
     payoff = {
         "n": nwl,
+        "breakeven_n": breakeven_n,
+        "expectancy_n": known_net_n,
         "closed_n": closed_n,
         "known_net_n": known_net_n,
         "unknown_net_n": unknown_net_n,
@@ -413,8 +417,9 @@ def render(rep: dict) -> None:
               f"(已知净样本avg名义 {_avg_notional}, RFC-062 门1口径)")
         _pfv = pf["profit_factor"] if pf["profit_factor"] is not None else "∞"
         print(f"  Profit Factor: {_pfv}   (G2 裁决线 ≥1.3, 终裁窗整体)")
-        if pf["n"] < 30:
-            print(f"  ⚠️ n={pf['n']} <30 — 本窗统计功效不足, 期望值/PF 仅供方向参考")
+        if pf["known_net_n"] < 30:
+            print(f"  ⚠️ 已知净样本 n={pf['known_net_n']} <30 (其中持平 {pf['breakeven_n']} 笔) — "
+                  "统计功效不足, 期望值/PF 仅供方向参考")
 
     sn = rep.get("size_normalized") or {}
     print("\n📏 SIZE-NORMALIZED — bps 口径 (剔除仓位大小影响; 与上面美元口径并列)")

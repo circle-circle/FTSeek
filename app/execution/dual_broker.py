@@ -297,6 +297,19 @@ class DualBrokerAdapter:
             #   显式声明 RTH-only + DAY — 消除订单意图/成交时段语义不确定 (默认 Session.NONE
             #   可能被 broker 解释为延长时段成交). 未来启用 ETH 再显式 session=ETH+限价单.
             from futu import TimeInForce, Session
+            if not _is_close:
+                # 最终提交边界：轮次开始的检查不足以覆盖长扫描期间的急停。
+                # HALTED 与 UNKNOWN 都禁止新增风险；退出/对账不受此门影响。
+                try:
+                    from app.us_pipeline.emergency_interceptor import check_kill_switch
+                    _kill_switch_active = check_kill_switch()
+                except Exception as _kill_switch_error:
+                    logger.error("[DualBroker] Kill Switch 检查异常，fail-close 禁止新开仓: %s",
+                                 _kill_switch_error, exc_info=True)
+                    _kill_switch_active = True
+                if _kill_switch_active:
+                    return {"success": False, "submit_state": "DEFINITIVE_REJECT",
+                            "error": "kill_switch_active_or_unknown", "futu_order_id": ""}
             with lock:
                 ret, data = ctx.place_order(
                     price=order.price, qty=order.quantity, code=order.symbol,

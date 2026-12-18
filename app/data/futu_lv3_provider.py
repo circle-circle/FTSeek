@@ -2157,31 +2157,41 @@ class FutuLV3Provider:
         """
         # ponytail: request_history_kline 是API调用, 不需要市场开盘。
         # _ensure_connected 的时段检查只对实时订阅有意义, 历史K线随时可查。
+        futu_symbol = self._to_futu_symbol(symbol)
+        self._daily_disk_load()
+
+        def _acceptable_cache() -> Optional[List[Dict]]:
+            """所有降级出口共用同一定稿/新鲜度门；被拒绝的缓存不得复活。"""
+            cached_bars = self._daily_kline_cache.get(futu_symbol)
+            if not cached_bars or len(cached_bars) < min(count, 5):
+                return None
+            fetched_ts = self._daily_kline_cache_time.get(futu_symbol, 0)
+            from app.utils.timezone import now_et as _now_et_cache
+            if daily_cache_acceptable(
+                    str(cached_bars[-1].get("time", ""))[:10], fetched_ts,
+                    _now_et_cache(), time.time()):
+                return cached_bars[-count:]
+            return None
+
         if not self._connected or self._quote_ctx is None or not self._verify_connection_alive():
             self._connect_for_historical()  # 盘后也能连接
         if not self._connected or self._quote_ctx is None:
-            # 仍然连不上 → 降级返回缓存
-            futu_symbol = self._to_futu_symbol(symbol)
-            cached = self._daily_kline_cache.get(futu_symbol)
-            if cached:
-                logger.debug(f"[FutuLV3·DailyK] {symbol} 未连接，返回缓存 ({len(cached)} bars)")
-                return cached[-count:]
+            # 未连接也只能降级到同一合格缓存，不得返回已拒绝的半截日K。
+            cached = _acceptable_cache()
+            if cached is not None:
+                logger.debug(f"[FutuLV3·DailyK] {symbol} 未连接，返回合格缓存 ({len(cached)} bars)")
+                return cached
             return None
-
-        futu_symbol = self._to_futu_symbol(symbol)
 
         # 检查缓存 + 数据新鲜度 (2026-06-27 P0: 缓存里可能有过期数据/2025年bar)
         # [RFC-171] 判据从"24h TTL + 10天宽限"改为相位感知 (daily_cache_acceptable):
         #   盘前/盘中只要含上一交易日已收盘 bar 即命中 (跨进程重启落盘复用);
         #   收盘后要求含当日 bar。⇒ 盘前 62 只批次零历史K请求, 消除配额打穿/回退。
-        self._daily_disk_load()
-        cache_ts = self._daily_kline_cache_time.get(futu_symbol, 0)
         cached = self._daily_kline_cache.get(futu_symbol)
+        acceptable_cached = _acceptable_cache()
+        if acceptable_cached is not None:
+            return acceptable_cached
         if cached and len(cached) >= min(count, 5):
-            from app.utils.timezone import now_et as _now_et_dk
-            if daily_cache_acceptable(str(cached[-1].get("time", ""))[:10],
-                                      cache_ts, _now_et_dk(), time.time()):
-                return cached[-count:]
             logger.debug(f"[FutuLV3·DailyK] {symbol} 缓存相位过期 "
                          f"(latest={str(cached[-1].get('time',''))[:10]}), 重新查询")
 
@@ -2191,14 +2201,12 @@ class FutuLV3Provider:
         #   ~30s 空等)。根因: CPRT 日K session 内恒 ret=-1, 每轮 _acquire_daily_kline_quota
         #   阻塞等待 ~28s ≫ 3s 入场预算 → 单飞槽被占 → 排序其后 10 票全天饥饿 (118 轮)。
         if self._daily_kline_nodata_until.get(futu_symbol, 0.0) > time.time():
-            cached = self._daily_kline_cache.get(futu_symbol)
-            return cached[-count:] if cached else None
+            return _acceptable_cache()
 
         _quota_token = self._daily_quota_before()
         if _quota_token.get("action") == "fallback":
-            cached = self._daily_kline_cache.get(futu_symbol)
-            logger.debug("[FutuLV3·DailyK] %s 账户级额度冷却中，直接走缓存/Router备用源", symbol)
-            return cached[-count:] if cached else None
+            logger.debug("[FutuLV3·DailyK] %s 账户级额度冷却中，仅走合格缓存/Router备用源", symbol)
+            return _acceptable_cache()
 
         # 2026-08-27 ret=-1 根因修: DailyK 路径此前未接 K 线配额门闸 — EOD 批量恰在 24h 整点
         # 撞上日K缓存 TTL 集体过期, 45 symbol 在 6s 内连发打穿 OpenD 账户级频控 (60次/30s),
@@ -2211,16 +2219,14 @@ class FutuLV3Provider:
         if self._daily_kline_nodata_strikes.get(futu_symbol, 0) >= 3:
             if not self._wait_kline_quota(f"D::{futu_symbol}"):
                 self._daily_quota_after(_quota_token, -1, "local_quota_window")
-                cached = self._daily_kline_cache.get(futu_symbol)
-                return cached[-count:] if cached else None
+                return _acceptable_cache()
         elif not self._acquire_daily_kline_quota(f"D::{futu_symbol}"):
             self._daily_quota_after(_quota_token, -1, "local_quota_window")
-            cached = self._daily_kline_cache.get(futu_symbol)
             logger.warning(
                 f"[FutuLV3·DailyK] {symbol} K线配额窗口满 (60次/30s) 等待超时, "
-                + (f"降级返回缓存 ({len(cached)} bars)" if cached else "返回 None 触发 Router fallback")
+                "仅降级到合格缓存或 Router 备用源"
             )
-            return cached[-count:] if cached else None
+            return _acceptable_cache()
 
         try:
             from futu import KLType
@@ -2356,21 +2362,20 @@ class FutuLV3Provider:
                             f"[FutuLV3·DailyK] {symbol} 无历史日K数据(ret=-1, 快照仍有价) "
                             f"— 冷却5min, 降级TwelveData, 不计入断线判据"
                         )
-                # 降级返回缓存
-                cached = self._daily_kline_cache.get(futu_symbol)
-                if cached:
-                    logger.debug(f"[FutuLV3·DailyK] {symbol} 降级返回缓存 ({len(cached)} bars)")
-                    return cached[-count:]
+                # 仅降级到同一合格缓存；半截/过期缓存返回 None 触发 Router 备用源。
+                cached = _acceptable_cache()
+                if cached is not None:
+                    logger.debug(f"[FutuLV3·DailyK] {symbol} 降级返回合格缓存 ({len(cached)} bars)")
+                    return cached
                 return None
 
         except Exception as e:
             self._daily_quota_after(_quota_token, -1, e)
             logger.warning(f"[FutuLV3·DailyK] {symbol} 日K线异常: {e}")
-            # 降级返回缓存
-            cached = self._daily_kline_cache.get(futu_symbol)
-            if cached:
-                logger.debug(f"[FutuLV3·DailyK] {symbol} 异常降级返回缓存 ({len(cached)} bars)")
-                return cached[-count:]
+            cached = _acceptable_cache()
+            if cached is not None:
+                logger.debug(f"[FutuLV3·DailyK] {symbol} 异常降级返回合格缓存 ({len(cached)} bars)")
+                return cached
             return None
 
     @property

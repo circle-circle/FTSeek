@@ -69,6 +69,10 @@ from app.playbook.pipeline_parts.exit_primitives import (
 from app.playbook.pipeline_parts.exit_external_close import (
     _annotate_external_close_race,
     _exit_already_booked_elsewhere,
+    _exit_already_booked_with_partials,
+    _persist_external_close_receipt,
+    _release_eth_held_exit_for_rth_takeover,
+    _release_owner_closed_zero_intent,
 )
 
 # 2026-09-11 (DEB-20260910-logging §11.8-3): chase_cap **同指令累计拦截轮次** (inst_id -> 轮次)。
@@ -3269,21 +3273,29 @@ def _book_playbook_exit_result(dual, result, conn=None):
                 exit_intent_id=intent_id, exit_owner=owner, exit_metadata=meta, exit_time=closed_at,
                 fee_broker=dual, exit_fill_legs=exit_fill_legs)
         except ValueError as _close_error:
-            # 外部对账已按同一笔成交落账: 不重复落账, 但必须完成 ACK 收口,
-            # 否则 intent 滞留 FILLED_UNBOOKED 冻结该标的后续出场并每轮刷 ERROR。
-            if str(_close_error) != "trade is already closed without this exit receipt":
+            # 外部对账已落账：不重复经济记账，但必须严格核验并先持久化回执。
+            _error_text = str(_close_error)
+            _ordinary_external = _error_text == "trade is already closed without this exit receipt"
+            _partial_external = _error_text == "exit owner immutable entry identity mismatch"
+            if not (_ordinary_external or _partial_external):
                 raise
-            if not _exit_already_booked_elsewhere(
-                    conn, owner, price=price, close_order_id=result.get("futu_order_id")):
+            owner["exit_intent_id"] = intent_id
+            if _ordinary_external:
+                _verified = _exit_already_booked_elsewhere(
+                    conn, owner, price=price, close_order_id=result.get("futu_order_id"))
+            else:
+                _verified = _exit_already_booked_with_partials(
+                    conn, owner, price=price, close_order_id=result.get("futu_order_id"))
+            if not _verified:
                 raise
             booked = False
-            if _annotate_external_close_race(
-                    conn, owner, intent_id=intent_id, reason=exit_reason, marked_at=closed_at):
-                if owned_connection:
-                    conn.commit()
-                logger.info(
-                    "[playbook] 外部对账竞态已标注真实出场机制 trade=%s symbol=%s reason=%s",
-                    owner.get("trade_id"), owner.get("symbol"), exit_reason)
+            if not _persist_external_close_receipt(
+                    conn, owner, intent_id=intent_id,
+                    reason=exit_reason, marked_at=closed_at):
+                raise ValueError("external close receipt persistence failed")
+            logger.info(
+                "[playbook] 外部对账竞态已持久标注真实出场机制 trade=%s symbol=%s reason=%s",
+                owner.get("trade_id"), owner.get("symbol"), exit_reason)
             logger.info(
                 "[playbook] 出场已被外部对账落账, 仅补 ACK trade=%s symbol=%s intent=%s",
                 owner.get("trade_id"), owner.get("symbol"), intent_id)
@@ -3392,6 +3404,10 @@ def _resume_playbook_exits(*, allow_submit):
             if _cur is not None:
                 _cur["state"] = result.get("exit_state") or _cur.get("state") or ""
                 _cur["error"] = result.get("error") or _cur.get("error") or ""
+            # 同票代际隔离：仅旧owner已平且全部旧腿终端零成交才归档，绝不发旧腿。
+            if _release_owner_closed_zero_intent(dual, intent, result):
+                blocked.pop(_bkey, None)
+                continue
             # RFC-225 补丁: 收盘前仅释放「明确零成交」的可选 partial 减仓 intent，避免反向冻结必要全平。
             if release_optional_partial_on_preclose(dual, intent, result):
                 blocked.pop(_bkey, None)
@@ -3424,46 +3440,6 @@ def _resume_playbook_exits(*, allow_submit):
             except Exception:
                 logger.exception("[playbook] exit recovery alert failed")
     return closed, blocked, True
-
-
-def _release_eth_held_exit_for_rth_takeover(dual, intent, result):
-    """Release a terminal ETH-held intent so regular-hours exits can resume."""
-    try:
-        from app.playbook.eth_held_exit_shadow import build_eth_held_rth_event
-        try:
-            dealt_qty = float(result.get("dealt_qty"))
-        except (TypeError, ValueError):
-            return False
-        if dealt_qty > 0.0:
-            return False
-        event = build_eth_held_rth_event(intent, result)
-        if event is None:
-            return False
-        evidence = {
-            "remaining_qty": event.get("remaining_qty"),
-            "futu_order_id": event.get("futu_order_id"),
-            "position_open_guard": event.get("position_open_guard"),
-            "rth_open": True,
-        }
-        archive_path, refuse = dual.release_exit_intent(
-            intent["intent_id"], reason="rth_intraday_takeover",
-            evidence=evidence, kind="rth_intraday_takeover")
-        if archive_path is not None:
-            logger.warning(
-                "[playbook] ETH HELD出场已移交盘中策略 symbol=%s env=%s "
-                "intent=%s archive=%s remaining_qty=%s — SL/BE/trailing/EOD评估恢复",
-                intent["symbol"], intent["target_env"], intent["intent_id"],
-                archive_path, event.get("remaining_qty"))
-            return True
-        logger.warning(
-            "[playbook] ETH HELD出场移交盘中失败 symbol=%s intent=%s refuse=%s",
-            intent["symbol"], intent["intent_id"], refuse)
-        return False
-    except Exception as error:
-        logger.warning(
-            "[playbook] ETH HELD出场移交盘中异常 symbol=%s intent=%s: %s",
-            intent.get("symbol"), intent.get("intent_id"), error, exc_info=True)
-        return False
 
 
 # ── 退出链取价有界化 (2026-09-22 开盘 OpenD 行情瞬断实证) ────────────────────

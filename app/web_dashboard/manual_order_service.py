@@ -186,6 +186,12 @@ class ManualOrderService:
             self._connected = True
             self._last_health_check = time.time()
             self._ensure_lifecycle_columns()  # 幂等确保 lifecycle 列存在
+            self._ensure_sl_column()
+            # 仅存在未收敛保护意图时启动恢复监控；空库连接不新增后台线程。
+            from app.web_dashboard.order.executor import (
+                _restore_pending_protections, _ensure_monitor_started)
+            if _restore_pending_protections(self):
+                _ensure_monitor_started()
             logger.info(f"[手动下单] 连接成功 ({'实盘' if self._is_live() else '模拟盘'})")
             return True
 

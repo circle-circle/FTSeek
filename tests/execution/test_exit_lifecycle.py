@@ -70,12 +70,16 @@ class Context:
         self.fill_market = False
         self.hide_current = False
         self.lose_submit = False
+        self.reject_submit = False
+        self.order_queries = 0
 
     def position_list_query(self, **kwargs):
         return 0, pd.DataFrame([{'code': 'US.TEST', 'qty': self.position_qty,
                                  'position_side': 'LONG' if self.position_qty > 0 else 'SHORT'}])
 
     def place_order(self, **kwargs):
+        if self.reject_submit:
+            return -1, 'definitive reject'
         self.orders.append(kwargs)
         order_id = str(len(self.orders))
         row = dict(kwargs, order_id=order_id, order_status='SUBMITTED', dealt_qty=0,
@@ -88,6 +92,7 @@ class Context:
         return 0, pd.DataFrame([row])
 
     def order_list_query(self, order_id=None, **kwargs):
+        self.order_queries += 1
         if self.hide_current:
             return 0, pd.DataFrame()
         rows = [r for k, r in self.rows.items() if not order_id or k == order_id]
@@ -333,6 +338,99 @@ def test_eth_partial_terminal_fill_never_sends_market_remainder(tmp_path):
     assert result['error'] == 'exit_eth_partial_fill_held'
     assert result['dealt_qty'] == 4
     assert [order['qty'] for order in broker._sim_ctx.orders] == [10]
+
+
+def test_eth_definitive_reject_zero_fill_skips_nonexistent_order_query(tmp_path, monkeypatch):
+    monkeypatch.setattr('app.execution.exit_lifecycle._push_submit_rejected', lambda *args: None)
+    broker = adapter(tmp_path)
+    broker._sim_ctx.reject_submit = True
+    first = close(broker, session='ETH', limit_price=100, limit_timeout_s=0)
+    leg = broker._exit_lifecycle().ledger.legs(first['exit_intent_id'])[0]
+    assert leg['state'] == 'TERMINAL' and leg['broker_status'] == 'FAILED'
+    assert leg['dealt_qty'] == 0 and not leg['order_id']
+
+    broker._sim_ctx.order_queries = 0
+    result = broker.resume_close(first['exit_intent_id'])
+
+    assert result['error'] == 'exit_eth_partial_fill_held'
+    assert result['dealt_qty'] == 0
+    assert broker._sim_ctx.order_queries == 0
+    assert broker._sim_ctx.orders == []
+
+
+def _delete_all_legs(broker, intent_id):
+    with sqlite3.connect(broker._exit_ledger_path) as db:
+        db.execute('DELETE FROM exit_legs WHERE intent_id=?', (intent_id,))
+
+
+def _owner_db(tmp_path, *, closed=False):
+    path = tmp_path / 'owner.db'
+    with sqlite3.connect(path) as db:
+        db.execute('CREATE TABLE trade_records (id INTEGER PRIMARY KEY, exit_time TEXT, exit_price REAL)')
+        db.execute('INSERT INTO trade_records VALUES (1, ?, ?)',
+                   ('2026-12-18' if closed else None, 101.0 if closed else None))
+    return path
+
+
+def test_stale_unsubmitted_eth_intent_never_resends_and_archives(tmp_path, monkeypatch):
+    broker = adapter(tmp_path)
+    first = close(broker, session='ETH', limit_price=88.88, limit_timeout_s=0)
+    _delete_all_legs(broker, first['exit_intent_id'])
+    broker._sim_ctx.orders.clear()
+    broker._sim_ctx.rows.clear()
+    monkeypatch.setattr('app.execution.exit_lifecycle.ExitLifecycle._eth_submission_window_open',
+                        lambda self: False)
+
+    result = broker.resume_close(first['exit_intent_id'])
+
+    assert result['error'] == 'exit_stale_unsubmitted_intent'
+    assert len(broker._sim_ctx.orders) == 0  # 崩溃发生在 Reserve 前，恢复未新增
+    monkeypatch.setattr('app.playbook.eth_held_exit_shadow._regular_market_open', lambda: True)
+    monkeypatch.setattr('app.playbook.eth_held_exit_shadow._position_still_open',
+                        lambda symbol, direction: True)
+    from app.playbook.pipeline import _release_eth_held_exit_for_rth_takeover
+    intent = broker._exit_lifecycle().ledger.get(first['exit_intent_id'])
+    assert _release_eth_held_exit_for_rth_takeover(broker, intent, result) is True
+    assert broker.pending_closes() == []
+
+
+def test_same_eth_session_no_leg_recovery_still_submits(tmp_path, monkeypatch):
+    path = _owner_db(tmp_path)
+    broker = adapter(tmp_path)
+    first = close(broker, session='ETH', limit_price=88.88, limit_timeout_s=0,
+                  exit_owner=owner(db_path=str(path)))
+    _delete_all_legs(broker, first['exit_intent_id'])
+    broker._sim_ctx.orders.clear()
+    broker._sim_ctx.rows.clear()
+    monkeypatch.setattr('app.execution.exit_lifecycle.ExitLifecycle._eth_submission_window_open',
+                        lambda self: True)
+
+    result = broker.resume_close(first['exit_intent_id'])
+
+    assert result['error'] != 'exit_stale_unsubmitted_intent'
+    assert len(broker._sim_ctx.orders) == 1
+    assert broker._sim_ctx.orders[-1]['price'] == 88.88
+
+
+def test_closed_owner_no_leg_recovery_never_submits(tmp_path, monkeypatch):
+    path = _owner_db(tmp_path, closed=True)
+    broker = adapter(tmp_path)
+    first = close(broker, session='ETH', limit_price=88.88, limit_timeout_s=0,
+                  exit_owner=owner(db_path=str(path)))
+    _delete_all_legs(broker, first['exit_intent_id'])
+    broker._sim_ctx.orders.clear()
+    broker._sim_ctx.rows.clear()
+    monkeypatch.setattr('app.execution.exit_lifecycle.ExitLifecycle._eth_submission_window_open',
+                        lambda self: True)
+
+    result = broker.resume_close(first['exit_intent_id'])
+
+    assert result['error'] == 'exit_owner_already_closed'
+    assert len(broker._sim_ctx.orders) == 0
+    from app.playbook.pipeline import _release_owner_closed_zero_intent
+    intent = broker._exit_lifecycle().ledger.get(first['exit_intent_id'])
+    assert _release_owner_closed_zero_intent(broker, intent, result) is True
+    assert broker.pending_closes() == []
 
 
 @pytest.mark.parametrize('target_env,limit_price,expected_error', [

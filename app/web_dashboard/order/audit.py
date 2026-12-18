@@ -72,12 +72,19 @@ def ensure_sl_column(service: "ManualOrderService") -> None:
     - tp_broker_order_id: 止盈单在 Futu 的订单 ID (实盘使用)
     - current_sl: 当前止损价格 (模拟盘使用)
     - initial_tp: 初始止盈价格 (模拟盘使用)
+    - entry_broker_order_id: 开仓父单 ID，供重启后恢复保护监控
+    - sl/tp_broker_order_qty: 已提交保护数量，单位为股
+    - protection_pending: 0=父单及保护均收敛，1=仍需对账/补保护
     """
     columns_to_add = [
         ("sl_broker_order_id", "TEXT"),
         ("tp_broker_order_id", "TEXT"),
         ("current_sl", "REAL"),
         ("initial_tp", "REAL"),
+        ("entry_broker_order_id", "TEXT"),
+        ("sl_broker_order_qty", "INTEGER"),
+        ("tp_broker_order_qty", "INTEGER"),
+        ("protection_pending", "INTEGER DEFAULT 0"),
     ]
     
     try:

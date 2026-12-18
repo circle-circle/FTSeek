@@ -622,9 +622,12 @@ def synthesize_debate(strategy, signal, exit_attr, regime, trend,
     # 1. 策略归因 + 信号归因: 信号强度是否影响策略表现?
     high_sig = next((s for s in signal if '90' in s['bucket']), None)
     low_sig = next((s for s in signal if '50-69' in s['bucket']), None)
-    if high_sig and high_sig['win_rate'] < 15 and high_sig['cnt'] > 10:
+    # 胜率分母是可核净样本，不是总闭仓数。零/小样本只能披露数据不足，
+    # 不得把“没有可核收益”翻译成“胜率0%、校准失效”并回写策略行动。
+    if (high_sig and high_sig.get('net_measurable_n', 0) >= 30
+            and high_sig['win_rate'] < 15):
         consensus.append(
-            f"🔴 信号强度校准失效: strength≥90 信号 {high_sig['cnt']}笔 "
+            f"🔴 信号强度校准失效: strength≥90 信号 {high_sig['net_measurable_n']}笔可核 "
             f"胜率仅{high_sig['win_rate']:.0f}%，不赚反亏(${high_sig['total_pnl']:,.0f})"
         )
         actions.append("重新校准信号强度权重，或提高 strength≥90 的额外过滤条件")

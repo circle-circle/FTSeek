@@ -207,6 +207,11 @@ def scan_loop(scheduler):
                 scheduler._check_monthly_review()
             except Exception as _mr_err:
                 logger.error(f"[月报] 触发异常: {_mr_err}")
+            # 周报只读本地账本和交易日历，必须在 WEEKEND/OVERNIGHT 休眠分支前补偿。
+            try:
+                scheduler._check_weekly_review()
+            except Exception as _wr_err:
+                logger.error(f"[周报] 触发异常: {_wr_err}", exc_info=True)
             if phase in (MarketPhase.WEEKEND, MarketPhase.OVERNIGHT):
                 logger.debug(f"[扫描] {phase.value} → 完全静默，跳过扫描")  # 2026-07-31 降噪: INFO→DEBUG (隔夜 ~7条/h 纯心跳)
                 for _ in range(int(scheduler.SCAN_INTERVAL_MINUTES * 60)):
@@ -323,7 +328,7 @@ def scan_loop(scheduler):
                         logger.error(f"[巡检] 盘后巡检失败: {e}")
 
             scheduler._check_daily_review()
-            scheduler._check_weekly_review()
+            # 周/月报已在休眠分支前检查，避免节假日结构性漏发。
             # 2026-07-26 减法R2: position_snapshots 表零读者, 快照每小时×3逐持仓取价空耗 API, 停写。
             # 函数保留可人工调用; 回滚=恢复下行。scheduler._check_position_snapshot()
 

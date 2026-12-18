@@ -190,16 +190,13 @@ class MonthlyReviewGenerator:
             if _mfe > 0:
                 _cap_ratios.append(max(0.0, min(1.0, (t.get('pnl_pct') or 0) * 100.0 / _mfe)))
 
-        # 净口径 (2026-11-01 新增, 与周报 weekly_review._generate_summary / DEB-20260730 D1 逐字对齐):
-        #   净额 = COALESCE(pnl_net, realized_pnl) —— pnl_net 已扣 fees_est, 缺失时回退毛额 (旧行)
-        #   分母只用已平仓子集 (realized_pnl 非 NULL); 未平仓 pnl_net/realized_pnl 皆 NULL, 不得进分母
-        #   fake_wins = 毛赚但净亏/净平 的笔数 —— 费用吃掉毛利的直接计数
+        # 净额单一真源：已知净保留；毛费双已知才回算；其余不可测。
+        from app.review.net_basis import resolve_net_pnl
         _closed = [t for t in trades if t.get('realized_pnl') is not None]
-        _net_pnls = [
-            (t.get('pnl_net') if t.get('pnl_net') is not None else (t.get('realized_pnl') or 0)) or 0
-            for t in _closed
-        ]
-        _total_pnl_net = sum(_net_pnls)
+        _resolved_nets = [resolve_net_pnl(t) for t in _closed]
+        _net_pnls = [p for p in _resolved_nets if p is not None]
+        _net_unknown_count = len(_resolved_nets) - len(_net_pnls)
+        _total_pnl_net = sum(_net_pnls) if _net_pnls else None
         _fees_total = sum(t.get('fees_est', 0) or 0 for t in _closed)
         _winning_net = [p for p in _net_pnls if p > 0]
 
@@ -218,13 +215,15 @@ class MonthlyReviewGenerator:
             'mfe_capture_n': len(_cap_ratios),
             # 净口径 (2026-11-01): 毛/费/净三列的事实源, 格式化层只做渲染不再自算
             'closed_trades': len(_closed),
-            'total_pnl_net': round(_total_pnl_net, 2),
+            'total_pnl_net': round(_total_pnl_net, 2) if _total_pnl_net is not None else None,
+            'net_measurable_n': len(_net_pnls),
+            'net_unknown_count': _net_unknown_count,
             'fees_total': round(_fees_total, 2),
             'winning_trades_net': len(_winning_net),
-            'win_rate_net': round(len(_winning_net) / len(_closed), 4) if _closed else 0,
-            'fake_wins': sum(1 for t, p in zip(_closed, _net_pnls)
-                             if (t.get('realized_pnl') or 0) > 0 >= p),
-            'pnl_basis': 'gross=SUM(realized_pnl) | net=SUM(COALESCE(pnl_net,realized_pnl)) 仅已平仓子集',
+            'win_rate_net': round(len(_winning_net) / len(_net_pnls), 4) if _net_pnls else None,
+            'fake_wins': sum(1 for t, p in zip(_closed, _resolved_nets)
+                             if p is not None and (t.get('realized_pnl') or 0) > 0 >= p),
+            'pnl_basis': 'gross=SUM(realized_pnl) | net=resolve_net_pnl 仅可核净样本',
         }
     
     def _calculate_risk_metrics(self, trades: List[Dict]) -> Dict:

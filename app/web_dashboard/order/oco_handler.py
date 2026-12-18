@@ -72,7 +72,10 @@ class OCOHandler(TradeOrderHandlerBase):
                 logger.info(f"[OCO] {symbol} SL 成交 (order_id={order_id})，取消 TP (order_id={tp_id})")
                 # DEB-20260903 #123: 检查撤单返回值 — 原未检查即清 DB,
                 # 撤单失败时 TP 仍在 broker 端活跃但 DB 已无记录 = 孤儿挂单
-                _cancel_ok = self.service._cancel_broker_order(tp_id)
+                from app.web_dashboard.order.executor import _cancel_broker_order_and_wait
+                _cancel_result = _cancel_broker_order_and_wait(
+                    self.service, tp_id, timeout_sec=5.0, poll_interval_sec=0.5)
+                _cancel_ok = bool(_cancel_result["terminal"])
                 self._clear_db_records(symbol, clear_sl=True, clear_tp=_cancel_ok)
                 if not _cancel_ok:
                     logger.error(
@@ -83,7 +86,9 @@ class OCOHandler(TradeOrderHandlerBase):
             elif order_id == tp_id and sl_id:
                 # TP 成交，取消 SL
                 logger.info(f"[OCO] {symbol} TP 成交 (order_id={order_id})，取消 SL (order_id={sl_id})")
-                _cancel_ok = self.service._cancel_broker_order(sl_id)
+                _cancel_result = _cancel_broker_order_and_wait(
+                    self.service, sl_id, timeout_sec=5.0, poll_interval_sec=0.5)
+                _cancel_ok = bool(_cancel_result["terminal"])
                 self._clear_db_records(symbol, clear_sl=_cancel_ok, clear_tp=True)
                 if not _cancel_ok:
                     logger.error(
@@ -98,9 +103,10 @@ class OCOHandler(TradeOrderHandlerBase):
         """清除 DB 中的 SL/TP 订单 ID (仅清已确认的腿, 撤单失败的腿保留 ID)."""
         sets, params = [], []
         if clear_sl:
-            sets.append("sl_broker_order_id=NULL")
+            sets.extend(["sl_broker_order_id=NULL", "sl_broker_order_qty=0"])
         if clear_tp:
-            sets.append("tp_broker_order_id=NULL")
+            sets.extend(["tp_broker_order_id=NULL", "tp_broker_order_qty=0"])
+        sets.append(f"protection_pending={0 if clear_sl and clear_tp else 1}")
         if not sets:
             return
         conn = self.service._db()

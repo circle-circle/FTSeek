@@ -1538,6 +1538,35 @@ def _opened_today_total(opened_today, today):
     return sum(value for key, value in opened_today.items() if key.startswith(today))
 
 
+def _rebuild_opened_today_from_ledger(state, today):
+    """从持久成交账重建当日配额；JSON 仅是缓存，DB 读失败必须停止新开仓。"""
+    try:
+        conn = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=30)
+        try:
+            rows = conn.execute(
+                "SELECT id,futu_order_id,entry_time,entry_session FROM trade_records "
+                "WHERE owner_strategy='extended_hours_entry' "
+                "AND COALESCE(NULLIF(substr(entry_time,1,10),''),trade_date)=?",
+                (today,),
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:
+        raise RuntimeError(f"ext daily quota rebuild failed: {exc}") from exc
+
+    by_session = {}
+    for trade_id, order_id, entry_time, entry_session in rows:
+        session = entry_session or _order_session(
+            {"create_time": entry_time}, fallback_session="unknown")
+        identity = str(order_id or f"legacy-trade-{trade_id}")
+        by_session.setdefault(session, set()).add(identity)
+    state["opened_today"] = {
+        f"{today}:{session}": len(identities)
+        for session, identities in by_session.items()
+    }
+    return state["opened_today"]
+
+
 def prefilter_verdicts(change_pct, price, volume):
     """入口预筛影子用的**纯函数**判定 (无副作用, 便于测试)。
 
@@ -2498,11 +2527,21 @@ def _research_pass_real(
             counts.get(f"research_src_{source}_ordered", 0) + 1
         )
         _record_research_funnel(session, today, item, "ordered")
+        reserved_at = datetime.utcnow().isoformat() + "Z"
         attempts[attempt_key] = {
             "status": "reserved", "session": session, "symbol": symbol,
             "trade_date": today, "gate_mode": RESEARCH_GATE_MODE,
             "research_source": source,
-            "reserved_at": datetime.utcnow().isoformat() + "Z",
+            "reserved_at": reserved_at,
+            "decision_snapshot": {
+                "decision_id": f"EXT-{today}-{symbol}-{session}",
+                "decision_time": reserved_at, "session": session,
+                "symbol": symbol, "side": "LONG", "qty": int(qty),
+                "decision_price": float(item["px"]), "order_price": float(order_price),
+                "grade": grade, "structure": structure,
+                "gate_mode": RESEARCH_GATE_MODE, "research_source": source,
+                "late_premarket": _is_late_premarket(session),
+            },
         }
         _save_state(state)
         # earnings 位: 研究臂无财报事件 — 存根显式标注 gate_mode, surprise 字段为 None
@@ -3002,6 +3041,21 @@ def _order_session(row, fallback_session):
     return fallback_session
 
 
+def _broker_entry_time_evidence(row):
+    """返回 (ET ISO时间, 来源)；无可靠券商时间时显式未知，不用补录钟点冒充。"""
+    for key in ("updated_time", "create_time"):
+        raw = str(row.get(key) or "").strip()
+        if not raw:
+            continue
+        try:
+            parsed = datetime.strptime(raw[:19], "%Y-%m-%d %H:%M:%S")
+            from zoneinfo import ZoneInfo
+            return parsed.replace(tzinfo=ZoneInfo("America/New_York")).isoformat(), f"broker_{key}"
+        except (TypeError, ValueError):
+            continue
+    return "", "unknown"
+
+
 def _normalize_reconcile_entry_side(raw):
     """券商回执方向 → 本地开仓方向 (2026-12-04 审计首批A,
     DEB-20261204-ext-short-backfill-and-da-zero-bp-failclose §1 执行反例).
@@ -3144,6 +3198,17 @@ def _reconcile_broker_entry_orders(
                 attempt["filled_qty"] = row["filled_qty"]
                 attempt["avg_fill_price"] = row["avg_fill_price"]
             continue
+        snapshot = dict((attempt or {}).get("decision_snapshot") or {})
+        snapshot_side = str(snapshot.get("side") or "").upper()
+        if snapshot and (str(snapshot.get("symbol")) != str(row["symbol"])
+                         or (snapshot_side and snapshot_side != side)):
+            if attempt is not None:
+                attempt["status"] = "reconcile_conflict"
+                attempt["error"] = "decision_snapshot_broker_identity_conflict"
+            conflicts.append({"symbol": row["symbol"], "order_id": row["order_id"],
+                              "error": "decision_snapshot_broker_identity_conflict"})
+            continue
+        entry_time, entry_time_source = _broker_entry_time_evidence(row)
         try:
             position_id = _write_open_position(
                 symbol=row["symbol"],
@@ -3151,12 +3216,21 @@ def _reconcile_broker_entry_orders(
                 entry_px=row["avg_fill_price"],
                 decision_px=row["price"],
                 session=_order_session(row, fallback_session),
-                earn={},
+                earn={
+                    "research_source": snapshot.get("research_source"),
+                    "late_premarket": snapshot.get("late_premarket"),
+                },
                 chg=0.0,
                 vol=0.0,
                 buy_order_id=row["order_id"],
                 side=side,
+                grade=snapshot.get("grade", "recovered_unattributed"),
+                structure=snapshot.get("structure"),
+                gate_mode=snapshot.get("gate_mode", "recovered_unattributed"),
+                decision_id=snapshot.get("decision_id") or None,
                 prior_move=_prior_move_context(row["symbol"], today or _today_et()),
+                entry_time=entry_time,
+                entry_time_source=entry_time_source,
             )
             # 首批A: 新写成功与既有记录分支同口径落 attempt 审计态 (此前新写路径
             #   不落 status, 与 :2536/:4145 正常路径及上方 opened 分支不一致).
@@ -3964,6 +4038,10 @@ def collect(session, dry=False):
                 "skip": "active_ext_entry_order",
                 "orders": active_orders,
             }]
+        try:
+            _rebuild_opened_today_from_ledger(state, today)
+        except Exception as exc:
+            return [{"ok": False, "skip": "ext_quota_rebuild_failed", "error": str(exc)}]
         _save_state(state)
         attempts = state["attempts"]
         opened_today = state["opened_today"]
@@ -4191,9 +4269,19 @@ def collect(session, dry=False):
                     })
                     continue
                 counts["ordered"] = counts.get("ordered", 0) + 1
+                reserved_at = datetime.utcnow().isoformat() + "Z"
                 attempts[attempt_key] = {
                     "status": "reserved", "session": session, "symbol": symbol,
-                    "trade_date": today, "reserved_at": datetime.utcnow().isoformat() + "Z",
+                    "trade_date": today, "reserved_at": reserved_at,
+                    "decision_snapshot": {
+                        "decision_id": f"EXT-{today}-{symbol}-{session}",
+                        "decision_time": reserved_at, "session": session,
+                        "symbol": symbol, "side": _direction,
+                        "qty": int(qty), "decision_price": float(price),
+                        "order_price": float(order_price), "grade": grade,
+                        "structure": structure, "gate_mode": "strict",
+                        "research_source": None,
+                    },
                 }
                 _save_state(state)
                 try:
@@ -4357,7 +4445,7 @@ def _write_open_position(
     symbol, qty, entry_px, decision_px, session, earn, chg, vol,
     buy_order_id="", position_usd=None, grade="B", structure=None,
     gate_mode="strict", side="LONG", decision_id="", admission_meta=None,
-    prior_move=None,
+    prior_move=None, entry_time=None, entry_time_source=None,
 ):
     """成交后写 open_positions + trade_records (盘中监控读 trade_records.metadata_json.stop_loss).
     返回 position_id. 幂等且不覆盖既有仓位.
@@ -4373,6 +4461,8 @@ def _write_open_position(
     conn = sqlite3.connect(DB, timeout=30)
     try:
         now = _now_et().isoformat()
+        recorded_entry_time = now if entry_time is None else entry_time
+        recorded_entry_time_source = entry_time_source or "execution_wallclock"
         pos_id = f"EXT-{uuid.uuid4().hex[:12]}"
         # 空头 SL 在**上方** (STOP_PCT<0 ⇒ 取反), 否则盘中兜底会把空头当多头扫掉。
         init_sl = round(entry_px * (1 + STOP_PCT / 100 * (1 if side == "LONG" else -1)), 2)
@@ -4415,6 +4505,7 @@ def _write_open_position(
                            "decision_id": decision_id or None,
                            **(admission_meta or {}),
                            "entry_price_source": execution_meta["entry_price_source"],
+                           "entry_time_source": recorded_entry_time_source,
                            "execution": execution_meta,
                            }, ensure_ascii=False)
         conn.execute("BEGIN IMMEDIATE")
@@ -4446,7 +4537,7 @@ def _write_open_position(
             "VALUES (?, ?, ?, ?, ?, ?, 'extended_hours_entry', 'extended_hours_entry', "
             " 'extended_hours_entry', 'extended_hours_entry', 'normal', 'simulate', 'AUTO', 1, 1, ?, ?, 'pending_sync', "
             " ?, ?, ?)",
-            (pos_id, symbol, side, qty, entry_px, now, now, meta, init_sl, init_sl, init_sl))
+            (pos_id, symbol, side, qty, entry_px, recorded_entry_time, now, meta, init_sl, init_sl, init_sl))
         # P0-3 完整闭环: 写 trade_records — 盘中退出监控只读此表 (source_type PLAYBOOK_SIM 未平仓)
         conn.execute(
             "INSERT INTO trade_records (trade_date, symbol, direction, entry_time, entry_price, "
@@ -4468,7 +4559,7 @@ def _write_open_position(
             # config_version='v2': 与规范写入方 app/storage/trade_store.py 一致。该表 schema 是
             # DEFAULT 'v1'，本列不写会落默认值 ⇒ W1 冻结窗出现版本分裂假象 (2026-09-18 F7 修复)。
             # decision_id (RFC-126): EXT-<date>-<symbol>-<session> 归因, 消灭空 did 成交。
-            (_today_et(), symbol, side, now, entry_px, qty, buy_order_id, meta, now, session,
+            (_today_et(), symbol, side, recorded_entry_time, entry_px, qty, buy_order_id, meta, now, session,
              decision_id or None))
         conn.commit()
     finally:
@@ -4644,6 +4735,24 @@ def _execute_account_locked(
                     _log.warning("[ext-entry·sim-budget] DEFINITIVE_REJECT 标记失败 (symbol=%s, 不阻断 defer): %s",
                                  symbol, _reject_err, exc_info=True)
                 return {**rec, **defer(f"submission_marker_not_durable:{_marker_error}")}
+        # 最终提交边界：HALTED/UNKNOWN 均禁止 EXT 新开仓；仅释放本次尚未发送的预算标记。
+        try:
+            from app.us_pipeline.emergency_interceptor import check_kill_switch
+            _kill_switch_active = check_kill_switch()
+        except Exception as _kill_switch_error:
+            _log.warning("[ext-entry] Kill Switch 检查异常，fail-close 禁止新开仓: %s",
+                         _kill_switch_error, exc_info=True)
+            _kill_switch_active = True
+        if _kill_switch_active:
+            if not _mode().is_live:
+                try:
+                    reject_sim_submission(submit_state="DEFINITIVE_REJECT", dealt_qty=0)
+                except Exception as _reject_err:
+                    _log.warning("[ext-entry·sim-budget] 急停拒单标记释放失败 (symbol=%s): %s",
+                                 symbol, _reject_err, exc_info=True)
+            rec.update({"ok": False, "skip": "kill_switch_active_or_unknown"})
+            _audit(rec)
+            return rec
         ret, data = tctx.place_order(price=price, qty=qty, code=symbol, trd_side=trd_side,
                                      order_type=OrderType.NORMAL, trd_env=env, acc_id=acc_id,
                                      time_in_force=TimeInForce.DAY, session=Session.ETH, remark="ext_entry")

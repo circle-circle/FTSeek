@@ -676,8 +676,10 @@ def run_playbook_auto_execute(
             #   供 freeze_sentinel 在有界窗口内区分"慢轮次"与"真冻结"。
             #   progress_ping 自身绝不抛异常 ⇒ 调用点无需 try (except:pass 棘轮)。
             progress_ping()
-            # 跳过已执行、SKIP 方向的指令
+            # 跳过已执行、用户撤销及 SKIP 方向的指令。最终认领仍有 DB CAS 兜底。
             if inst.get("executed"):
+                continue
+            if inst.get("execution_state") == "SKIPPED_BY_USER" or inst.get("outcome") == "skipped":
                 continue
             if inst.get("direction") == "SKIP":
                 continue

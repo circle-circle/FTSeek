@@ -50,8 +50,10 @@ def test_stale_receipt_runs_fallback_once(tmp_path, monkeypatch):
     _jobs(jobs)
     calls = []
     monkeypatch.setattr("scripts.error_alert.run", lambda **kwargs: calls.append(kwargs) or 0)
-    assert fb.main(["--job-id", "alert", "--db", str(db), "--jobs", str(jobs), "--dry-run"]) == 0
-    assert calls == [{"dry_run": True}]
+    assert fb.main(["--job-id", "alert", "--db", str(db), "--jobs", str(jobs),
+                    "--state", str(tmp_path / "missing-alert-state.json"),
+                    "--logs-dir", str(tmp_path / "logs"), "--dry-run"]) == 0
+    assert len(calls) == 1 and calls[0]["dry_run"] is True
 
 
 def test_failed_receipt_runs_fallback(tmp_path, monkeypatch):
@@ -62,7 +64,9 @@ def test_failed_receipt_runs_fallback(tmp_path, monkeypatch):
     jobs = tmp_path / "jobs.json"
     _jobs(jobs)
     monkeypatch.setattr("scripts.error_alert.run", lambda **kwargs: 0)
-    assert fb.main(["--job-id", "alert", "--db", str(db), "--jobs", str(jobs), "--dry-run"]) == 0
+    assert fb.main(["--job-id", "alert", "--db", str(db), "--jobs", str(jobs),
+                    "--state", str(tmp_path / "missing-alert-state.json"),
+                    "--logs-dir", str(tmp_path / "logs"), "--dry-run"]) == 0
 
 
 def test_intentional_pause_does_not_reactivate(tmp_path, monkeypatch):
@@ -79,7 +83,8 @@ def test_missing_receipt_db_runs_fallback(tmp_path, monkeypatch):
     _jobs(jobs)
     monkeypatch.setattr("scripts.error_alert.run", lambda **kwargs: 0)
     assert fb.main(["--job-id", "alert", "--db", str(tmp_path / "missing.db"),
-                    "--jobs", str(jobs), "--dry-run"]) == 0
+                    "--jobs", str(jobs), "--state", str(tmp_path / "missing-alert-state.json"),
+                    "--logs-dir", str(tmp_path / "logs"), "--dry-run"]) == 0
 
 
 # ── DEB-20261212 §11.1B: 15-min SLO 相位 / hung / delivery 故障注入 ──
@@ -227,3 +232,35 @@ def test_delivery_suppressed_and_delivered_healthy(tmp_path):
         jobs = tmp_path / "jobs.json"
         _jobs(jobs)
         assert _health_at(db, jobs, now)["state"] == "healthy"
+
+
+def test_fallback_replays_each_missing_slot_instead_of_only_recent_15min(tmp_path, monkeypatch):
+    state = tmp_path / "alert-state.json"
+    state.write_text(json.dumps({"last_run": {"window": "2026-12-18 09:45→10:00"}}))
+    calls = []
+    monkeypatch.setattr("scripts.error_alert.run",
+                        lambda **kwargs: calls.append(kwargs) or 0)
+
+    rc = fb._run_with_coverage(
+        datetime(2026, 12, 18, 10, 19), state_path=state,
+        logs_dir=tmp_path / "logs", dry_run=True)
+
+    assert rc == 0
+    assert [call["now"].strftime("%H:%M") for call in calls] == ["10:15", "10:19"]
+    assert all(call["dry_run"] is True for call in calls)
+
+
+def test_fallback_does_not_skip_failed_slot(tmp_path, monkeypatch):
+    state = tmp_path / "alert-state.json"
+    state.write_text(json.dumps({"coverage_until": "2026-12-18 10:00"}))
+    calls = []
+    monkeypatch.setattr("scripts.error_alert.run",
+                        lambda **kwargs: calls.append(kwargs) or 1)
+
+    rc = fb._run_with_coverage(
+        datetime(2026, 12, 18, 10, 49), state_path=state,
+        logs_dir=tmp_path / "logs", dry_run=False)
+
+    assert rc == 1
+    assert len(calls) == 1
+    assert calls[0]["now"].strftime("%H:%M") == "10:15"

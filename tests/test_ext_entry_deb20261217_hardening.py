@@ -449,3 +449,30 @@ def test_strict_live_gate_fee_reflects_final_qty(hardening_env, monkeypatch):
     assert calls[0]["qty"] == 50 and calls[0]["price"] == 100.0
     assert results[0]["ok"] is True
     assert results[0]["pretrade"]["round_trip_fee_est"] == pytest.approx(0.50)
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_execute_final_kill_switch_gate_blocks_without_broker_submit(
+        hardening_env, monkeypatch, failure):
+    """HALTED 与检查异常都在最后 place_order 前 fail-closed，并释放未发送预算标记。"""
+    monkeypatch.setattr(executor, "_open_exposure_gate", lambda: None)
+    if failure:
+        def _boom():
+            raise RuntimeError("flag unreadable")
+        monkeypatch.setattr("app.us_pipeline.emergency_interceptor.check_kill_switch", _boom)
+    else:
+        monkeypatch.setattr("app.us_pipeline.emergency_interceptor.check_kill_switch", lambda: True)
+    releases = []
+    monkeypatch.setattr("app.risk.sim_entry_budget.reject_sim_submission",
+                        lambda **kwargs: releases.append(kwargs))
+
+    rec = executor._execute(
+        "US.AAA", 50, 100.0, "premarket", 2.0, 300000.0,
+        {"surprise_pct": 10.0}, dry=False,
+    )
+
+    assert rec["ok"] is False
+    assert rec["skip"] == "kill_switch_active_or_unknown"
+    assert hardening_env.trade.placed == []
+    assert releases == [{"submit_state": "DEFINITIVE_REJECT", "dealt_qty": 0}]
+    assert _read_jsonl(executor.AUDIT)[-1]["skip"] == "kill_switch_active_or_unknown"

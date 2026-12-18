@@ -18,6 +18,21 @@ TERMINAL_STATUSES = frozenset({'FILLED_ALL', 'CANCELLED_ALL', 'CANCELLED_PART',
                                'FAILED', 'DISABLED', 'DELETED'})
 ACTIVE_STATUSES = frozenset({'UNSUBMITTED', 'WAITING_SUBMIT', 'SUBMITTING', 'SUBMITTED',
                              'FILLED_PART', 'CANCELLING_PART', 'CANCELLING_ALL'})
+# 券商/本地提交失败的明确终态；UNKNOWN、TIMEOUT、PREPARED 仍须对账，不能猜成无单。
+TERMINAL_EVIDENCE_STATUSES = TERMINAL_STATUSES | frozenset(
+    {'REJECTED', 'EXPIRED', 'SUBMIT_FAILED', 'CANCELLED'})
+
+
+def order_status_state(value) -> str:
+    """统一券商订单状态语义：ACTIVE / TERMINAL / UNKNOWN。"""
+    status = token(value)
+    if status in ACTIVE_STATUSES:
+        return 'ACTIVE'
+    if status in TERMINAL_EVIDENCE_STATUSES:
+        return 'TERMINAL'
+    return 'UNKNOWN'
+
+
 SIM_GAP_CANARY_RULE_VERSION = 'sim-canary-20261208-v1'
 
 
@@ -681,6 +696,52 @@ class ExitLedger:
 
 
 class ExitLifecycle:
+    @staticmethod
+    def _definitive_zero_reject(leg) -> bool:
+        """本地已证实的明确拒单零成交；不得再查询一个不存在的券商订单。"""
+        try:
+            return (leg.get('state') == 'TERMINAL'
+                    and token(leg.get('broker_status')) == 'FAILED'
+                    and not str(leg.get('order_id') or '')
+                    and number(leg.get('dealt_qty')) == 0
+                    and number(leg.get('dealt_amount')) == 0)
+        except Exception:
+            return False
+
+    @staticmethod
+    def _owner_trade_state(intent) -> str:
+        """OPEN / CLOSED / UNKNOWN，只读原 owner，不触碰当前同票新仓。"""
+        owner = intent.get('owner') or {}
+        if owner.get('kind') != 'trade' or owner.get('trade_id') is None:
+            return 'UNKNOWN'
+        path = str(owner.get('db_path') or '')
+        if not path or not Path(path).is_file():
+            return 'UNKNOWN'
+        try:
+            conn = sqlite3.connect(str(Path(path).resolve()))
+            try:
+                conn.execute('PRAGMA query_only=ON')
+                row = conn.execute(
+                    'SELECT exit_time,exit_price FROM trade_records WHERE id=?',
+                    (owner.get('trade_id'),),
+                ).fetchone()
+            finally:
+                conn.close()
+            if row is None:
+                return 'UNKNOWN'
+            closed = bool(row[0]) or (row[1] is not None and float(row[1]) > 0)
+            return 'CLOSED' if closed else 'OPEN'
+        except Exception:
+            return 'UNKNOWN'
+
+    @staticmethod
+    def _eth_submission_window_open() -> bool:
+        try:
+            from app.core.scheduler_triggers import get_market_phase, MarketPhase
+            return get_market_phase() in (MarketPhase.PRE_MARKET, MarketPhase.AFTER_HOURS)
+        except Exception:
+            return False
+
     def __init__(self, adapter, ledger, clock=None):
         self.adapter, self.ledger, self.clock = adapter, ledger, clock or time
 
@@ -702,7 +763,7 @@ class ExitLifecycle:
         intent, blocked = self.ledger.request(account_id=account, target_env=target_env, symbol=symbol,
             direction=direction, quantity=quantity, owner=owner, decision=decision,
             limit_price=limit_price, limit_timeout_s=timeout, now=self.clock.time(), session=session)
-        return blocked if blocked else self.resume(intent['intent_id'])
+        return blocked if blocked else self.resume(intent['intent_id'], _initial_submission=True)
 
     def route(self, intent):
         ctx, account, env, lock = self.adapter._ctx_and_acc(intent['target_env'])
@@ -879,7 +940,7 @@ class ExitLifecycle:
                     intent['intent_id'], broker_qty)
         # UNKNOWN stays claimed until order evidence proves its outcome.
 
-    def resume(self, intent_id, *, allow_submit=True):
+    def resume(self, intent_id, *, allow_submit=True, _initial_submission=False):
         intent = self.ledger.get(intent_id)
         if not intent:
             return held('exit_intent_not_found')
@@ -892,6 +953,17 @@ class ExitLifecycle:
             ctx, scope, lock = self.route(intent)
             legs = self.ledger.legs(intent_id)
             if not legs:
+                # 恢复事实 ≠ 恢复旧交易决定。ETH 窗口已结束的无腿意图只准失效归档，
+                # 不得在 RTH 继续沿用旧限价发送。
+                if (not _initial_submission and intent['session'] == 'ETH'
+                        and not self._eth_submission_window_open()):
+                    return self.ledger.result(
+                        intent_id, self.clock.time(), 'exit_stale_unsubmitted_intent', 'HELD')
+                if not _initial_submission:
+                    owner_state = self._owner_trade_state(intent)
+                    if owner_state == 'CLOSED':
+                        return self.ledger.result(
+                            intent_id, self.clock.time(), 'exit_owner_already_closed', 'HELD')
                 if not allow_submit:
                     return self.ledger.result(intent_id, self.clock.time())
                 before = self.preflight(intent, ctx, scope, lock)
@@ -906,6 +978,8 @@ class ExitLifecycle:
                 legs = self.ledger.legs(intent_id)
                 # Revisit earlier legs when fill quantities arrived before their prices.
                 for leg in legs:
+                    if self._definitive_zero_reject(leg):
+                        continue
                     if (leg == legs[-1] or leg['dealt_qty'] is None or leg['dealt_amount'] is None):
                         self.query(intent, leg, ctx, scope, lock)
                 result = self.ledger.result(intent_id, self.clock.time())
@@ -925,6 +999,9 @@ class ExitLifecycle:
                     if leg['dealt_qty'] is None:
                         return self.ledger.result(intent_id, self.clock.time(), 'exit_final_quantity_unknown', 'HELD')
                     remaining = intent['quantity'] - leg['dealt_qty']
+                    if not _initial_submission and self._owner_trade_state(intent) == 'CLOSED':
+                        return self.ledger.result(
+                            intent_id, self.clock.time(), 'exit_owner_already_closed', 'HELD')
                     intent = self.ledger.get(intent_id)
                     self.preflight(intent, ctx, scope, lock, required_quantity=remaining)
                     market = self.ledger.reserve_leg(intent, 'MARKET', remaining, 0.0,

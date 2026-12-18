@@ -42,6 +42,104 @@ _pending_protections: Dict[str, dict] = {}
 _protections_lock = threading.Lock()
 _protection_monitor_started = False
 
+
+def _broker_order_snapshot(service: "ManualOrderService", order_id: str) -> Dict[str, Any]:
+    """返回券商订单的规范化状态；查询失败与未知状态绝不当作终态。"""
+    from app.execution.exit_lifecycle import order_status_state
+    if not order_id:
+        return {"state": "UNKNOWN", "status": "", "qty": 0, "dealt_qty": 0}
+    try:
+        from futu import RET_OK
+        ret, data = service._broker_ctx.order_list_query(
+            order_id=str(order_id), trd_env=service._trd_env(), acc_id=service._acc_id())
+        if ret != RET_OK or data is None or data.empty:
+            return {"state": "UNKNOWN", "status": "QUERY_FAILED", "qty": 0, "dealt_qty": 0}
+        row = data.iloc[0]
+        status = str(row.get("order_status", "") or "").upper().rsplit(".", 1)[-1]
+        return {
+            "state": order_status_state(status), "status": status,
+            "qty": int(float(row.get("qty", 0) or 0)),
+            "dealt_qty": int(float(row.get("dealt_qty", 0) or 0)),
+            "dealt_avg_price": float(row.get("dealt_avg_price", 0) or 0),
+        }
+    except Exception as exc:
+        logger.warning(f"[保护对账] 查询订单 {order_id} 失败: {exc}", exc_info=True)
+        return {"state": "UNKNOWN", "status": "QUERY_ERROR", "qty": 0, "dealt_qty": 0}
+
+
+def _cancel_broker_order_and_wait(service: "ManualOrderService", order_id: str,
+                                  timeout_sec: float = 10.0,
+                                  poll_interval_sec: float = 0.5) -> Dict[str, Any]:
+    """区分撤单受理与撤单终态；终态前不得重建或覆盖订单身份。"""
+    snapshot = _broker_order_snapshot(service, order_id)
+    if snapshot["state"] == "TERMINAL":
+        return {"accepted": True, "terminal": True, **snapshot}
+    try:
+        accepted = bool(service._cancel_broker_order(order_id))
+    except Exception as exc:
+        logger.warning(f"[撤单] {order_id} 请求异常: {exc}", exc_info=True)
+        accepted = False
+    if not accepted:
+        return {"accepted": False, "terminal": False, **snapshot}
+
+    max_attempts = max(1, int(timeout_sec / max(poll_interval_sec, 0.01)) + 1)
+    for attempt in range(max_attempts):
+        snapshot = _broker_order_snapshot(service, order_id)
+        if snapshot["state"] == "TERMINAL":
+            return {"accepted": True, "terminal": True, **snapshot}
+        if attempt + 1 >= max_attempts:
+            return {"accepted": True, "terminal": False, **snapshot}
+        time.sleep(max(0.01, poll_interval_sec))
+
+
+def _persist_protection_state(service: "ManualOrderService", symbol: str,
+                              **fields) -> None:
+    """持久化保护事实；数量字段单位均为股，pending 为 0/1 枚举。"""
+    allowed = {
+        "entry_broker_order_id", "current_sl", "initial_tp",
+        "sl_broker_order_id", "tp_broker_order_id",
+        "sl_broker_order_qty", "tp_broker_order_qty", "protection_pending",
+    }
+    values = {key: value for key, value in fields.items() if key in allowed}
+    if not values:
+        return
+    service._ensure_sl_column()
+    conn = service._db()
+    try:
+        assignments = ",".join(f"{key}=?" for key in values)
+        scoped_update(
+            conn, f"UPDATE open_positions SET {assignments} WHERE symbol=?",
+            (*values.values(), symbol), symbol, "保护单数量/恢复状态落库",
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _load_protection_state(service: "ManualOrderService", symbol: str) -> Dict[str, Any]:
+    try:
+        service._ensure_sl_column()
+        conn = service._db()
+        try:
+            row = conn.execute(
+                "SELECT entry_broker_order_id,current_sl,initial_tp,"
+                "sl_broker_order_id,tp_broker_order_id,"
+                "sl_broker_order_qty,tp_broker_order_qty,protection_pending "
+                "FROM open_positions WHERE symbol=?", (symbol,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if not row:
+            return {}
+        keys = ("entry_broker_order_id", "current_sl", "initial_tp",
+                "sl_broker_order_id", "tp_broker_order_id",
+                "sl_broker_order_qty", "tp_broker_order_qty", "protection_pending")
+        return dict(zip(keys, row))
+    except Exception as exc:
+        logger.warning(f"[保护对账] {symbol} 读取持久化状态失败: {exc}", exc_info=True)
+        return {}
+
+
 SQL_TAKEOVER = (
     "INSERT INTO open_positions "
     "(symbol, direction, size, avg_entry_price, owner, sync_status, updated_at) "
@@ -602,44 +700,30 @@ def close_position(service: "ManualOrderService", symbol: str, reason: str,
                 execution["order_status"] = _order_status or "UNKNOWN"
                 if _filled_qty <= 0:
                     execution["outcome"] = "no_fill"
-                    if "CANCEL" in _order_status.upper():
-                        execution["residual_order_status"] = "cancelled_by_broker"
-                    if "CANCEL" in _order_status.upper():
-                        # 已取消: 不写 trade_records
-                        logger.warning(
-                            f"[手动平仓] {symbol} 订单已取消 ({_order_status}), 不写入 trade_records"
+                    from app.execution.exit_lifecycle import order_status_state
+                    _status_kind = order_status_state(_order_status)
+                    if _status_kind == "TERMINAL":
+                        execution["residual_order_status"] = (
+                            "cancelled_by_broker" if "CANCEL" in _order_status.upper()
+                            else "terminal_by_broker"
                         )
                         order.status = "cancelled"
-                        order.error_msg = f"订单已取消: {_order_status}"
+                        order.error_msg = f"订单已终结: {_order_status}"
+                        _cancel_terminal = True
                     else:
-                        # 未成交 (限价挂单未到价/市价无回报): 撤单 + 不记账。
-                        # 残留挂单与 ExitMonitor 双通道平仓 = 双倍平仓风险, 必须撤单。
-                        # DEB-20260904 #200: 撤单返回值此前被忽略且消息恒称"已撤单" —
-                        # 撤单失败时挂单残留, 与监控形成双通道平仓. 失败需显性告警.
-                        _cancel_ok = False
-                        try:
-                            _cancel_ok = bool(service._cancel_broker_order(order.order_id))
-                        except Exception as _cx_err:
-                            logger.warning(
-                                f"[手动平仓] {symbol} 未成交单撤单失败 (请人工处理): {_cx_err}"
-                            )
-                        if _cancel_ok:
-                            order.error_msg = "平仓单未成交, 已自动撤单"
-                            logger.warning(
-                                f"[手动平仓] {symbol} 平仓单未成交 (status={_order_status or 'unknown'}), "
-                                f"已撤单; 不写 trade_records, 仓位继续受退出监控保护"
-                            )
-                        else:
-                            order.error_msg = "平仓单未成交, 撤单未确认 — 挂单可能残留"
-                            logger.critical(
-                                f"[手动平仓] {symbol} 平仓单未成交且撤单未确认 "
-                                f"(status={_order_status or 'unknown'}), "
-                                f"挂单可能残留 → 与退出监控形成双通道平仓风险, 请人工核查!"
-                            )
+                        # CANCELLING/未知状态仍是未决订单。撤单 ACK 后必须回读到终态。
+                        _cancel_result = _cancel_broker_order_and_wait(
+                            service, order.order_id, timeout_sec=10.0, poll_interval_sec=0.5)
+                        _cancel_terminal = bool(_cancel_result["terminal"])
                         execution["residual_order_status"] = (
-                            "cancel_accepted" if _cancel_ok else "cancel_unconfirmed"
+                            "cancelled_terminal" if _cancel_terminal else "cancel_unconfirmed"
                         )
-                    _release_close_locks(symbol)
+                        order.error_msg = (
+                            "平仓单未成交, 撤单已终态" if _cancel_terminal
+                            else "平仓单未成交, 撤单未确认终态 — 挂单可能仍有效"
+                        )
+                    if _cancel_terminal:
+                        _release_close_locks(symbol)
                     service._write_audit(order)
                     return {
                         "success": False,
@@ -660,25 +744,30 @@ def close_position(service: "ManualOrderService", symbol: str, reason: str,
                     execution["residual_order_status"] = "cancel_unconfirmed"
                     logger.warning(
                         f"[手动平仓] {symbol} 部分成交 {_record_qty}/{int(qty)}, "
-                        f"撤销剩余挂单, 仅按已成交部分处理"
+                        f"撤销剩余挂单并等待终态"
                     )
-                    # DEB-20260904 #200: 撤余单返回值检查 — 失败意味着剩余挂单仍在,
-                    # 可能继续成交与已记账仓位冲突
-                    _pc_ok = False
-                    try:
-                        _pc_ok = bool(service._cancel_broker_order(order.order_id))
-                        execution["residual_order_status"] = (
-                            "cancel_accepted" if _pc_ok else "cancel_unconfirmed"
-                        )
-                        if not _pc_ok:
-                            logger.critical(
-                                f"[手动平仓] {symbol} 部分成交后撤余单未确认 — "
-                                f"剩余挂单可能继续成交, 请人工核查!"
-                            )
-                    except Exception:
-                        logger.critical(
-                            f"[手动平仓] {symbol} 部分成交后撤余单异常 — 剩余挂单可能残留"
-                        )
+                    _cancel_result = _cancel_broker_order_and_wait(
+                        service, order.order_id, timeout_sec=10.0, poll_interval_sec=0.5)
+                    if not _cancel_result["terminal"]:
+                        execution["outcome"] = "accepted_pending"
+                        service._write_audit(order)
+                        return {
+                            "success": False,
+                            "error": f"{symbol} 平仓部分成交 {_record_qty} 股，"
+                                     "撤余单未确认终态；不得重建保护或发起重叠平仓",
+                            "order": asdict(order), "execution": execution,
+                        }
+                    execution["residual_order_status"] = "cancelled_terminal"
+                    # 撤单等待期间可能继续成交，只按增量后的券商累计值入账。
+                    _latest_qty = int(_cancel_result.get("dealt_qty") or 0)
+                    if _latest_qty > _record_qty:
+                        _record_qty = _latest_qty
+                        execution.update({
+                            "filled_qty": _record_qty,
+                            "unfilled_qty": max(int(qty) - _record_qty, 0),
+                            "remaining_qty": max(int(total_qty) - _record_qty, 0),
+                            "outcome": "filled" if _record_qty >= int(qty) else "partial",
+                        })
                 # P1-7 修复 (2026-08-16, DEB-fullchain): 仅"实际全部成交"时改判 manual
                 # 与执行全平清理。部分止盈后剩余仓位应继续受策略退出保护;
                 # 请求全平但部分成交 (剩余挂单已撤) 同样按部分处理。
@@ -751,11 +840,21 @@ def close_position(service: "ManualOrderService", symbol: str, reason: str,
                     if _remain_qty > 0:
                         execution["protection_rebuild_status"] = "attempted_unverified"
                         try:
-                            cancel_order_group(service, symbol)
-                            _rebuild_protective_after_partial(
-                                service, symbol, position_dir, _remain_qty,
-                                _protection_snapshot,
-                            )
+                            _old_protections_terminal = cancel_order_group(service, symbol)
+                            if not _old_protections_terminal:
+                                execution["protection_rebuild_status"] = "blocked_cancel_unconfirmed"
+                                logger.error(
+                                    f"[手动平仓] {symbol} 旧保护单未确认终态，禁止重建；"
+                                    "保留原订单身份，等待后续对账"
+                                )
+                            else:
+                                _rebuilt = _rebuild_protective_after_partial(
+                                    service, symbol, position_dir, _remain_qty,
+                                    _protection_snapshot,
+                                )
+                                execution["protection_rebuild_status"] = (
+                                    "rebuilt" if _rebuilt else "failed"
+                                )
                         except Exception as _rp_err:
                             execution["protection_rebuild_status"] = "failed"
                             logger.warning(
@@ -1161,24 +1260,11 @@ def cancel_order(service: "ManualOrderService", order_id: str) -> Dict[str, Any]
         return {"success": False, "error": _msg}
 
     try:
-        from futu import TrdEnv, RET_OK, ModifyOrderOp
-        trd_env = TrdEnv.REAL if service._is_live() else TrdEnv.SIMULATE
-        if service._is_live():
-            acc_id = int(service._read_env("REAL_ACCOUNT_ID", "0"))
-        else:
-            acc_id = int(service._read_env("SIMULATE_ACCOUNT_ID", "0"))
+        _cancel_result = _cancel_broker_order_and_wait(
+            service, order_id, timeout_sec=10.0, poll_interval_sec=0.5)
 
-        ret, data = service._broker_ctx.modify_order(
-            modify_order_op=ModifyOrderOp.CANCEL,
-            order_id=order_id,
-            qty=0,
-            price=0,
-            trd_env=trd_env,
-            acc_id=acc_id,
-        )
-
-        if ret == RET_OK:
-            logger.info(f"[撤单] ✅ {order_id} 撤销成功")
+        if _cancel_result["terminal"]:
+            logger.info(f"[撤单] ✅ {order_id} 已确认终态: {_cancel_result.get('status')}")
             # 更新审计 DB 状态, 防止 DB fallback 仍显示 submitted
             try:
                 import sqlite3
@@ -1206,8 +1292,15 @@ def cancel_order(service: "ManualOrderService", order_id: str) -> Dict[str, Any]
                 pass
             return {"success": True, "message": f"订单 {order_id} 已撤销"}
         else:
-            logger.error(f"[撤单] ❌ {order_id} 撤销失败: {data}")
-            return {"success": False, "error": "订单撤销失败"}
+            if _cancel_result.get("accepted"):
+                return {
+                    "success": False,
+                    "error": f"订单 {order_id} 撤单已受理但未确认终态 "
+                             f"({_cancel_result.get('status') or 'UNKNOWN'})",
+                    "execution": {"cancel_accepted": True, "cancel_terminal": False},
+                }
+            logger.error(f"[撤单] ❌ {order_id} 撤销请求失败")
+            return {"success": False, "error": "订单撤销请求失败或状态未知"}
 
     except Exception as e:
         logger.error(f"[撤单] 异常: {e}")
@@ -1388,38 +1481,22 @@ def _modify_stop_loss_locked(service: "ManualOrderService", symbol: str,
         except Exception:
             pass
 
-        # 4. 撤旧 STOP 单 (如果存在)
+        # 4. 撤旧 STOP 单并确认终态 (如果存在)
         if old_sl_oid:
-            cancelled = service._cancel_broker_order(old_sl_oid)
-            logger.info(
-                f"[止损·替换] {symbol} 旧 STOP 单 {old_sl_oid} "
-                f"撤销{'成功' if cancelled else '失败 (可能已成交/不存在)'}"
-            )
-            if not cancelled:
-                # P1-9 修复 (2026-08-16, DEB-fullchain): 撤单失败不得盲下新 STOP —
-                # 旧单若已成交 → 新 STOP 以旧 qty 挂出 = 触发时开出裸空头;
-                # 若仅网络失败 → 同仓位两张 STOP = 双倍平仓+反手。
-                # 复查旧单状态, 仅确认已撤才继续; 未知状态一律中止 (fail-safe)。
-                _old_status = ""
-                try:
-                    _r3, _d3 = service._broker_ctx.order_list_query(
-                        order_id=old_sl_oid, trd_env=trd_env, acc_id=acc_id
-                    )
-                    if _r3 == RET_OK and not _d3.empty:
-                        _old_status = str(_d3.iloc[0].get("order_status", "") or "")
-                except Exception:
-                    pass
-                if "CANCEL" not in _old_status.upper():
-                    logger.error(
-                        f"[止损·替换] {symbol} 旧 STOP {old_sl_oid} 撤单失败且状态="
-                        f"{_old_status or 'unknown'} — 中止新 STOP 下单 (防裸空头/双 STOP); "
-                        f"若旧单已成交请先核对持仓"
-                    )
-                    return {
-                        "success": False,
-                        "error": f"旧止损单撤单失败 (status={_old_status or 'unknown'}), "
-                                 f"已中止新止损单; 请人工确认旧单状态后重试",
-                    }
+            _cancel_result = _cancel_broker_order_and_wait(
+                service, old_sl_oid, timeout_sec=10.0, poll_interval_sec=0.5)
+            _old_status = str(_cancel_result.get("status") or "")
+            # 只有撤销类终态允许替换；FILLED_ALL 表示旧止损已成交，不能盲目再卖。
+            if not (_cancel_result["terminal"] and "CANCEL" in _old_status.upper()):
+                logger.error(
+                    f"[止损·替换] {symbol} 旧 STOP {old_sl_oid} 未确认撤销终态 "
+                    f"(status={_old_status or 'unknown'}) — 中止新 STOP 下单"
+                )
+                return {
+                    "success": False,
+                    "error": f"旧止损单未确认撤销终态 (status={_old_status or 'unknown'}), "
+                             f"已中止新止损单; 请人工确认旧单状态后重试",
+                }
 
         # 5. 下新 STOP 单
         new_oid = None
@@ -1579,6 +1656,16 @@ def _register_pending_protection(service: "ManualOrderService", order: "ManualOr
         logger.warning(f"[延迟挂单] {order.symbol} 无 order_id, 跳过")
         return
 
+    # 先把父单和保护意图持久化，进程在券商接受后、内存注册前崩溃也可恢复。
+    try:
+        _persist_protection_state(
+            service, order.symbol,
+            entry_broker_order_id=str(order_id), current_sl=float(order.stop_loss or 0),
+            initial_tp=float(order.take_profit or 0), protection_pending=1,
+        )
+    except Exception as exc:
+        logger.error(f"[延迟挂单] {order.symbol} 保护意图持久化失败: {exc}", exc_info=True)
+
     # 只有限价单才需要延迟 (市价单通常秒级成交)
     if order.order_type != "LIMIT":
         # 市价单: 延迟 3 秒后回填成交价再挂 (P0-2 修复, 见 _try_place_protection)
@@ -1597,6 +1684,56 @@ def _register_pending_protection(service: "ManualOrderService", order: "ManualOr
         f"order_id={order_id} SL=${order.stop_loss} TP=${order.take_profit}"
     )
     _ensure_monitor_started()
+
+
+def _restore_pending_protections(service: "ManualOrderService") -> int:
+    """从持久化父单恢复监控；券商仍是成交与订单状态的唯一事实源。"""
+    restored = 0
+    try:
+        service._ensure_sl_column()
+        conn = service._db()
+        try:
+            rows = conn.execute(
+                "SELECT symbol,direction,size,avg_entry_price,entry_broker_order_id,"
+                "current_sl,initial_tp,sl_broker_order_id,tp_broker_order_id,"
+                "sl_broker_order_qty,tp_broker_order_qty FROM open_positions "
+                "WHERE protection_pending=1 AND COALESCE(entry_broker_order_id,'')<>''"
+            ).fetchall()
+        finally:
+            conn.close()
+        from app.web_dashboard.manual_order_service import ManualOrder
+        for row in rows:
+            (symbol, direction, size, avg_price, parent_id, sl_price, tp_price,
+             sl_id, tp_id, sl_qty, tp_qty) = row
+            if not parent_id:
+                continue
+            with _protections_lock:
+                if parent_id in _pending_protections:
+                    continue
+                order = ManualOrder(
+                    symbol=symbol, direction=direction,
+                    action="BUY" if direction == "LONG" else "SELL",
+                    quantity=max(int(float(size or 0)), 1), order_type="LIMIT",
+                    price=float(avg_price or 0), reason="recovered_protection",
+                    mode=service._get_mode_label(), stop_loss=float(sl_price or 0),
+                    take_profit=float(tp_price or 0), order_id=str(parent_id),
+                )
+                order._sl_attached = bool(sl_id)
+                order._tp_attached = bool(tp_id)
+                order._sl_order_id = sl_id
+                order._tp_order_id = tp_id
+                order._sl_order_qty = int(sl_qty or 0)
+                order._tp_order_qty = int(tp_qty or 0)
+                _pending_protections[str(parent_id)] = {
+                    "order": order, "service": service,
+                    "registered_at": datetime.now(),
+                }
+                restored += 1
+        if restored:
+            logger.info(f"[延迟挂单] 重启恢复 {restored} 条保护监控意图")
+    except Exception as exc:
+        logger.warning(f"[延迟挂单] 重启恢复保护监控失败: {exc}", exc_info=True)
+    return restored
 
 
 def _ensure_monitor_started() -> None:
@@ -1690,11 +1827,13 @@ def _protection_monitor_loop() -> None:
             service = entry["service"]
             registered_at = entry["registered_at"]
 
-            # 超时: 超过 24 小时自动放弃
+            # 超时只告警并继续对账，不能把未确认保护状态静默丢弃。
             if (datetime.now() - registered_at).total_seconds() > 86400:
-                logger.warning(f"[延迟挂单] {order.symbol} 超时 24h, 移除")
+                logger.critical(f"[延迟挂单] {order.symbol} 超过24h仍未收敛，继续对账并等待人工核查")
                 with _protections_lock:
-                    _pending_protections.pop(order_id, None)
+                    current = _pending_protections.get(order_id)
+                    if current is not None:
+                        current["registered_at"] = datetime.now()
                 continue
 
             try:
@@ -1714,12 +1853,14 @@ def _protection_monitor_loop() -> None:
 
                 status = str(data.iloc[0].get("order_status", ""))
                 dealt_qty = int(data.iloc[0].get("dealt_qty", 0))
+                from app.execution.exit_lifecycle import order_status_state
+                parent_state = order_status_state(status)
 
                 if "FILLED" in status.upper() or dealt_qty > 0:
                     # 开仓单已成交! 立即挂 SL/TP
                     total_qty = int(data.iloc[0].get("qty", 0)) or int(order.quantity)
                     _is_partial = (dealt_qty > 0 and dealt_qty < total_qty
-                                   and "FILLED_ALL" not in status.upper())
+                                   and parent_state == "ACTIVE")
                     logger.info(
                         f"[延迟挂单] 🎯 {order.symbol} 开仓单已成交 "
                         f"(status={status}, dealt={dealt_qty}/{total_qty}), 挂 SL/TP..."
@@ -1732,32 +1873,36 @@ def _protection_monitor_loop() -> None:
                     if dealt_avg > 0:
                         order.price = dealt_avg
 
-                    place_protective_stop(service, order)
+                    protection_complete = place_protective_stop(service, order)
 
-                    # DEB-20260903 #120: 部分成交时 SL/TP 已保护已成交部分,
-                    # 剩余数量需继续跟踪, 不移出队列
+                    # 部分成交继续跟踪；父单终态也必须等真实保护覆盖完成后才能出队。
                     if _is_partial:
                         order.quantity = total_qty - dealt_qty
                         logger.info(
                             f"[延迟挂单] ⏳ {order.symbol} 部分成交 "
-                            f"({dealt_qty}/{total_qty}), SL/TP 已保护 {dealt_qty} 股, "
+                            f"({dealt_qty}/{total_qty}), 当前保护目标 {dealt_qty} 股, "
                             f"剩余 {order.quantity} 股继续跟踪"
                         )
-                    else:
+                    elif protection_complete:
                         with _protections_lock:
-                            # DEB-20260903 #121: place_protective_stop 内部可能因 TP
-                            # 未确认重新入队 (registered_at 换新), 仅当 entry 未被替换
-                            # 时才移除, 防误删重试注册
                             _cur = _pending_protections.get(order_id)
                             if _cur is not None and _cur.get("registered_at") is registered_at:
                                 _pending_protections.pop(order_id, None)
-                                logger.info(f"[延迟挂单] ✅ {order.symbol} SL/TP 已挂, 从队列移除")
+                                _persist_protection_state(
+                                    service, order.symbol, protection_pending=0)
+                                logger.info(f"[延迟挂单] ✅ {order.symbol} 父单终态且保护覆盖完成，出队")
+                    else:
+                        logger.error(
+                            f"[延迟挂单] {order.symbol} 父单已终态但保护未确认覆盖 "
+                            f"({dealt_qty}股)，保留监控，不得假成功出队"
+                        )
 
-                elif "CANCEL" in status.upper() or "FAIL" in status.upper() or "DEL" in status.upper():
-                    # 开仓单被取消/失败, 移除
-                    logger.info(f"[延迟挂单] {order.symbol} 开仓单 {status}, 移除")
+                elif parent_state == "TERMINAL":
+                    # 零成交终父单才可放弃保护；CANCELLING 不属于此分支。
+                    logger.info(f"[延迟挂单] {order.symbol} 开仓单 {status} 且零成交，出队")
                     with _protections_lock:
                         _pending_protections.pop(order_id, None)
+                    _persist_protection_state(service, order.symbol, protection_pending=0)
 
                 # 其他状态 (SUBMITTED, WAITING 等): 继续等待
 
@@ -1769,7 +1914,28 @@ def _protection_monitor_loop() -> None:
 # 保护性止损 (开仓成交后挂 STOP + LIMIT)
 # ─────────────────────────────────────────────────────────────
 
-def place_protective_stop(service: "ManualOrderService", order: "ManualOrder") -> None:
+def _protection_leg_snapshot(service: "ManualOrderService", order_id,
+                             target_qty: int) -> Dict[str, Any]:
+    """返回保护腿的覆盖事实；未知状态禁止任何替换/补挂。"""
+    if not order_id:
+        return {"covered": False, "needs_replace": False, "unknown": False,
+                "terminal": False, "qty": 0}
+    snapshot = _broker_order_snapshot(service, str(order_id))
+    if snapshot["state"] == "UNKNOWN":
+        return {"covered": False, "needs_replace": False, "unknown": True,
+                "terminal": False, "qty": 0}
+    if snapshot["state"] == "TERMINAL":
+        return {"covered": False, "needs_replace": False, "unknown": False,
+                "terminal": True, "qty": 0}
+    active_qty = int(snapshot.get("qty") or 0)
+    return {
+        "covered": active_qty >= int(target_qty),
+        "needs_replace": active_qty < int(target_qty),
+        "unknown": False, "terminal": False, "qty": active_qty,
+    }
+
+
+def place_protective_stop(service: "ManualOrderService", order: "ManualOrder") -> bool:
     """P1-6: 手动开仓后自动挂保护性 STOP 单 + 止盈 LIMIT 单 (broker 端).
     
     实盘环境：
@@ -1783,9 +1949,9 @@ def place_protective_stop(service: "ManualOrderService", order: "ManualOrder") -
     """
     try:
         if not service._broker_ctx or not service._connected:
-            return
+            return False
         if order.direction not in ("LONG", "SHORT"):
-            return
+            return False
 
         _entry = float(order.price or 0)
         _qty = int(order.quantity or 0)
@@ -1797,7 +1963,7 @@ def place_protective_stop(service: "ManualOrderService", order: "ManualOrder") -
                 f"[保护挂单] ⚠️ {order.symbol} 无有效成交价/数量 (entry={_entry}, qty={_qty}) — "
                 f"SL/TP 未挂出, 仓位无 broker 端保护, 需人工检查!"
             )
-            return
+            return False
 
         # ── 止损价: 优先用作战计划的 SL，fallback 3% ──
         _sl_price = float(order.stop_loss or 0)
@@ -1869,7 +2035,45 @@ def place_protective_stop(service: "ManualOrderService", order: "ManualOrder") -
                 conn.close()
             except Exception as e:
                 logger.warning(f"[保护止损] 模拟盘 DB 更新失败: {e}")
-            return
+                return False
+            return True
+
+        # ── 实盘：先按券商订单事实核对覆盖量，布尔 attached 不能证明数量足够 ──
+        persisted = _load_protection_state(service, order.symbol)
+        for _leg in ("sl", "tp"):
+            _id_attr = f"_{_leg}_order_id"
+            _qty_attr = f"_{_leg}_order_qty"
+            if not getattr(order, _id_attr, None):
+                setattr(order, _id_attr, persisted.get(f"{_leg}_broker_order_id"))
+                setattr(order, _qty_attr, int(persisted.get(f"{_leg}_broker_order_qty") or 0))
+            setattr(order, f"_{_leg}_attached", bool(getattr(order, _id_attr, None)))
+            if not hasattr(order, _qty_attr):
+                setattr(order, _qty_attr, 0)
+
+        _sl_cover = _protection_leg_snapshot(service, getattr(order, "_sl_order_id", None), _qty)
+        _tp_cover = _protection_leg_snapshot(service, getattr(order, "_tp_order_id", None), _qty)
+        if _sl_cover["unknown"] or _tp_cover["unknown"]:
+            logger.error(f"[保护对账] {order.symbol} 旧保护单状态未知，禁止盲目补挂/替换")
+            return False
+
+        # 数量增加时整组安全替换；旧单未确认终态则保留已有保护并等待下轮。
+        if _sl_cover["needs_replace"] or _tp_cover["needs_replace"]:
+            if not cancel_order_group(service, order.symbol):
+                logger.error(f"[保护对账] {order.symbol} 旧保护单未确认终态，禁止重建")
+                return False
+            for _leg in ("sl", "tp"):
+                setattr(order, f"_{_leg}_attached", False)
+                setattr(order, f"_{_leg}_order_id", None)
+                setattr(order, f"_{_leg}_order_qty", 0)
+        else:
+            for _leg, _cover in (("sl", _sl_cover), ("tp", _tp_cover)):
+                if _cover["covered"]:
+                    setattr(order, f"_{_leg}_attached", True)
+                    setattr(order, f"_{_leg}_order_qty", int(_cover["qty"]))
+                if _cover["terminal"]:
+                    setattr(order, f"_{_leg}_attached", False)
+                    setattr(order, f"_{_leg}_order_id", None)
+                    setattr(order, f"_{_leg}_order_qty", 0)
 
         # ── 实盘：挂止损 STOP 单 ──
         # DEB-20260903 #121: TP 重试路径 SL 已挂出时跳过重挂, 防双止损单
@@ -1898,6 +2102,7 @@ def place_protective_stop(service: "ManualOrderService", order: "ManualOrder") -
             # DEB-20260903 #121: 标记已挂, TP 未确认重入队重试时跳过重挂
             order._sl_attached = True
             order._sl_order_id = _sl_order_id
+            order._sl_order_qty = int(_qty)
             logger.info(
                 f"[保护止损] ✅ {order.symbol} {order.direction} "
                 f"STOP ${_sl_price} ({_sl_source}) qty={_qty} → order_id={_sl_order_id}"
@@ -1923,7 +2128,7 @@ def place_protective_stop(service: "ManualOrderService", order: "ManualOrder") -
                 ))
             except Exception as _pe:
                 logger.warning(f"[保护止损] {order.symbol} 止损缺失的 CRITICAL 推送发送失败: {_pe}")
-            return
+            return False
 
         # ── 挂止盈 LIMIT 单 (GTC) ──
         _tp_order_id = None
@@ -1983,6 +2188,7 @@ def place_protective_stop(service: "ManualOrderService", order: "ManualOrder") -
                         # DEB-20260904 扫描修复: 标记已挂, 监控重入时跳过重挂 (防重复 TP 单)
                         order._tp_attached = True
                         order._tp_order_id = _tp_order_id
+                        order._tp_order_qty = int(_qty)
                         logger.info(
                             f"[保护止盈] ✅ {order.symbol} {order.direction} "
                             f"LIMIT ${_tp_price} qty={_qty} → order_id={_tp_order_id}"
@@ -1992,27 +2198,34 @@ def place_protective_stop(service: "ManualOrderService", order: "ManualOrder") -
                 except Exception as _tp_err:
                     logger.warning(f"[保护止盈] {order.symbol} 止盈单异常 (非致命): {_tp_err}")
 
-        # ── 存储订单 ID 到 DB ──
+        # ── 存储订单 ID、保护数量和恢复标记到 DB ──
         if _sl_order_id or _tp_order_id:
             try:
-                service._ensure_sl_column()
-                conn = service._db()
-                scoped_update(
-                    conn,
-                    "UPDATE open_positions SET current_sl=?, sl_broker_order_id=?, initial_tp=?, tp_broker_order_id=? WHERE symbol=?",
-                    (_sl_price, _sl_order_id, _tp_price, _tp_order_id, order.symbol),
-                    order.symbol, "订单组 SL/TP 订单 ID 落库",
+                _persist_protection_state(
+                    service, order.symbol,
+                    entry_broker_order_id=str(order.order_id or ""),
+                    current_sl=_sl_price, initial_tp=_tp_price,
+                    sl_broker_order_id=_sl_order_id,
+                    tp_broker_order_id=_tp_order_id,
+                    sl_broker_order_qty=int(getattr(order, "_sl_order_qty", 0) or 0),
+                    tp_broker_order_qty=int(getattr(order, "_tp_order_qty", 0) or 0),
+                    protection_pending=1,
                 )
-                conn.commit()
-                conn.close()
-                logger.info(f"[订单组] {order.symbol} SL/TP 订单已记录到 DB")
+                logger.info(f"[订单组] {order.symbol} SL/TP 订单及保护数量已记录到 DB")
             except Exception as e:
                 logger.error(f"[订单组] DB 存储失败: {e}")
+                return False
+
+        _sl_covered = bool(_sl_order_id) and int(getattr(order, "_sl_order_qty", 0) or 0) >= _qty
+        _tp_covered = (_tp_price <= 0 or
+                       (bool(_tp_order_id) and int(getattr(order, "_tp_order_qty", 0) or 0) >= _qty))
+        return bool(_sl_covered and _tp_covered)
 
 
 
     except Exception as _sl_err:
-        logger.warning(f"[保护止损] {order.symbol} 自动止损/止盈异常 (非致命): {_sl_err}")
+        logger.warning(f"[保护止损] {order.symbol} 自动止损/止盈异常: {_sl_err}", exc_info=True)
+        return False
 
 
 def _load_protective_snapshot(service: "ManualOrderService", symbol: str) -> Optional[Dict[str, float]]:
@@ -2048,7 +2261,7 @@ def _load_protective_snapshot(service: "ManualOrderService", symbol: str) -> Opt
 def _rebuild_protective_after_partial(
     service: "ManualOrderService", symbol: str, direction: str,
     remain_qty: int, protection_snapshot: Optional[Dict[str, float]],
-) -> None:
+) -> bool:
     """DEB-20260904 #201 (S5): 部分平仓后按剩余量重建 SL/TP 保护单.
 
     复用下单前从 open_positions 读取的 current_sl/initial_tp 价位 (不重新计算),
@@ -2059,23 +2272,23 @@ def _rebuild_protective_after_partial(
         _tp_price = float((protection_snapshot or {}).get("initial_tp") or 0)
         if remain_qty <= 0:
             logger.debug(f"[部分平仓·重建] {symbol} 剩余量为 0, 跳过重建")
-            return
+            return True
         if _sl_price <= 0 and _tp_price <= 0:
             logger.critical(
                 f"[部分平仓·重建] {symbol} open_positions 无可用 SL/TP 价位, "
                 f"剩余 {remain_qty} 股无 broker 端保护单, 需人工立即处理"
             )
-            return
+            return False
         if not service._broker_ctx or not service._connected:
             logger.warning(f"[部分平仓·重建] {symbol} broker 未连接, 无法重建保护单")
-            return
+            return False
 
         from futu import TrdEnv, TrdSide, OrderType as FutuOrderType, TimeInForce, RET_OK
         trd_env = service._trd_env()
         # 模拟盘 Futu 不支持 STOP — 价位仍在 DB, 由 ExitMonitor 轮询保护, 无需重挂
         if trd_env == TrdEnv.SIMULATE:
             logger.info(f"[部分平仓·重建] {symbol} 模拟盘: SL/TP 价位保留 DB, ExitMonitor 兜底")
-            return
+            return True
 
         _close_side = TrdSide.SELL if direction == "LONG" else TrdSide.BUY
         _sl_order_id = None
@@ -2119,22 +2332,28 @@ def _rebuild_protective_after_partial(
             except Exception as _te:
                 logger.warning(f"[部分平仓·重建] {symbol} TP 重挂异常: {_te}")
 
+        fields = {"protection_pending": 1}
+        if _sl_order_id:
+            fields.update(sl_broker_order_id=_sl_order_id,
+                          sl_broker_order_qty=int(remain_qty))
+        if _tp_order_id:
+            fields.update(tp_broker_order_id=_tp_order_id,
+                          tp_broker_order_qty=int(remain_qty))
         if _sl_order_id or _tp_order_id:
             try:
-                service._ensure_sl_column()
-                conn = service._db()
-                scoped_update(
-                    conn,
-                    "UPDATE open_positions SET sl_broker_order_id=?, tp_broker_order_id=? WHERE symbol=?",
-                    (_sl_order_id, _tp_order_id, symbol),
-                    symbol, "部分平仓·重建保护单 ID 落库",
-                )
-                conn.commit()
-                conn.close()
+                _persist_protection_state(service, symbol, **fields)
             except Exception as _dbe:
                 logger.error(f"[部分平仓·重建] {symbol} 订单 ID 落库失败: {_dbe}")
+                return False
+
+        complete = ((_sl_price <= 0 or bool(_sl_order_id))
+                    and (_tp_price <= 0 or bool(_tp_order_id)))
+        if complete:
+            _persist_protection_state(service, symbol, protection_pending=0)
+        return complete
     except Exception as _e:
-        logger.warning(f"[部分平仓·重建] {symbol} 重建保护单异常 (非致命): {_e}")
+        logger.warning(f"[部分平仓·重建] {symbol} 重建保护单异常: {_e}", exc_info=True)
+        return False
 
 
 # ── 订单组管理（OCO：One-Cancels-Other） ──
@@ -2142,73 +2361,53 @@ def _rebuild_protective_after_partial(
 # 手动平仓时取消订单组：见 cancel_order_group()
 
 
-def cancel_order_group(service: "ManualOrderService", symbol: str) -> None:
-    """手动平仓时取消订单组（SL + TP）."""
+def cancel_order_group(service: "ManualOrderService", symbol: str) -> bool:
+    """逐腿撤销并等待终态；只有全部旧腿终结才返回 True。
+
+    撤单 ACK 不等于终态。失败腿保留订单 ID/数量，调用方不得据此重建或覆盖。
+    """
     try:
         service._ensure_sl_column()
         conn = service._db()
-        row = conn.execute(
-            "SELECT sl_broker_order_id, tp_broker_order_id FROM open_positions WHERE symbol=?",
-            (symbol,),
-        ).fetchone()
-        conn.close()
-        
-        if not row:
-            return
-        
-        sl_id, tp_id = row
-        
-        if sl_id:
-            logger.info(f"[平仓] {symbol} 取消止损单 {sl_id}")
-            _sl_ok = service._cancel_broker_order(sl_id)
-            if not _sl_ok:
-                # DEB-20260903 #122: 撤单失败时保留 DB 记录, 防止丢失对活跃 broker 挂单的追踪
-                logger.error(
-                    f"[平仓] {symbol} 止损单 {sl_id} 撤单失败 — "
-                    f"保留 DB 记录以便后续对账, 请人工确认"
-                )
-
-        if tp_id:
-            logger.info(f"[平仓] {symbol} 取消止盈单 {tp_id}")
-            _tp_ok = service._cancel_broker_order(tp_id)
-            if not _tp_ok:
-                logger.error(
-                    f"[平仓] {symbol} 止盈单 {tp_id} 撤单失败 — "
-                    f"保留 DB 记录以便后续对账, 请人工确认"
-                )
-
-        # DEB-20260903 #122: 仅在撤单成功或无单可撤时清除 DB 记录
-        _sl_cleared = not sl_id or (sl_id and _sl_ok)
-        _tp_cleared = not tp_id or (tp_id and _tp_ok)
-        if _sl_cleared and _tp_cleared:
-            conn = service._db()
-            scoped_update(
-                conn,
-                "UPDATE open_positions SET sl_broker_order_id=NULL, tp_broker_order_id=NULL WHERE symbol=?",
+        try:
+            row = conn.execute(
+                "SELECT sl_broker_order_id,tp_broker_order_id FROM open_positions WHERE symbol=?",
                 (symbol,),
-                symbol, "平仓后清除 SL/TP 订单 ID",
-            )
-            conn.commit()
+            ).fetchone()
+        finally:
             conn.close()
-        else:
-            # 部分撤单失败: 仅清除已成功撤单的一侧
-            conn = service._db()
-            if _sl_cleared and sl_id:
-                scoped_update(
-                    conn,
-                    "UPDATE open_positions SET sl_broker_order_id=NULL WHERE symbol=?",
-                    (symbol,),
-                    symbol, "部分撤单后清除 SL 订单 ID",
+        if not row:
+            return True
+
+        sl_id, tp_id = row
+        results = {}
+        for leg, order_id in (("sl", sl_id), ("tp", tp_id)):
+            if order_id:
+                logger.info(f"[平仓] {symbol} 撤销 {leg.upper()} 单 {order_id} 并等待终态")
+                results[leg] = _cancel_broker_order_and_wait(service, str(order_id))
+            else:
+                results[leg] = {"terminal": True}
+
+        for leg, order_id in (("sl", sl_id), ("tp", tp_id)):
+            if order_id and results[leg]["terminal"]:
+                conn = service._db()
+                try:
+                    scoped_update(
+                        conn,
+                        f"UPDATE open_positions SET {leg}_broker_order_id=NULL,"
+                        f"{leg}_broker_order_qty=0 WHERE symbol=?", (symbol,),
+                        symbol, f"终态后清除 {leg.upper()} 订单身份",
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+            elif order_id:
+                logger.error(
+                    f"[平仓] {symbol} {leg.upper()} 单 {order_id} 未确认终态 "
+                    f"(state={results[leg].get('state')}, status={results[leg].get('status')})，"
+                    "保留订单身份并禁止重建"
                 )
-            if _tp_cleared and tp_id:
-                scoped_update(
-                    conn,
-                    "UPDATE open_positions SET tp_broker_order_id=NULL WHERE symbol=?",
-                    (symbol,),
-                    symbol, "部分撤单后清除 TP 订单 ID",
-                )
-            conn.commit()
-            conn.close()
-        
-    except Exception as e:
-        logger.warning(f"[平仓] {symbol} 取消订单组失败 (非致命): {e}")
+        return all(result["terminal"] for result in results.values())
+    except Exception as exc:
+        logger.warning(f"[平仓] {symbol} 取消订单组未确认完成: {exc}", exc_info=True)
+        return False

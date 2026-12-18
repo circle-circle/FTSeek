@@ -522,6 +522,7 @@ def run(now: datetime = None, window_min: int = WINDOW_MIN, state_path: Path = S
                     len(srcs), got["unparsed"])
         if not dry_run:
             state["last_run"] = diag
+            state["coverage_until"] = until
             save_state(state, now, state_path)
         return 0
 
@@ -539,6 +540,7 @@ def run(now: datetime = None, window_min: int = WINDOW_MIN, state_path: Path = S
                     len(cooled), count, threshold)
         if not dry_run:
             state["last_run"] = dict(diag, suppressed=len(cooled))
+            state["coverage_until"] = until
             save_state(state, now, state_path)
         return 0
 
@@ -566,6 +568,7 @@ def run(now: datetime = None, window_min: int = WINDOW_MIN, state_path: Path = S
             "count": g["count"], "levels": sorted(g["levels"]),
             "sample": g["sample"][:120], "pushed_at": now.isoformat(timespec="seconds")}
     state["last_run"] = dict(diag, pushed=True, push_classes=len(fresh))
+    state["coverage_until"] = until
     save_state(state, now, state_path)
     logger.info("[error_alert] 已推送 (类 %d, 冷却键 %d 条已登记)", len(fresh), len(cd))
     return 0

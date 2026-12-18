@@ -50,9 +50,8 @@ class TradeAnalysis:
     signal_strength: int
     signal_confidence: float
     
-    # 净口径 (2026-10-09, 对齐 7d9a800fa 净口径 SSOT): COALESCE(pnl_net, realized_pnl)
-    # 辩论触发/盈亏归因/推送/lesson 一律用净额; 旧行 pnl_net=NULL 回退毛额
-    net_pnl: float = 0.0
+    # 净额未知用 None；真实 0 是合法已知净额，禁止回退毛额或补 0。
+    net_pnl: Optional[float] = 0.0
     
     # 分析结果
     verdict: str = ""             # 合理/待定观察/不合理
@@ -79,7 +78,7 @@ class TradeAnalysis:
             'entry_price': self.entry_price,
             'exit_price': self.exit_price,
             'realized_pnl': round(self.realized_pnl, 2),
-            'net_pnl': round(self.net_pnl, 2),
+            'net_pnl': round(self.net_pnl, 2) if self.net_pnl is not None else None,
             'pnl_pct': round(self.pnl_pct, 6),  # 保留原始比率, 不×100 (格式化层负责×100)
             'exit_reason': self.exit_reason,
             'holding_hours': round(self.holding_hours, 1),
@@ -167,11 +166,10 @@ class TradeAnalyzer:
     
     def _analyze_single_trade(self, trade: Dict, attribution: Dict) -> TradeAnalysis:
         """分析单笔交易"""
-        # 净口径 SSOT (2026-10-09): pnl_net 存在用净额, NULL(旧行)回退毛额。
-        # 0 是合法净额, 禁 `or` 回退 (会把净 0 当缺失)。
+        # 净额单一真源：已知净保留；毛费双已知才回算；其余不可测。
+        from app.review.net_basis import resolve_net_pnl
         _gross = trade.get('realized_pnl', 0) or 0
-        _pnl_net = trade.get('pnl_net')
-        _net = _pnl_net if _pnl_net is not None else _gross
+        _net = resolve_net_pnl(trade)
         analysis = TradeAnalysis(
             trade_id=trade.get('id', 0),
             symbol=trade.get('symbol', ''),
@@ -292,6 +290,11 @@ class TradeAnalyzer:
         pnl = analysis.net_pnl
         pnl_pct = analysis.pnl_pct
         
+        if pnl is None:
+            analysis.pnl_attribution = "净收益不可测（净额/费用证据缺失）"
+            analysis.evidence['net_measurable'] = False
+            return
+        analysis.evidence['net_measurable'] = True
         if pnl > 0:
             # 盈利归因
             if analysis.exit_reason == 'TRAILING_STOP':
@@ -300,7 +303,7 @@ class TradeAnalyzer:
                 analysis.pnl_attribution = f"盘末微利退出 (+${pnl:.2f}) — 非主动止盈"
             else:
                 analysis.pnl_attribution = f"盈利退出 (+${pnl:.2f}, {analysis.exit_reason})"
-        else:
+        elif pnl < 0:
             # 亏损归因
             if analysis.exit_reason == 'PRE_CLOSE_EXIT':
                 analysis.pnl_attribution = f"盘末强平亏损 (-${abs(pnl):.2f}) — 止损未激活"
@@ -310,6 +313,8 @@ class TradeAnalyzer:
                 analysis.pnl_attribution = f"结构破位亏损 (-${abs(pnl):.2f}) — 技术形态失效"
             else:
                 analysis.pnl_attribution = f"亏损退出 (-${abs(pnl):.2f}, {analysis.exit_reason})"
+        else:
+            analysis.pnl_attribution = f"持平退出 ($0.00, {analysis.exit_reason})"
         
         # 信号质量关联
         if analysis.signal_strength > 60 and pnl < 0:
@@ -428,11 +433,11 @@ class TradeAnalyzer:
             analysis.needs_debate = True
             analysis.debate_reason = f"高信号强度 (strength={analysis.signal_strength}) 但判定不合理 — 需要辩论确认信号有效性"
         
-        elif analysis.verdict == TradeVerdict.OBSERVE and analysis.net_pnl < -500:
+        elif analysis.verdict == TradeVerdict.OBSERVE and analysis.net_pnl is not None and analysis.net_pnl < -500:
             analysis.needs_debate = True
             analysis.debate_reason = f"待定观察但净亏损较大 (净-${abs(analysis.net_pnl):.2f}, 毛${analysis.realized_pnl:+.2f}) — 需要辩论确认是否系统问题"
         
-        elif "盘前入场" in ' '.join(analysis.issues) and analysis.net_pnl > 0:
+        elif "盘前入场" in ' '.join(analysis.issues) and analysis.net_pnl is not None and analysis.net_pnl > 0:
             analysis.needs_debate = True
             analysis.debate_reason = f"盘前入场但净盈利 (+${analysis.net_pnl:.2f}) — 需要辩论确认是策略有效还是运气"
 
@@ -590,7 +595,7 @@ def aggregate_weekly_analyses(analyses: List[Dict]) -> Dict:
             entry_price=a.get('entry_price', 0),
             exit_price=a.get('exit_price', 0),
             realized_pnl=a.get('realized_pnl', 0),
-            net_pnl=a.get('net_pnl', a.get('realized_pnl', 0)),
+            net_pnl=a.get('net_pnl'),
             pnl_pct=a.get('pnl_pct', 0),  # 不再/100, to_dict已保留原始比率
             exit_reason=a.get('exit_reason', ''),
             holding_hours=a.get('holding_hours', 0),

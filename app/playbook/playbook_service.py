@@ -3004,20 +3004,22 @@ class PlaybookService:
 
         skip_reason = custom_reason or reason or "用户主动跳过"
 
-        # 更新 DB
-        # DEB-20260903 #92: skip_reason 同步写回指令跟踪表
-        # (原仅写 feedback 表, Dashboard/执行路径读 skip_reason 时口径不一致)
-        self.db.update_instruction_tracking(instruction_id, {
-            "outcome": "skipped",
-            "skip_reason": skip_reason,
-        })
+        # 用户撤销与自动认领通过同一个条件 UPDATE 竞争，杜绝“跳过成功后又被认领”。
+        try:
+            skip_result = self.db.try_skip_instruction_by_user(instruction_id, skip_reason)
+        except Exception as _skip_err:
+            logger.error(f"用户跳过指令持久化失败 id={instruction_id}: {_skip_err}", exc_info=True)
+            return {"success": False, "message": f"跳过失败，指令状态未确认: {_skip_err}"}
+        if skip_result == "blocked":
+            return {"success": False, "message": "指令已执行、正在执行或不可跳过"}
 
-        # 保存反馈
-        self.db.save_user_feedback({
-            "instruction_id": instruction_id,
-            "action": "skipped",
-            "skip_reason": skip_reason,
-        })
+        if skip_result == "skipped":
+            # 只有本次真实完成状态迁移才新增反馈；幂等重放不重复写反馈。
+            self.db.save_user_feedback({
+                "instruction_id": instruction_id,
+                "action": "skipped",
+                "skip_reason": skip_reason,
+            })
 
         logger.info(f"Playbook skipped: {inst['symbol']} reason={skip_reason}")
         return {"success": True, "message": f"已跳过 {inst['symbol']}"}

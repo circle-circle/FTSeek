@@ -648,18 +648,60 @@ def check_daily_review(scheduler: 'TradingScheduler'):
                 logger.error(f"[日报] 复盘推送失败：{e}", exc_info=True)
 
 
+def _weekly_review_due_window(now_et: datetime):
+    """返回最近一个已到实际收盘点的交易周 ``(week_start, week_end)``。
+
+    ``week_end`` 固定为该 ISO 周周五，供跨重启去重；触发日则是本周最后
+    一个交易日。正常周五收盘前返回上一周，周五休市时可由周四半日市、
+    周五休市扫描或下周一补偿触发。仅使用本地交易日历，不请求行情。
+    """
+    today = now_et.date()
+    current_monday = today - timedelta(days=today.weekday())
+    try:
+        from app.utils.holiday_calendar import get_holiday_calendar
+        calendar = get_holiday_calendar()
+        is_holiday = calendar.is_us_holiday
+    except Exception as exc:
+        logger.warning("[周报] 交易日历不可用，按周一至周五兜底: %s", exc, exc_info=True)
+        is_holiday = lambda _day: False
+
+    def trading_days(monday):
+        return [monday + timedelta(days=offset) for offset in range(5)
+                if not is_holiday(monday + timedelta(days=offset))]
+
+    current_days = trading_days(current_monday)
+    due_monday = current_monday - timedelta(days=7)
+    if current_days:
+        last_day = current_days[-1]
+        try:
+            from app.utils.holiday_calendar import get_us_close_minutes_et
+            close_minutes = int(get_us_close_minutes_et(last_day))
+            if close_minutes <= 0 or close_minutes > 24 * 60:
+                raise ValueError(f"invalid close minutes: {close_minutes}")
+        except Exception as exc:
+            logger.warning("[周报] 收盘时刻不可用，按16:00 ET兜底: %s", exc, exc_info=True)
+            close_minutes = 16 * 60
+        now_minutes = now_et.hour * 60 + now_et.minute
+        if today > last_day or (today == last_day and now_minutes >= close_minutes):
+            due_monday = current_monday
+
+    # 整周休市不生成伪交易周；向前找最近一个有交易日的已完成周。
+    for _ in range(8):
+        if trading_days(due_monday):
+            return (due_monday.isoformat(), (due_monday + timedelta(days=4)).isoformat())
+        due_monday -= timedelta(days=7)
+    return None
+
+
 def check_weekly_review(scheduler: 'TradingScheduler'):
     """
-    每周五 16:00+ ET 触发周报推送
-    2026-04-24 修复: 放宽窗口，避免 10 分钟扫描间隔错过 16:10
-    2026-05-02 修复: 移除对不存在模块 (AutoTuner, decision_recorder) 的引用，
-                    接入完整 review_loop 闭环，消除周报重复生成
+    本周最后交易日实际收盘后触发，支持半日市、节假日、重启与跨日补偿。
+    跨重启幂等键仍为该 ISO 周周五，避免不同触发日重复投递。
     """
     now_et = datetime.now(ET)
-    # 周五 (weekday=4) 16:00+ ET
-    if now_et.weekday() == 4 and now_et.hour >= 16:
-        week_start = (now_et - timedelta(days=now_et.weekday())).strftime('%Y-%m-%d')
-        week_end = now_et.strftime('%Y-%m-%d')
+    due_window = _weekly_review_due_window(now_et)
+    if due_window is not None:
+        week_start, week_end = due_window
 
         if not hasattr(scheduler, '_last_weekly_review'):
             scheduler._last_weekly_review = None

@@ -89,6 +89,14 @@ def test_new_schema_and_safe_legacy_backfill():
         "INSERT INTO playbook_instructions(date,symbol,direction,executed,created_at) "
         "VALUES('2026-09-09','US.OLD_PENDING','BUY',0,'now')"
     )
+    conn.execute(
+        "INSERT INTO playbook_instructions(date,symbol,direction,executed,outcome,created_at) "
+        "VALUES('2026-09-09','US.OLD_USER_SKIPPED','BUY',0,'skipped','now')"
+    )
+    conn.execute(
+        "INSERT INTO playbook_instructions(date,symbol,direction,executed,outcome,created_at) "
+        "VALUES('2026-09-09','US.OLD_AI_SKIP','SKIP',0,'skipped','now')"
+    )
     conn.commit()
 
     db, _ = _new_db(conn)
@@ -106,8 +114,11 @@ def test_new_schema_and_safe_legacy_backfill():
         "US.OLD_UNKNOWN": "LEGACY_LOCKED",
         "US.OLD_BOOKED": "BOOKED",
         "US.OLD_PENDING": "PENDING",
+        "US.OLD_USER_SKIPPED": "SKIPPED_BY_USER",
+        "US.OLD_AI_SKIP": "PENDING",
     }
     assert db.try_claim_execution(1) is None
+    assert db.try_claim_execution(4) is None
 
 
 def test_execution_safety_column_migration_failure_blocks_startup():
@@ -163,6 +174,50 @@ def test_claim_is_single_winner_and_returns_attempt(tmp_path):
         (iid,),
     ).fetchone()
     assert row == ("UNKNOWN", 1, 1)
+    check.close()
+
+
+def test_user_skip_and_auto_claim_have_exactly_one_winner(tmp_path):
+    path = tmp_path / "skip-claim.sqlite"
+    seed = sqlite3.connect(path)
+    seed.row_factory = sqlite3.Row
+    db = PlaybookDB(conn=seed)
+    db.ensure_tables()
+    iid = _instruction(db)
+    seed.close()
+
+    barrier = threading.Barrier(2)
+    results = {}
+
+    def skip():
+        conn = sqlite3.connect(path, timeout=5)
+        conn.row_factory = sqlite3.Row
+        local = PlaybookDB(conn=conn)
+        barrier.wait()
+        results["skip"] = local.try_skip_instruction_by_user(iid, "risk_too_high")
+        conn.close()
+
+    def claim():
+        conn = sqlite3.connect(path, timeout=5)
+        conn.row_factory = sqlite3.Row
+        local = PlaybookDB(conn=conn)
+        barrier.wait()
+        results["claim"] = local.try_claim_execution(iid)
+        conn.close()
+
+    threads = [threading.Thread(target=skip), threading.Thread(target=claim)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert ((results["skip"] == "skipped" and results["claim"] is None)
+            or (results["skip"] == "blocked" and results["claim"] == 1))
+    check = sqlite3.connect(path)
+    state, executed = check.execute(
+        "SELECT execution_state, executed FROM playbook_instructions WHERE id=?", (iid,)
+    ).fetchone()
+    assert (state, executed) in (("SKIPPED_BY_USER", 0), ("UNKNOWN", 1))
     check.close()
 
 
@@ -361,6 +416,39 @@ def test_dual_broker_preflight_reject_is_definitive():
     result = adapter.submit_order(_order(), "sim")
     assert result["submit_state"] == "DEFINITIVE_REJECT"
     ctx.place_order.assert_not_called()
+
+
+def test_dual_broker_final_kill_switch_rejects_entry_without_submit():
+    adapter, ctx = _adapter_with_ctx((1, "unused"))
+    with patch("app.us_pipeline.emergency_interceptor.check_kill_switch", return_value=True):
+        result = adapter.submit_order(_order(), "sim")
+    assert result["submit_state"] == "DEFINITIVE_REJECT"
+    assert result["error"] == "kill_switch_active_or_unknown"
+    ctx.place_order.assert_not_called()
+
+
+def test_dual_broker_final_kill_switch_error_fails_closed():
+    adapter, ctx = _adapter_with_ctx((1, "unused"))
+    with patch("app.us_pipeline.emergency_interceptor.check_kill_switch",
+               side_effect=RuntimeError("unreadable")):
+        result = adapter.submit_order(_order(), "sim")
+    assert result["submit_state"] == "DEFINITIVE_REJECT"
+    ctx.place_order.assert_not_called()
+
+
+def test_dual_broker_kill_switch_does_not_block_exit():
+    adapter, ctx = _adapter_with_ctx((0, pd.DataFrame([{
+        "order_id": "OID-EXIT", "order_status": "SUBMITTED",
+    }])))
+    adapter._query_fill = MagicMock(return_value=(0.0, 0.0))
+    order = _order()
+    order.metadata = {"is_exit": True}
+    with patch("app.us_pipeline.emergency_interceptor.check_kill_switch", return_value=True) as check:
+        result = adapter.submit_order(order, "sim")
+    assert result["submit_state"] == "ACCEPTED"
+    assert result["futu_order_id"] == "OID-EXIT"
+    check.assert_not_called()
+    ctx.place_order.assert_called_once()
 
 
 def test_dual_broker_submit_exception_is_unknown():

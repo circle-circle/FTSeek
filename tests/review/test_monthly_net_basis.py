@@ -65,13 +65,20 @@ class TestNetBasisComputed:
         assert perf['fake_wins'] == 1, "毛赚净亏的笔数必须单独计数"
         assert perf['win_rate'] == pytest.approx(0.5)        # 毛口径分母 = 全部 4 笔 (含未平)
         assert perf['win_rate_net'] == pytest.approx(1 / 3, abs=1e-4)  # 净口径分母 = 已平仓 3 笔 (入库保留 4 位)
-        assert 'net=SUM(COALESCE(pnl_net,realized_pnl))' in perf['pnl_basis']
+        assert 'net=resolve_net_pnl' in perf['pnl_basis']
 
-    def test_missing_pnl_net_falls_back_to_gross(self):
-        """旧行无 pnl_net 时回退毛额, 不得当 0 丢掉。"""
+    def test_missing_pnl_net_uses_gross_minus_known_fee(self):
+        """pnl_net 缺失时仅在毛费双已知下回算，不得用毛额冒充净额。"""
         rows = [_t(50.0, None, 5.0), _t(-20.0, None, 5.0)]
         perf = _gen()._calculate_performance(rows)
-        assert perf['total_pnl_net'] == pytest.approx(30.0)
+        assert perf['total_pnl_net'] == pytest.approx(20.0)
+        assert perf['net_measurable_n'] == 2 and perf['net_unknown_count'] == 0
+
+    def test_unknown_net_is_unmeasurable_not_zero(self):
+        perf = _gen()._calculate_performance([_t(50.0, None, None)])
+        assert perf['total_pnl_net'] is None
+        assert perf['net_measurable_n'] == 0 and perf['net_unknown_count'] == 1
+        assert perf['win_rate_net'] is None
 
     def test_empty_trades_has_net_keys(self):
         """空集也必须有净字段 (格式化层/消费者不 KeyError)。"""

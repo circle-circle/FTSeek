@@ -68,6 +68,13 @@ class FakeService:
     def _get_mode_label(self):
         return "SIM"
 
+    def _trd_env(self):
+        from futu import TrdEnv
+        return TrdEnv.REAL if self._is_live() else TrdEnv.SIMULATE
+
+    def _acc_id(self):
+        return 0
+
     def _fetch_dealt_avg_price(self, order_id, trd_env=None, acc_id=None, retries=0, delay=0):
         return 0.0
 
@@ -76,6 +83,11 @@ class FakeService:
 
     def _cancel_broker_order(self, order_id):
         self._broker_ctx.cancel_calls.append(order_id)
+        if self._broker_ctx.cancel_ok:
+            if self._broker_ctx.fill_status == "FILLED_PART":
+                self._broker_ctx.fill_status = "CANCELLED_PART"
+            elif self._broker_ctx.fill_status in ("SUBMITTED", "CANCELLING_ALL", "CANCELLING_PART"):
+                self._broker_ctx.fill_status = "CANCELLED_ALL"
         return self._broker_ctx.cancel_ok
 
     def _record_manual_close(self, **kw):
@@ -112,7 +124,7 @@ def _no_scheduler(monkeypatch):
 
 @pytest.fixture
 def _no_cancel_group(monkeypatch):
-    monkeypatch.setattr(ex, "cancel_order_group", lambda service, symbol: None)
+    monkeypatch.setattr(ex, "cancel_order_group", lambda service, symbol: True)
 
 
 # ── P1-8: 未成交平仓单不写假记录 ───────────────────────────────
@@ -152,10 +164,12 @@ def test_partial_fill_cancel_unconfirmed_is_explicit():
     broker = FakeBrokerCtx(_pos_df(), fill_status="FILLED_PART", fill_qty=40.0, cancel_ok=False)
     svc = FakeService(broker)
     ret = ex.close_position(svc, "US.TEST", reason="test", close_qty=0)
-    assert ret["success"] is True  # 旧契约=已受理，不代表撤余单或全平成功
-    assert ret["execution"]["outcome"] == "partial"
+    assert ret["success"] is False
+    assert ret["execution"]["accepted"] is True
+    assert ret["execution"]["outcome"] == "accepted_pending"
     assert ret["execution"]["remaining_qty"] == 60
     assert ret["execution"]["residual_order_status"] == "cancel_unconfirmed"
+    assert svc.calls["record"] == []
 
 
 def test_post_submit_audit_exception_preserves_accepted_and_marks_unknown(_no_cancel_group):
@@ -219,7 +233,7 @@ def test_p1_8_filled_close_records_dealt_qty():
     assert ret["success"] is True
     assert ret["execution"]["filled_qty"] == 40
     assert ret["execution"]["remaining_qty"] == 60
-    assert ret["execution"]["residual_order_status"] == "cancel_accepted"
+    assert ret["execution"]["residual_order_status"] == "cancelled_terminal"
     assert len(svc.calls["record"]) == 1
     assert svc.calls["record"][0]["quantity"] == 40   # 按实际成交数量记账
     assert svc.calls["mark_manual"] == []             # 部分成交 ≠ 全平, 不改判 manual
@@ -321,12 +335,14 @@ def _mk_live_partial_service(*, fill_qty=30.0, levels=(45.0, 55.0)):
     conn.execute(
         "CREATE TABLE open_positions (symbol TEXT, current_sl REAL, initial_tp REAL, "
         "sl_broker_order_id TEXT, tp_broker_order_id TEXT, thesis TEXT, "
-        "entry_context_json TEXT, entry_time TEXT)"
+        "entry_context_json TEXT, entry_time TEXT, entry_broker_order_id TEXT, "
+        "sl_broker_order_qty INTEGER, tp_broker_order_qty INTEGER, protection_pending INTEGER)"
     )
     if levels is not None:
         conn.execute(
             "INSERT INTO open_positions VALUES "
-            "('US.TEST', ?, ?, 'SL-OLD', 'TP-OLD', 'thesis', '{}', '2026-09-16')",
+            "('US.TEST', ?, ?, 'SL-OLD', 'TP-OLD', 'thesis', '{}', '2026-09-16', "
+            "'PARENT-OLD', 100, 100, 1)",
             levels,
         )
     conn.commit()
@@ -358,7 +374,7 @@ def test_live_partial_close_requires_positive_db_protection_levels():
 
 
 def test_live_partial_close_rebuilds_from_open_positions_levels(monkeypatch):
-    monkeypatch.setattr(ex, "cancel_order_group", lambda service, symbol: None)
+    monkeypatch.setattr(ex, "cancel_order_group", lambda service, symbol: True)
     svc, broker = _mk_live_partial_service(fill_qty=30.0)
     ret = ex.close_position(
         svc, "US.TEST", reason="partial", close_qty=30
@@ -392,6 +408,7 @@ def test_p1_9_cancel_fail_confirmed_cancelled_proceeds(monkeypatch):
 def test_p1_9_cancel_ok_proceeds():
     svc, broker = _mk_modify_service()
     broker.cancel_ok = True
+    broker.fill_status = "CANCELLED_ALL"
     ret = ex.modify_stop_loss(svc, "US.TEST", 44.0)
     assert ret["success"] is True
 

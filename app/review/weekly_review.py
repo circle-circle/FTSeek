@@ -315,9 +315,11 @@ class WeeklyReviewGenerator:
         total_pnl = sum(t.get('realized_pnl', 0) or 0 for t in closed_trades)
         winning = [t for t in closed_trades if (t.get('realized_pnl', 0) or 0) > 0]
 
-        # 净口径 (2026-08-01, DEB-20260730 D1)
-        net_pnls = [(t.get('pnl_net') if t.get('pnl_net') is not None else (t.get('realized_pnl', 0) or 0))
-                    for t in closed_trades]
+        # 净额单一真源：已知净保留；毛费双已知才回算；其余不可测。
+        from app.review.net_basis import resolve_net_pnl
+        resolved_nets = [resolve_net_pnl(t) for t in closed_trades]
+        net_pnls = [p for p in resolved_nets if p is not None]
+        net_unknown_count = len(resolved_nets) - len(net_pnls)
         winning_net = [p for p in net_pnls if p > 0]
 
         return {
@@ -327,13 +329,15 @@ class WeeklyReviewGenerator:
             'total_pnl': round(total_pnl, 2),
             'win_rate': round(len(winning) / len(closed_trades), 4) if closed_trades else 0.0,
             'avg_pnl_per_trade': round(total_pnl / len(closed_trades), 2),
-            'pnl_basis': 'net: COALESCE(pnl_net, realized_pnl) (DEB-20260730 D1)',
+            'pnl_basis': 'net: resolve_net_pnl; 未知不补0、不用毛额顶替',
             'fees_total': round(sum(t.get('fees_est', 0) or 0 for t in closed_trades), 2),
-            'total_pnl_net': round(sum(net_pnls), 2),
+            'total_pnl_net': round(sum(net_pnls), 2) if net_pnls else None,
+            'net_measurable_n': len(net_pnls),
+            'net_unknown_count': net_unknown_count,
             'winning_trades_net': len(winning_net),
-            'win_rate_net': round(len(winning_net) / len(closed_trades), 4) if closed_trades else 0.0,
-            'fake_wins': sum(1 for t, p in zip(closed_trades, net_pnls)
-                             if (t.get('realized_pnl', 0) or 0) > 0 >= p),
+            'win_rate_net': round(len(winning_net) / len(net_pnls), 4) if net_pnls else None,
+            'fake_wins': sum(1 for t, p in zip(closed_trades, resolved_nets)
+                             if p is not None and (t.get('realized_pnl', 0) or 0) > 0 >= p),
         }
     
     def _analyze_strategies(self, trades: List) -> Dict:

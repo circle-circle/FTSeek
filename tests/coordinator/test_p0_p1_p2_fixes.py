@@ -177,14 +177,12 @@ def test_p0_5_order_tracker_gc_stale(tmp_path, monkeypatch):
 
 # ─── P0-6 KILL_SWITCH 原子读 ──────────────────────────────
 def test_p0_6_kill_switch_phantom_empty_safe(tmp_path, monkeypatch):
-    """空文件 / 半写文件 → check_kill_switch 安全返回 False"""
+    """文件明确不存在才放行；空文件无法证明状态 → fail-closed。"""
     monkeypatch.setattr("app.us_pipeline.emergency_interceptor._KILL_SWITCH_FLAG", str(tmp_path / "ks.flag"))
     from app.us_pipeline.emergency_interceptor import check_kill_switch
-    # 文件不存在 → False
     assert not check_kill_switch()
-    # 空文件 → False (P0-6: 防 phantom-empty)
     (tmp_path / "ks.flag").write_text("")
-    assert not check_kill_switch()
+    assert check_kill_switch()
 
 
 # ─── P1-4 per-symbol lock ────────────────────────────────

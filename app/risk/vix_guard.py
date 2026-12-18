@@ -8,6 +8,7 @@ Task #2 (2026-06-17): VIX>28硬拒新仓 + Hysteresis防抖
 """
 import time
 import logging
+import math
 import threading
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,14 @@ class VIXGuard:
         """
         if current_vix is None:
             return True, "vix_data_unavailable"
+        try:
+            if isinstance(current_vix, bool):
+                raise TypeError("bool is not a VIX value")
+            current_vix = float(current_vix)
+        except (TypeError, ValueError):
+            return True, "vix_data_invalid"
+        if not math.isfinite(current_vix) or current_vix <= 0:
+            return True, "vix_data_invalid"
 
         with self._state_lock:
             self._last_vix = current_vix

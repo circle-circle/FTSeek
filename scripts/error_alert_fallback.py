@@ -19,7 +19,7 @@ import argparse
 import json
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -120,6 +120,48 @@ def health(job_id: str, *, now: datetime, db_path: Path = DB_PATH,
     return out
 
 
+def _coverage_start(state: dict):
+    """读取上次完成扫描的右边界，兼容旧 last_run.window 与显式水位。"""
+    import scripts.error_alert as error_alert
+    raw = str(state.get("coverage_until") or "")
+    if not raw:
+        window = str((state.get("last_run") or {}).get("window") or "")
+        if "→" in window:
+            left, right = window.split("→", 1)
+            raw = f"{left[:10]} {right}" if len(right) == 5 else right
+    if raw:
+        try:
+            return datetime.strptime(raw, "%Y-%m-%d %H:%M")
+        except ValueError:
+            pass
+    return None
+
+
+def _run_with_coverage(now: datetime, *, state_path: Path, logs_dir: Path,
+                       dry_run: bool) -> int:
+    """按原15分钟槽补扫到 now；失败槽不越过，下一兜底继续重试。"""
+    import scripts.error_alert as error_alert
+    state = error_alert.load_state(state_path)
+    start = _coverage_start(state)
+    if start is None:
+        return error_alert.run(now=now, state_path=state_path,
+                               logs_dir=logs_dir, dry_run=dry_run)
+
+    # 从上次右边界之后的第一槽开始；当前不足15分钟的尾槽也扫描。
+    next_boundary = start + timedelta(minutes=error_alert.WINDOW_MIN)
+    rc = 0
+    while next_boundary <= now:
+        rc = error_alert.run(now=next_boundary, state_path=state_path,
+                             logs_dir=logs_dir, dry_run=dry_run)
+        if rc != 0:
+            return rc
+        next_boundary += timedelta(minutes=error_alert.WINDOW_MIN)
+    if next_boundary - timedelta(minutes=error_alert.WINDOW_MIN) < now:
+        rc = error_alert.run(now=now, state_path=state_path,
+                             logs_dir=logs_dir, dry_run=dry_run)
+    return rc
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--job-id", required=True)
@@ -127,6 +169,8 @@ def main(argv=None) -> int:
     ap.add_argument("--jobs", default=str(JOBS_PATH))
     ap.add_argument("--max-age-sec", type=int, default=DEFAULT_MAX_AGE_SEC)
     ap.add_argument("--active-max-age-sec", type=int, default=ACTIVE_MAX_AGE_SEC)
+    ap.add_argument("--state", default=None, help="error_alert 扫描水位/冷却状态")
+    ap.add_argument("--logs-dir", default=None, help="业务日志目录")
     ap.add_argument("--dry-run", action="store_true",
                     help="故障模拟仍执行全量扫描，但不推送、不写告警状态")
     args = ap.parse_args(argv)
@@ -149,7 +193,9 @@ def main(argv=None) -> int:
             print(f"[error_alert_fallback] 接管通知失败，仍继续独立扫描: {exc}")
     print(f"[error_alert_fallback] {args.job_id} {state['reason']} → 执行独立扫描")
     import scripts.error_alert as error_alert
-    return error_alert.run(dry_run=args.dry_run)
+    return _run_with_coverage(
+        datetime.now(), state_path=Path(args.state or error_alert.STATE),
+        logs_dir=Path(args.logs_dir or error_alert.LOG_DIR), dry_run=args.dry_run)
 
 
 if __name__ == "__main__":
