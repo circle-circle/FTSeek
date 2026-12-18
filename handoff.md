@@ -10,7 +10,7 @@
 
 | 事项 | 下一机械点 | 当前边界 |
 |---|---|---|
-| 全链优化实施批（DEB-20261218-fulltrace-optimization-implementation） | **16:05已重启激活，MainPID1423928，启动冒烟8/8**；scripts-only 项待自然 tick，REAL 端到端另批 | 用户撤销终态、Kill Switch 三态/最终门、REAL 保护数量/撤单终态、全腿 ACK、EXT 恢复/补录、日K/VIX/期望/周报/告警/备份已落地。功能束1428P/14F（全为HEAD既存）；HEAD 1340P/17F，新增失败0；根目录79P。FCX SHORT34不变、非BOOKED=0、启动err0、Dashboard 8901 listening；真实券商/全仓pytest/异机恢复未验 |
+| 全链优化实施批（DEB-20261218-fulltrace-optimization-implementation） | **f23530e21已进入origin/main；16:05已重启激活，MainPID1423928，启动冒烟8/8**；scripts-only 项待自然 tick，REAL 端到端另批 | 用户撤销终态、Kill Switch 三态/最终门、REAL 保护数量/撤单终态、全腿 ACK、EXT 恢复/补录、日K/VIX/期望/周报/告警/备份已落地。功能束1428P/14F（全为HEAD既存）；HEAD 1340P/17F，新增失败0；根目录79P。FCX SHORT34不变、非BOOKED=0、启动err0、Dashboard 8901 listening；真实券商/全仓pytest/异机恢复未验 |
 | ① EXT RFC-220 前瞻 + M3/C10 + RFC-222 报价龄 | **12-08 cohort 起**；每个工作日 **07:03 CST** record-only 日结；2027-02-28 或样本门到期结算 | **12-12 07:03 自然日结已验**：n=4（research 4/strict 0，3 ET 日），全样本净 −45.5264bps、合计 −$75.61，样本门全 False、verdict=KEEP_SAMPLING；只采证，不自动复活/放大/接实盘；历史补库已裁不做 |
 | ② RFC-188 staged_lock 经济样本 | 每日 06:39 结算；n≥120 或预注册时间分支 | 仪器/首轮自然日结已验收；**12-12 06:39 产物 paired_n=2**、instrument_complete=false、top1_share=93.96%，经济证据未过 |
 | ③ entry-confirm forward（附 C2/SIM_PROBE 仪器） | 等自然样本与两臂覆盖率≥95% | 当前约89%仍INSUFFICIENT；已归因23个confirmed_no_trade+2个真实open、身份冲突0；不降门/不补0 |
@@ -94,7 +94,7 @@
 ## 2026-12-18 · 【用户「重启验证检查」】全链实施批已重启激活，启动冒烟8/8
 
 - **结论**：全链实施批已通过重启与启动健康验收。MainPID **1423928**，active/running、NRestarts=0、ActiveEnterTimestamp=16:05:00 CST；启动冒烟8/8，启动后 error 日志为0。FCX SHORT34股与重启前一致，未结出场意图0。Dashboard socket active/listening（127.0.0.1:8901），主 Dashboard service 空闲退出仍属 socket-activated 设计。
-- **凭据**：重启前仅 FCX 在仓、未结出场0；其他 Agent 文件改动均早于前次启动且已为当前运行版本，没有新增第三方 WIP 被顺带激活。执行 `systemctl restart ftseek-us`＋`PYTHONPATH=. ./venv/bin/python scripts/startup_smoke_check.py --wait 90`，exit=0。未 commit、未 push、未调用真实券商。
+- **凭据**：重启前仅 FCX 在仓、未结出场0；其他 Agent 文件改动均早于前次启动且已为当前运行版本，没有新增第三方 WIP 被顺带激活。执行 `systemctl restart ftseek-us`＋`PYTHONPATH=. ./venv/bin/python scripts/startup_smoke_check.py --wait 90`，exit=0。实现及本记录已提交 **f23530e21** 并推送 `origin/main`，未调用真实券商。
 - **验证**：ConfigValidator/漂移/热重载/SSOT/双臂/退出快循环/入场独立循环/零Traceback全过。只读探针 Kill Switch=RUNNING、VIX NaN→`(True,'vix_data_invalid')`；周报12-24 12:59→上周、13:00→本周、12-25与12-28均映射同一去重周。启动后 `journalctl -p err` 无条目，FCX/非BOOKED复查不变。
 - **未验证/下一步**：scripts-only 自然 tick、新自然竞态、真实券商/REAL激活、全仓pytest、生产全量日志与异机恢复仍未验；不将重启成功等同经济效果或 REAL 验收。
 

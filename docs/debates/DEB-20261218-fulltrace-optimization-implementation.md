@@ -68,4 +68,4 @@
 - 执行 `systemctl restart ftseek-us` 与 `PYTHONPATH=. ./venv/bin/python scripts/startup_smoke_check.py --wait 90`，**8/8通过、exit=0**。
 - 新 MainPID **1423928**，active/running、NRestarts=0；启动后 `journalctl -p err` 无条目。FCX 持仓不变，非 BOOKED=0。Dashboard socket active/listening（127.0.0.1:8901）。
 - 只读运行探针：Kill Switch=`RUNNING`；VIX NaN→`(True,'vix_data_invalid')`；12-24半日市、12-25休市和12-28补偿均得到正确周报窗口并共用去重周。
-- 本记录仅代表代码激活和启动健康，不代表 scripts-only 自然 tick、REAL 券商验收、经济收益、全仓测试或异机恢复已证。未 commit、未 push、未调用真实券商。
+- 本记录仅代表代码激活和启动健康，不代表 scripts-only 自然 tick、REAL 券商验收、经济收益、全仓测试或异机恢复已证。实现及本记录已提交 **f23530e21** 并推送 `origin/main`；未调用真实券商。
