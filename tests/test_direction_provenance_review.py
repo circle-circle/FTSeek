@@ -176,6 +176,55 @@ def test_plan_vs_actual_survives_when_all_plans_entry_confirm_abandoned(monkeypa
     assert provenance["original_direction_unknown"] == 0
 
 
+def test_admission_rejection_is_in_plan_with_original_direction(monkeypatch):
+    generator = DailyReviewGenerator()
+    rivn = {
+        "id": 6047,
+        "symbol": "US.RIVN",
+        "direction": "SKIP",
+        "decision_id": "DA-RIVN",
+        "skip_reason": "admission: PRICE_BELOW_FEE_FLOOR(12.12<17.33)",
+        "executed": 0,
+        "execution_state": "PENDING",
+        "raw_instruction_json": json.dumps({
+            "source": "deep_analysis",
+            "admission": {
+                "verdict": "REJECT", "original_direction": "SELL_SHORT",
+                "reasons": ["PRICE_BELOW_FEE_FLOOR(12.12<17.33)"],
+            },
+        }),
+    }
+
+    def fake_query(sql, params=(), db_path=None):
+        if "raw_instruction_json" in sql:
+            assert "skip_reason LIKE 'admission:%'" in sql
+            return [rivn]
+        if "FROM playbook_instructions" in sql:
+            return [rivn]
+        return []
+
+    monkeypatch.setattr(generator, "_query", fake_query)
+    monkeypatch.setattr(generator, "_load_entry_confirm_directions", lambda date: {})
+    result = generator._get_plan_vs_actual("2026-12-17")
+    provenance = result["direction_provenance"]
+    assert result["planned_targets"] == ["US.RIVN"]
+    assert result["planned_instruction_count"] == 1
+    assert result["missed_opportunities"] == ["US.RIVN"]
+    assert result["execution_rate"] == 0
+    assert provenance["original_sell_short"] == 1
+    assert provenance["other_blocked"] == 1
+    assert provenance["original_direction_unknown"] == 0
+    assert provenance["admission_rejections"] == [{
+        "symbol": "US.RIVN", "original_direction": "SELL_SHORT",
+        "gate_reason": "admission: PRICE_BELOW_FEE_FLOOR(12.12<17.33)",
+        "decision_id": "DA-RIVN",
+    }]
+    detail = result["planned_details"][0]
+    assert detail["original_direction"] == "SELL_SHORT"
+    assert detail["final_direction"] == "SKIP"
+    assert detail["gate_reason"] == "admission: PRICE_BELOW_FEE_FLOOR(12.12<17.33)"
+
+
 def test_direction_provenance_excludes_existing_position_from_execution(monkeypatch):
     generator = DailyReviewGenerator()
     instruction_rows = [
@@ -312,6 +361,11 @@ def test_postmarket_renders_direction_and_overnight_sections(tmp_path):
             "original_direction_unknown_symbols": ["US.ORCL"],
             "ue_da_reverse_challenger_abstain": 1,
             "ue_da_reverse_challenger_abstain_symbols": ["US.TMUS"],
+            "admission_rejections": [{
+                "symbol": "US.RIVN", "original_direction": "SELL_SHORT",
+                "gate_reason": "admission: PRICE_BELOW_FEE_FLOOR(12.12<17.33)",
+                "decision_id": "DA-RIVN",
+            }],
         },
         "overnight_risk": {
             "legacy_exit_count": 2,
@@ -331,6 +385,7 @@ def test_postmarket_renders_direction_and_overnight_sections(tmp_path):
     assert "**原始方向缺失**: 1 (US.ORCL)" in text
     assert "**UE-DA 反向且挑战者弃权**: 1" in text
     assert "(US.TMUS)" in text
+    assert "**准入拒绝**: US.RIVN | SELL_SHORT | admission: PRICE_BELOW_FEE_FLOOR(12.12<17.33)" in text
     assert "## 隔夜遗留仓风险" in text
     assert "**OVERNIGHT_GAP_STOP**: 1 笔" in text
     assert "US.AMD" in text

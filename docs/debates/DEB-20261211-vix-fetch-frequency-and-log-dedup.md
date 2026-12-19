@@ -161,3 +161,33 @@ CBOE 与 FRED,再决定是否把 CBOE 插为日频首选、FRED 留备用。须�
 - FRED 历史全量 vs CBOE parity 未完成(FRED 独立请求 30s 超时);已证最新一点同值,不宣称
   全历史逐日等价。CBOE 真实断供后的 FRED 自然降级尚未发生,已由故障注入契约覆盖。
 - 长期自然窗、多次日更、全仓 12k 与经济收益未验;本批是数据源可靠性/口径修复,不声称策略改善。
+
+## 8. 第十四轮独立复核(2026-12-16):当前运行正常,两项潜伏缺口未修
+
+本轮由非实现者只读复核 `aeae03195`,未改实现/config/env/cron/DB,未重启或提交。
+
+### 8.1 新发现
+
+1. **CBOE 陈旧成功会压住更新的 FRED,§6.2 的 `as_of 不更旧` 尚未由代码实现。**
+   `_fetch_vix_cboe` 只校验日期可解析和收盘为正;`_get_daily_truth_anchor` 对首个非 None 值立即返回,
+   没有观测日新鲜度门,也不与 FRED 比较 as_of。隔离反例令 CBOE 返回
+   `2020-01-02/9.99`、FRED 返回 `2026-12-15/20.0`,实际结果为
+   `value=9.99/as_of=2020-01-02/source=cboe_daily/calls=['cboe']`。因此 CBOE 断更但 HTTP 200
+   时,FRED 备用源不会接管。当前生产不是该状态:缓存已自然更新为
+   `25.40/cboe_daily/as_of=2026-12-15`,10:36 级别随新真值由 NORMAL 变 WARNING;
+   这是潜伏可靠性缺口,不是当前错值证据。建议另批增加 as_of 新鲜度/回退契约及反例。
+2. **共享日频槽不是通用 single-flight。** `_daily_truth_anchor/_daily_truth_retry_at`
+   及 `_last_as_of/_last_daily_truth_source` 没有独立互斥;两个线程同时冷启动调用
+   `_get_daily_truth_anchor`,隔离 Barrier 反例实测 CBOE 被调用 **2 次**。当前
+   `VIXMonitorLoop` 内 `get_vix→_live_estimate` 是顺序调用,故未据此宣称现网重复请求事故;
+   但注释中的「单飞复用」仅对顺序调用成立,并发调用仍可能重复取数并竞争来源/观测日。
+
+### 8.2 验证与边界
+
+- 独立复跑今早两组提交及未提交测量批的 13 个测试文件,合计 **362P/0F**;其中本议题
+  5 个变更测试文件为 **65P**。真实生产只读缓存、09:36:40 后日志与 MainPID1123897 已核,
+  active/running、NRestarts0;重启后未见新 FRED/CBOE 失败、ERROR、CRITICAL 或 Traceback。
+- 全量守卫复跑 **70P/2F**:既存 `except:pass 930→931` 与 config census 3 个未登记死键;
+  两失败输入均不在今早两提交/当前测量批 diff 中,不归因本批,但不得宣称全仓守卫绿。
+- §7.3 的历史全量 parity、真实断供自然降级、长期日更仍未完成;本复核不把这些边界关闭,
+  不建议用单日最新一点一致替代 §6.2 原定的影子/as_of 验收。

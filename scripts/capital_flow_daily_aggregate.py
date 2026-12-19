@@ -16,6 +16,7 @@ capital_flow 日级聚合 (2026-08-22)
 """
 
 import hashlib
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -135,13 +136,30 @@ def aggregate_daily():
     return len(sorted_records)
 
 
+def _replay_input_fingerprint():
+    spec = importlib.util.spec_from_file_location(
+        "capital_flow_replay_inputs", BASE / "scripts" / "capital_flow_replay.py")
+    replay = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(replay)
+    return replay.input_fingerprint()
+
+
 def trigger_replay(source_sha256=None):
-    """原始输入内容变化才重放；显式手工无参调用仍保持每次执行。"""
+    """完整回放输入变化才重放；手工无参调用仍每次执行。"""
+    inputs_sha256 = None
+    if source_sha256:
+        try:
+            inputs_sha256 = _replay_input_fingerprint()
+        except Exception as exc:
+            print(f"[capital_flow] 回放输入指纹读取失败: {exc}", file=sys.stderr)
+            return 1
     if source_sha256 and REPLAY_VERDICT.exists():
         try:
             state = json.loads(REPLAY_STATE.read_text(encoding="utf-8")) if REPLAY_STATE.exists() else {}
-            if state.get("source_sha256") == source_sha256 and state.get("returncode") == 0:
-                print(f"[capital_flow] 原始输入未变化 (sha256={source_sha256[:12]}), 跳过重复回放")
+            if (state.get("source_sha256") == source_sha256
+                    and state.get("replay_inputs_sha256") == inputs_sha256
+                    and state.get("returncode") == 0):
+                print(f"[capital_flow] 完整回放输入未变化 (sha256={inputs_sha256[:12]}), 跳过重复回放")
                 return 0
         except Exception as exc:
             # 状态不可信时重跑，不能把状态文件损坏当成“已验证”。
@@ -163,9 +181,13 @@ def trigger_replay(source_sha256=None):
         return result.returncode or 1
     if source_sha256:
         try:
+            if _replay_input_fingerprint() != inputs_sha256:
+                print("[capital_flow] 回放期间输入已变化，下轮重跑，不记录已完成状态", file=sys.stderr)
+                return 1
             tmp = REPLAY_STATE.with_suffix(".tmp")
             tmp.write_text(json.dumps({
-                "source_sha256": source_sha256, "returncode": 0,
+                "source_sha256": source_sha256,
+                "replay_inputs_sha256": inputs_sha256, "returncode": 0,
                 "recorded_at": datetime.now().isoformat(),
             }, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(REPLAY_STATE)

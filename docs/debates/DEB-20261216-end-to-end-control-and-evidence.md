@@ -190,5 +190,13 @@
 - **entry-confirm 净额并行证据**（`scripts/settle_entry_confirm_forward.py`）：`load_sim_pnl` SELECT 加带 `pnl_net, realized_pnl` 原始列（`net` 仍 COALESCE）；新增 `net_evidence()` 与产物 `net_evidence` 键（`n_net_from_pnl_net/n_net_recomputed_from_gross_minus_fees/n_net_unknown_gross_only/net_used_by_verdict_sum/net_known_parallel_sum/net_unknown_gross_sum`，unknown 不补 0）。真实只读 dry-run（OUT 指向 /tmp）verdict 仍 INSUFFICIENT、treatment coverage 0.877 不变、net_evidence 报 190 行/6 条仅毛额/+$98.82。新增 `tests/test_entry_confirm_net_evidence.py` 4 例；与 deploy/settle 相关回归 **49 passed**。
 - **未做/未验**：日K额度分配策略（需 RFC-226 裁决）；系统开关跨进程、EXT/RTH 最终提交前急停、RESTART 后启动冒烟整合（行为变更须影子）；90 日前 GTC、真实券商/HTTP 未验；全仓 pytest 未跑；未 push；未改历史 6 条账（仍按「不伪造费用」保留 NULL，由并行读数显式披露）。
 
+## 9. 2026-12-18 当前态独立核查：批次1确认有效；全仓守卫仍有后续 EXT 时区回归
+
+- **入库/部署状态勘误**：批次1已提交 `9033c1a74`，当前在 `origin/main`，6 个生产文件、2 个测试文件与本 DEB 自该提交后无相关未提交漂移。§8 已记录 12-16 主服务激活；本节取代 handoff 残留的“未提交/未激活”现状描述，不改写 §7/§8 当时状态。
+- **当前运行态**：主服务 MainPID **1399375**（2026-12-18 11:00:16 CST），active/running、NRestarts=0；现场 `scripts/startup_smoke_check.py`（不带 `--wait`）**8/8、exit=0**。Dashboard service 空闲退出属 socket 设计，`ftseek-dashboard.socket` 为 active/listening（127.0.0.1:8901、enabled），不是故障。`EMERGENCY_CONFIRM_TOKEN` 仅核键存在性仍 False，未调用真实紧急 API。
+- **当前复跑**：控制回执＋G-02＋净额证据定向 **92 passed / 1 skipped**；批次1完整回归 `tests/web_dashboard + kill_switch + critical_alert + W456` **250 passed**。本批 `diff-check/undefined-names/node --check` 均 rc0。
+- **不能称全仓绿**：其余守卫 **62 passed / 4 failed**。`except:pass 930→931` 与配置 3 死键为既存项；新增两条 UTC−4 棘轮来自后续 EXT 提交 `5942fc2de` 的 `tests/test_ext_entry_deb20261217_hardening.py:134`（`timezone(timedelta(hours=-5))`），与批次1文件无关，须由该后续批次单独修正，不得在本确认轮混入代码改动或抬基线。
+- **最终边界**：可确认批次1代码有效、已入库、已部署、当前服务健康；仍未证明真实券商紧急全平端到端结果，90 日以前 GTC 仍不覆盖，真实 HTTP/券商/紧急 API 未调用。生产启用紧急令牌前仍须独立真实能力验收。
+
 
 

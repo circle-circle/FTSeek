@@ -160,6 +160,30 @@ def test_plan_vs_actual_matches_direction_and_reports_unplanned():
     assert plan["direction_mismatch"].value == ["US.C(BUY/SELL_SHORT)"]
 
 
+def test_plan_vs_actual_includes_admission_rejection_but_not_generic_skip():
+    connection = _create_db()
+    connection.execute(
+        "insert into playbook_instructions(date,symbol,direction,skip_reason,raw_instruction_json,decision_id) "
+        "values ('2026-12-17','US.RIVN','SKIP',?,?,'DA-RIVN')",
+        (
+            "admission: PRICE_BELOW_FEE_FLOOR(12.12<17.33)",
+            json.dumps({"source": "deep_analysis", "admission": {
+                "verdict": "REJECT", "original_direction": "SELL_SHORT",
+            }}),
+        ),
+    )
+    connection.execute(
+        "insert into playbook_instructions(date,symbol,direction,skip_reason,decision_id) "
+        "values ('2026-12-17','US.GENERIC','SKIP','ordinary skip','DA-GENERIC')",
+    )
+    plan = build_plan_vs_actual(connection, "2026-12-17")
+    assert plan["planned_count"].value == 1
+    assert plan["instruction_count"].value == 1
+    assert plan["executed_count"].value == 0
+    assert plan["missed_count"].value == 1
+    assert plan["execution_rate"].value == 0.0
+
+
 def test_plan_vs_actual_does_not_borrow_cross_channel_same_symbol_fill():
     connection = _create_db()
     connection.execute(

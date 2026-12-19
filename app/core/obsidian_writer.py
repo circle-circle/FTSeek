@@ -953,6 +953,11 @@ class ObsidianWriter:
                 direction_lines.append(
                     f"- **已有持仓跳过**: {direction_provenance['existing_position_skipped']}"
                 )
+            for rejection in direction_provenance.get('admission_rejections') or []:
+                direction_lines.append(
+                    f"- **准入拒绝**: {rejection.get('symbol')} | "
+                    f"{rejection.get('original_direction')} | {rejection.get('gate_reason')}"
+                )
         direction_block = (
             "\n\n## 方向产出与执行状态\n" + "\n".join(direction_lines)
             if direction_lines else ""

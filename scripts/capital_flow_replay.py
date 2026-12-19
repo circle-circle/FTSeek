@@ -24,6 +24,7 @@ capital_flow 日级信号回放验证 (四关门+安慰剂)
 只读: 零交易路径改动. 输出 data/capital_flow_replay_verdict.json.
 回滚: 删本文件 + verdict json.
 """
+import hashlib
 import json
 import random
 import sqlite3
@@ -83,6 +84,16 @@ def load_events():
         elif large < 0:
             events.append({"symbol": sym, "date": date, "signal": "OUTFLOW", "ret": ret})
     return events
+
+
+def input_fingerprint():
+    for path in (FLOW_DAILY, SNAP_DB):
+        if not path.is_file():
+            raise FileNotFoundError(f"replay input unavailable: {path}")
+    hasher = hashlib.sha256(Path(__file__).read_bytes())
+    hasher.update(json.dumps(load_events(), sort_keys=True, separators=(",", ":"),
+                             allow_nan=False).encode("utf-8"))
+    return hasher.hexdigest()
 
 
 def _group_stats(rets):

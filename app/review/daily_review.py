@@ -861,7 +861,7 @@ class DailyReviewGenerator:
             instructions = self._query(
                 "SELECT id, symbol, direction, decision_id, skip_reason FROM playbook_instructions "
                 "WHERE date = ? AND (direction IN ('BUY','SELL_SHORT') "
-                "OR skip_reason = 'entry_confirm_reversed')",
+                "OR skip_reason = 'entry_confirm_reversed' OR skip_reason LIKE 'admission:%')",
                 (date,)
             )
             planned_symbols = sorted({r['symbol'] for r in instructions})
@@ -971,7 +971,7 @@ class DailyReviewGenerator:
                 "execution_price, skip_reason, decision_id, raw_instruction_json "
                 "FROM playbook_instructions "
                 "WHERE date = ? AND (direction IN ('BUY','SELL_SHORT') "
-                "OR skip_reason = 'entry_confirm_reversed') ORDER BY id",
+                "OR skip_reason = 'entry_confirm_reversed' OR skip_reason LIKE 'admission:%') ORDER BY id",
                 (date,)
             )
             reverse_abstain_symbols = []
@@ -983,6 +983,11 @@ class DailyReviewGenerator:
                 if raw_instruction.get('source') != 'deep_analysis':
                     continue
                 original_direction = row.get('direction')
+                if original_direction not in ('BUY', 'SELL_SHORT'):
+                    # admission 已改写 direction=SKIP 时，原始方向必须读持久化 admission 审计，
+                    # 不能用 UNKNOWN 抹掉；entry-confirm 只作后续回退。
+                    admission = raw_instruction.get('admission') or {}
+                    original_direction = admission.get('original_direction')
                 if original_direction not in ('BUY', 'SELL_SHORT'):
                     confirm = confirm_rows.get(row.get('decision_id') or '', {})
                     original_direction = confirm.get('direction')
@@ -1072,6 +1077,16 @@ class DailyReviewGenerator:
                 'ue_da_reverse_challenger_abstain_symbols': sorted(
                     set(reverse_abstain_symbols)
                 ),
+                'admission_rejections': [
+                    {
+                        'symbol': row['symbol'],
+                        'original_direction': row['original_direction'],
+                        'gate_reason': row['gate_reason'],
+                        'decision_id': row['decision_id'],
+                    }
+                    for row in result['planned_details']
+                    if str(row.get('gate_reason') or '').startswith('admission:')
+                ],
                 'policy': 'record-only; DA direction and execution unchanged',
             }
 

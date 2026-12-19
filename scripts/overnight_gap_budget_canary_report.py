@@ -11,12 +11,13 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
-from datetime import datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Sequence
 from zoneinfo import ZoneInfo
 
 from app.playbook.overnight_gap_budget import load_kline
+from app.utils.holiday_calendar import US_HOLIDAYS, get_holiday_calendar
 
 ROOT = Path(__file__).resolve().parents[1]
 DB = ROOT / "data" / "ftseek_us.db"
@@ -100,6 +101,20 @@ def _next_bar(symbols: Dict[str, Any], symbol: str, after_date: str):
     return None
 
 
+def _next_session_date(day: str) -> str | None:
+    current = date.fromisoformat(day)
+    calendar = get_holiday_calendar()
+    supported_years = {holiday.year for holiday in US_HOLIDAYS}
+    for _ in range(14):
+        current += timedelta(days=1)
+        if current.year not in supported_years:
+            return None
+        # next_trading_day 会在冷缓存查询 API；测量只读既有缓存或离线历表。
+        if not calendar.is_us_holiday(current):
+            return current.isoformat()
+    return None
+
+
 def aggregate(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     known = [r for r in rows if r.get("delta_net") is not None]
     total = sum(r["delta_net"] for r in known)
@@ -132,17 +147,30 @@ def run(db_path: Path, kline_path: Path) -> Dict[str, Any]:
     rows = []
     pending = []
     excluded = []
+    trade_outcomes = []
     for trade in trades:
         try:
             meta = json.loads(trade["metadata_json"] or "{}")
         except ValueError:
             continue
         state = meta.get("overnight_gap_budget_canary") or {}
+        events = state.get("events") or []
+        if not events:
+            continue
+        closed = bool(trade["exit_time"])
+        trade_outcomes.append({
+            "trade_id": trade["id"], "symbol": trade["symbol"], "closed": closed,
+            "exit_reason": trade["exit_reason"], "exit_time": trade["exit_time"],
+            "realized_pnl": trade["realized_pnl"] if closed else None,
+            "pnl_net": trade["pnl_net"] if closed else None,
+            "partial_reductions_combined": (meta.get("exit_telemetry") or {}).get(
+                "partial_reductions_combined"),
+        })
         # F1-b（2026-12-10 修尺子）：当日即平（exit ET 日 == 减仓 ET 日）⇒ 该仓从未持有到
         # 次日开盘，隔夜跳空反事实（next_open）对其无意义。机械按 exit_time 日期判定，
         # 不解析 thesis；单列排除（不静默丢弃），不再混入隔夜经济样本。仍持仓/次日退出者照常。
         exit_day, exit_clock = _exit_date_and_clock(trade["exit_time"])
-        for event in state.get("events") or []:
+        for event in events:
             day = str(event.get("date_et") or "")
             if exit_day and day and exit_day == day:
                 # F1-a 前置测量 (DEB-20261209 §20 → DEB-20261208 §10.10): 冗余减仓腿
@@ -200,9 +228,13 @@ def run(db_path: Path, kline_path: Path) -> Dict[str, Any]:
             if bar is None:
                 pending.append({"trade_id": trade["id"], "date_et": day})
                 continue
+            expected = _next_session_date(day)
             row = {"trade_id": trade["id"], "symbol": trade["symbol"],
-                   "date_et": day, **settle_event(event, trade["direction"],
-                                                str(bar["time"])[:10], float(bar["open"]))}
+                   "date_et": day, "expected_next_session": expected,
+                   "next_session_match": (str(bar["time"])[:10] == expected
+                                          if expected is not None else None),
+                   **settle_event(event, trade["direction"],
+                                  str(bar["time"])[:10], float(bar["open"]))}
             rows.append(row)
     return {
         "schema": "overnight_gap_budget_sim_canary_report.v1",
@@ -210,11 +242,23 @@ def run(db_path: Path, kline_path: Path) -> Dict[str, Any]:
         "mode": "read_only_no_reentry",
         "events": rows, "pending": pending,
         "intraday_exit_excluded": excluded, "aggregate": aggregate(rows),
+        "trade_outcomes": trade_outcomes,
+        "measurement_coverage": {
+            "position_nights": len({(r["trade_id"], r["date_et"]) for r in rows}),
+            "et_days": len({r["date_et"] for r in rows}),
+            "known_delta_net": sum(r["delta_net"] is not None for r in rows),
+            "next_session_matched": sum(r["next_session_match"] is True for r in rows),
+            "next_session_mismatch": sum(r["next_session_match"] is False for r in rows),
+            "calendar_unknown": sum(r["next_session_match"] is None for r in rows),
+            "calendar_basis": "ssot_read_only_cache_or_offline_holidays",
+        },
         "interpretation_guard": (
             "单夜反事实：实际 remaining vs 当晚不减少；无次日回补。成本仅真实减仓退出腿费用+滑点。"
             "当日即平（exit ET 日==减仓 ET 日）仓位从未隔夜，已单列 intraday_exit_excluded、不入隔夜样本。"
             "次日开盘前已退（精确 exit 时刻 < 09:30 ET）同样单列；date-only 不猜，仍按原口径结算。"
-            "这不是全持有路径的因果证明；最终合并交易净额仍须另看 trade_records 前瞻 cohort。"
+            "next_session_match 仅作日K缺口诊断，不改原样本/聚合；False/未知不能当合格次日证据。"
+            "这不是全持有路径的因果证明；trade_outcomes 每交易仅列一次原账本已平仓合并值，"
+            "未平仓最终净额/缺失值均为未知；不得再加减仓事件净额，也不得与单夜反事实相加。"
         ),
     }
 
