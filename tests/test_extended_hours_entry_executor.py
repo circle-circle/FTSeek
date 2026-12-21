@@ -890,7 +890,9 @@ def test_state_is_atomic_and_unreadable_state_fails_closed(
         executor._load_state()
 
 
-def test_state_lock_detects_concurrent_executor(isolated_state):
+def test_state_lock_detects_concurrent_executor(isolated_state, monkeypatch):
+    # Bounded baseline wait: keep the concurrent-detection contract non-hanging.
+    monkeypatch.setattr(executor, "STATE_LOCK_WAIT_SEC", 0.01)
     with executor.LOCK.open("a+") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         with executor._state_lock() as locked:

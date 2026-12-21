@@ -4920,6 +4920,11 @@ REGISTRY: list[ShadowItem] = [
               "M3 入场追价 bps 专用落库单独批。env 供给恢复 EXT_RESEARCH_ARM_UNTIL+EXT_RESEARCH_SOURCE_UNTIL="
               "2027-02-28 (新死线不延长旧 11-13 窗), timed 窗起点>=12-08。"
               "2026-12-11 整改：系统 cron 07:03 CST 工作日日结，见 CONTROL-LOOP-LEDGER §16；"
+              "2026-12-21 EXT-X1 增量 SIM 并入本①槽（用户裁「继续，并完成重启，commit和push」）："
+              "独立 experiment_arm=EXT_X1、日增2/额外在仓2、基线配额排除 X1，证据侧车 "
+              "data/shadow/sim_expansion_latest.json；X1 与原 research_momentum 分报，**不得混入 RFC-220 "
+              "毕业样本/判据或用作放大证明**，升档须覆盖≥95%+基线零挤占+用户另裁。"
+              "回滚: 注释 X1 两条 cron，存量仓由原退出链管理；"
               "回滚: 删本条目 + env 死线改回 + 产物留档。",
     ),
     ShadowItem(

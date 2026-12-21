@@ -37,6 +37,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -67,6 +68,35 @@ MAX_OPEN = int(os.getenv("EXT_ENTRY_MAX_OPEN", str(MAX_PER_DAY)))
 MAX_OPEN_NOTIONAL_USD = float(
     os.getenv("EXT_ENTRY_MAX_OPEN_NOTIONAL_USD", str(POSITION_USD * MAX_OPEN))
 )
+# DEB-20261218 §10 (2026-12-21 用户裁 SIM 扩样): 仅 cron 显式指定 EXT_X1 时
+# 开启追加研究臂。基线进程缺省 BASELINE；配额常数预注册冻结，禁止看结果调档。
+EXECUTION_ARM = os.getenv("EXT_ENTRY_EXECUTION_ARM", "BASELINE").strip().upper()
+VALID_EXECUTION_ARMS = {"BASELINE", "EXT_X1"}
+X1_MODE = EXECUTION_ARM == "EXT_X1"
+X1_MAX_NEW_PER_DAY = 2
+X1_MAX_OPEN_EXTRA = 2
+STATE_LOCK_WAIT_SEC = 240.0
+
+
+def _experiment_arm():
+    return EXECUTION_ARM if X1_MODE else None
+
+
+def _daily_new_limit():
+    return MAX_PER_DAY + (X1_MAX_NEW_PER_DAY if X1_MODE else 0)
+
+
+def _premarket_new_limit(baseline_limit):
+    return baseline_limit + (X1_MAX_NEW_PER_DAY if X1_MODE else 0)
+
+
+def _max_open_limit():
+    return MAX_OPEN + (X1_MAX_OPEN_EXTRA if X1_MODE else 0)
+
+
+def _max_open_notional_limit():
+    return MAX_OPEN_NOTIONAL_USD + (X1_MAX_OPEN_EXTRA * POSITION_USD if X1_MODE else 0)
+
 # ↑ 盘前+盘后**合计**每日新仓上限. 2026-09-17 用户裁: 2 → 5 (原话"配额可以提升到5，再观察").
 #   动机: 延长时段机会面比预期宽(官方榜 top50), 2 笔在盘前窗早段就被用尽 ⇒ 当晚真催化票开不出来;
 #   叠加同日上线的价格下限闸($5 挡仙股)后, 单笔噪声风险已降, 放宽数量换取样本速度。
@@ -1305,11 +1335,19 @@ def _state_lock(state_path=None):
     lock_path = (state_path or STATE).with_suffix(".lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+") as handle:
-        try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            yield False
-            return
+        # Both arms use LOCK_NB to avoid same-process deadlock. Baseline retries
+        # only until a bounded deadline; X1 always yields immediately.
+        deadline = time.monotonic() + STATE_LOCK_WAIT_SEC
+        while True:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if X1_MODE or remaining <= 0:
+                    yield False
+                    return
+                time.sleep(min(0.25, remaining))
         try:
             yield True
         finally:
@@ -1414,6 +1452,8 @@ def _push_filled(symbol, fqty, fpx, plan_px, session, earn, chg, vol, rec, pos_i
         extra_lines = [f"🆔 延长时段持仓: {pos_id}"]
         if is_research:
             extra_lines.insert(0, "🧪 研究臂·非财报动量 (SIM 样本, 不入严格臂台账)")
+        if X1_MODE:
+            extra_lines.insert(0, "🧪 EXT-X1 增量 SIM (独立配额, 不与基线混算)")
         # 方向文案跟实际 side 走 (2026-10-01 [hotfix]): 原硬编码 "BUY" ⇒ ETH 首笔空单
         #   (ACN 10/1, 券商 SELL/持仓 -23 股/DB SHORT 三源一致) 推送却显示"买入/做多"。
         #   rec["side"] ∈ {"LONG","SHORT"} (_execute 构造 rec 时必带); 缺失回退 "BUY" = 原字面行为。
@@ -1544,10 +1584,11 @@ def _rebuild_opened_today_from_ledger(state, today):
         conn = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=30)
         try:
             rows = conn.execute(
-                "SELECT id,futu_order_id,entry_time,entry_session FROM trade_records "
+                "SELECT id,futu_order_id,entry_time,entry_session,metadata_json FROM trade_records "
                 "WHERE owner_strategy='extended_hours_entry' "
-                "AND COALESCE(NULLIF(substr(entry_time,1,10),''),trade_date)=?",
-                (today,),
+                "AND COALESCE(NULLIF(substr(entry_time,1,10),''),trade_date)=? "
+                "AND (? = 1 OR COALESCE(json_extract(metadata_json,'$.experiment_arm'),'') <> 'EXT_X1')",
+                (today, 1 if X1_MODE else 0),
             ).fetchall()
         finally:
             conn.close()
@@ -1555,7 +1596,7 @@ def _rebuild_opened_today_from_ledger(state, today):
         raise RuntimeError(f"ext daily quota rebuild failed: {exc}") from exc
 
     by_session = {}
-    for trade_id, order_id, entry_time, entry_session in rows:
+    for trade_id, order_id, entry_time, entry_session, _metadata_json in rows:
         session = entry_session or _order_session(
             {"create_time": entry_time}, fallback_session="unknown")
         identity = str(order_id or f"legacy-trade-{trade_id}")
@@ -1566,6 +1607,26 @@ def _rebuild_opened_today_from_ledger(state, today):
     }
     return state["opened_today"]
 
+
+def _x1_opened_today_count(today):
+    """独立 X1 日增量计数；基线未开满也不能借此超过 2 笔。"""
+    if not X1_MODE:
+        return 0
+    try:
+        conn = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=30)
+        try:
+            rows = conn.execute(
+                "SELECT id,futu_order_id FROM trade_records "
+                "WHERE owner_strategy='extended_hours_entry' "
+                "AND COALESCE(NULLIF(substr(entry_time,1,10),''),trade_date)=? "
+                "AND COALESCE(json_extract(metadata_json,'$.experiment_arm'),'')='EXT_X1'",
+                (today,),
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:
+        raise RuntimeError(f"x1 daily quota rebuild failed: {exc}") from exc
+    return len({str(order_id or f"legacy-trade-{trade_id}") for trade_id, order_id in rows})
 
 def prefilter_verdicts(change_pct, price, volume):
     """入口预筛影子用的**纯函数**判定 (无副作用, 便于测试)。
@@ -2476,6 +2537,7 @@ def _research_pass_dry(pool, session, today, qctx, counts, results, pretrade_rej
 def _research_pass_real(
     pool, session, today, qctx, state, attempts, opened_today, day_key,
     total_today, session_today, premarket_limit, results, pretrade_rejects, counts,
+    x1_opened=0,
 ):
     """研究臂真单通道: 严格臂循环收口后跑, 只吃剩余配额 (纪律①)。
 
@@ -2489,7 +2551,10 @@ def _research_pass_real(
     except Exception:
         held = set()
     for item in pool:
-        if total_today >= MAX_PER_DAY or (
+        if X1_MODE and x1_opened >= X1_MAX_NEW_PER_DAY:
+            counts["x1_daily_limit"] = counts.get("x1_daily_limit", 0) + 1
+            break
+        if total_today >= _daily_new_limit() or (
             session == "premarket" and session_today >= premarket_limit
         ):
             break
@@ -2533,6 +2598,7 @@ def _research_pass_real(
             "trade_date": today, "gate_mode": RESEARCH_GATE_MODE,
             "research_source": source,
             "reserved_at": reserved_at,
+            **({"experiment_arm": EXECUTION_ARM} if X1_MODE else {}),
             "decision_snapshot": {
                 "decision_id": f"EXT-{today}-{symbol}-{session}",
                 "decision_time": reserved_at, "session": session,
@@ -2541,6 +2607,7 @@ def _research_pass_real(
                 "grade": grade, "structure": structure,
                 "gate_mode": RESEARCH_GATE_MODE, "research_source": source,
                 "late_premarket": _is_late_premarket(session),
+                **({"experiment_arm": EXECUTION_ARM} if X1_MODE else {}),
             },
         }
         _save_state(state)
@@ -2551,6 +2618,7 @@ def _research_pass_real(
             "late_premarket": _is_late_premarket(session),
             "surprise_pct": None, "period": None,
             "period_age_days": None, "report_date": None, "report_phase": None,
+            **({"experiment_arm": EXECUTION_ARM} if X1_MODE else {}),
         }
         throttle_backoff = False
         try:
@@ -2586,6 +2654,8 @@ def _research_pass_real(
         result["session"] = session
         result["gate_mode"] = RESEARCH_GATE_MODE
         result["research_source"] = source
+        if X1_MODE:
+            result["experiment_arm"] = EXECUTION_ARM
         result["late_premarket"] = _is_late_premarket(session)
         if _release_sim_presend_attempt(state, attempts, attempt_key, result, results):
             continue
@@ -2595,6 +2665,7 @@ def _research_pass_real(
             "gate_mode": RESEARCH_GATE_MODE,
             "research_source": source,
             "late_premarket": result["late_premarket"],
+            **({"experiment_arm": EXECUTION_ARM} if X1_MODE else {}),
             "order_id": result.get("buy_order_id"),
             "stop_order_id": result.get("stop_order_id"),
             "filled_qty": result.get("filled_qty"),
@@ -2606,6 +2677,7 @@ def _research_pass_real(
         if result.get("ok"):
             total_today += 1
             session_today += 1
+            x1_opened += int(X1_MODE)
             opened_today[day_key] = session_today
         _save_state(state)
         if throttle_backoff:
@@ -2956,12 +3028,25 @@ def _extended_open_exposure():
     """Count/notional owned by the extended-hours entry strategy only."""
     try:
         conn = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=30)
-        rows = conn.execute(
-            "SELECT symbol, size, avg_entry_price FROM open_positions "
-            "WHERE size != 0 AND (owner_strategy='extended_hours_entry' "
-            "OR strategy_id='extended_hours_entry' OR position_id LIKE 'EXT-%') "
-            "ORDER BY symbol"
-        ).fetchall()
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(open_positions)")}
+        if "metadata_json" not in columns:
+            if X1_MODE:
+                raise RuntimeError("open_positions metadata_json missing: cannot isolate X1")
+            rows = conn.execute(
+                "SELECT symbol, size, avg_entry_price FROM open_positions "
+                "WHERE size != 0 AND (owner_strategy='extended_hours_entry' "
+                "OR strategy_id='extended_hours_entry' OR position_id LIKE 'EXT-%') "
+                "ORDER BY symbol"
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT symbol, size, avg_entry_price FROM open_positions "
+                "WHERE size != 0 AND (owner_strategy='extended_hours_entry' "
+                "OR strategy_id='extended_hours_entry' OR position_id LIKE 'EXT-%') "
+                "AND (? = 1 OR COALESCE(json_extract(metadata_json,'$.experiment_arm'),'') <> 'EXT_X1') "
+                "ORDER BY symbol",
+                (1 if X1_MODE else 0,),
+            ).fetchall()
         conn.close()
     except Exception as exc:
         raise RuntimeError(f"extended open_positions read failed, refusing entry: {exc}") from exc
@@ -2978,20 +3063,20 @@ def _extended_open_exposure():
 
 def _open_exposure_gate():
     rows, exposure = _extended_open_exposure()
-    if len(rows) >= MAX_OPEN:
+    if len(rows) >= _max_open_limit():
         return {
             "skip": "ext_open_position_limit",
             "open_positions": len(rows),
-            "limit": MAX_OPEN,
+            "limit": _max_open_limit(),
         }
     if exposure is None:
         return {"skip": "ext_open_notional_unavailable", "open_positions": len(rows)}
-    if exposure + POSITION_USD > MAX_OPEN_NOTIONAL_USD:
+    if exposure + POSITION_USD > _max_open_notional_limit():
         return {
             "skip": "ext_open_notional_limit",
             "open_notional_usd": round(exposure, 2),
             "next_position_usd": POSITION_USD,
-            "limit_usd": MAX_OPEN_NOTIONAL_USD,
+            "limit_usd": _max_open_notional_limit(),
         }
     return None
 
@@ -3231,6 +3316,7 @@ def _reconcile_broker_entry_orders(
                 prior_move=_prior_move_context(row["symbol"], today or _today_et()),
                 entry_time=entry_time,
                 entry_time_source=entry_time_source,
+                experiment_arm=snapshot.get("experiment_arm"),
             )
             # 首批A: 新写成功与既有记录分支同口径落 attempt 审计态 (此前新写路径
             #   不落 status, 与 :2536/:4145 正常路径及上方 opened 分支不一致).
@@ -3739,6 +3825,10 @@ def collect(session, dry=False):
     """扫描事件驱动开仓信号；当前 SIM 无券商 STOP 时 fail-closed。"""
     if session not in SESSION_WINDOWS:
         return [{"ok": False, "skip": "invalid_session"}]
+    if EXECUTION_ARM not in VALID_EXECUTION_ARMS:
+        return [{"ok": False, "skip": "invalid_execution_arm", "execution_arm": EXECUTION_ARM}]
+    if X1_MODE and not _mode().is_simulate:
+        return [{"ok": False, "skip": "x1_sim_only"}]
     # RFC-218 §20: 半日市盘后分歧影子 (record-only, 仅提前收盘日分歧区间写盘;
     #   守卫 OFF 时下方判定逐字节旧行为)。写盘失败绝不上抛交易路径。
     if session == "afterhours":
@@ -4048,7 +4138,14 @@ def collect(session, dry=False):
         day_key = f"{today}:{session}"
         total_today = _opened_today_total(opened_today, today)
         session_today = int(opened_today.get(day_key, 0) or 0)
-        if total_today >= MAX_PER_DAY:
+        try:
+            x1_opened = _x1_opened_today_count(today)
+        except RuntimeError as exc:
+            return [{"skip": "x1_quota_rebuild_failed", "error": str(exc)[:200]}]
+        if X1_MODE and x1_opened >= X1_MAX_NEW_PER_DAY:
+            return [{"skip": "x1_daily_limit", "x1_opened": x1_opened,
+                     "limit": X1_MAX_NEW_PER_DAY}]
+        if total_today >= _daily_new_limit():
             return [{"skip": "daily_limit", "total_today": total_today}]
         # P1-4: 保留额度条件化 — 当日日历无盘后相位财报时, 盘前可用满全天额度。
         premarket_limit = PREMARKET_MAX_PER_DAY
@@ -4057,6 +4154,7 @@ def collect(session, dry=False):
             reserved_for_afterhours = _afterhours_earnings_expected()
             if not reserved_for_afterhours:
                 premarket_limit = MAX_PER_DAY
+        premarket_limit = _premarket_new_limit(premarket_limit)
         if session == "premarket" and session_today >= premarket_limit:
             return [{
                 "skip": "premarket_session_limit",
@@ -4268,6 +4366,10 @@ def collect(session, dry=False):
                         "stage": "final_qty_recheck",
                     })
                     continue
+                if X1_MODE:
+                    # X1 只扩研究臂；严格臂候选完成原有观测后不得在本进程提交。
+                    counts["x1_strict_suppressed"] = counts.get("x1_strict_suppressed", 0) + 1
+                    continue
                 counts["ordered"] = counts.get("ordered", 0) + 1
                 reserved_at = datetime.utcnow().isoformat() + "Z"
                 attempts[attempt_key] = {
@@ -4325,7 +4427,7 @@ def collect(session, dry=False):
                 #   避免余下候选逐单空耗券商订单查询额度 (RFC-191 限频)。
                 if result.get("skip") in _OPEN_EXPOSURE_SKIPS:
                     break
-                if total_today >= MAX_PER_DAY or (
+                if total_today >= _daily_new_limit() or (
                     session == "premarket" and session_today >= premarket_limit
                 ):
                     break
@@ -4347,6 +4449,7 @@ def collect(session, dry=False):
                     research_pool, session, today, quote_cache, state, attempts,
                     opened_today, day_key, total_today, session_today,
                     premarket_limit, results, pretrade_rejects, counts,
+                    x1_opened=x1_opened,
                 )
             counts["earnings_phase"] = (
                 earnings_reason_counts.get("calendar_phase_mismatch", 0)
@@ -4431,6 +4534,7 @@ def _ext_entry_risk_shadow(symbol, qty, entry_px, session, side, decision_id, in
             "da_available": da_available, "da_direction": da_direction,
             "direction_conflict": bool(da_available and da_direction and da_direction != ext_dir),
             "decision_id": decision_id or None,
+            **({"experiment_arm": EXECUTION_ARM} if X1_MODE else {}),
         }
         out = Path(SHADOW_DIR) / "ext_entry_risk_shadow.jsonl"
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -4446,6 +4550,7 @@ def _write_open_position(
     buy_order_id="", position_usd=None, grade="B", structure=None,
     gate_mode="strict", side="LONG", decision_id="", admission_meta=None,
     prior_move=None, entry_time=None, entry_time_source=None,
+    experiment_arm="__USE_PROCESS_ARM__",
 ):
     """成交后写 open_positions + trade_records (盘中监控读 trade_records.metadata_json.stop_loss).
     返回 position_id. 幂等且不覆盖既有仓位.
@@ -4475,6 +4580,11 @@ def _write_open_position(
         if decision_px and entry_px and float(decision_px) > 0 and float(entry_px) > 0:
             raw_bps = (float(entry_px) - float(decision_px)) / float(decision_px) * 10000.0
             execution_meta["slippage_bps"] = round(-raw_bps if side == "SHORT" else raw_bps, 2)
+        resolved_experiment_arm = (
+            _experiment_arm() if experiment_arm == "__USE_PROCESS_ARM__" else experiment_arm
+        )
+        if resolved_experiment_arm not in (None, "EXT_X1"):
+            raise ValueError(f"invalid experiment arm: {resolved_experiment_arm}")
         meta = json.dumps({"session": session, "decision_px": decision_px,
                            "position_id": pos_id, "entry_order_id": buy_order_id,
                            "direction": side,
@@ -4487,6 +4597,8 @@ def _write_open_position(
                            "ext_turnover_usd": float(entry_px or 0) * float(vol or 0),
                            "entry_grade": grade,
                            "gate_mode": gate_mode,
+                           **({"experiment_arm": resolved_experiment_arm}
+                              if resolved_experiment_arm else {}),
                            "prior_move": prior_move,   # RFC-194 只记不判
                            "research_source": (earn or {}).get("research_source"),
                            "late_premarket": (earn or {}).get("late_premarket"),
@@ -4589,7 +4701,8 @@ def _execute(
         # 只拦新仓; 落一条审计让 S0 在暂停期也能看到「本会被拦的是谁」(严格臂候选不在研究漏斗里)。
         rec = {"ok": False, "skip": "afterhours_new_entry_paused", "symbol": symbol,
                "session": session, "side": side, "gate_mode": gate_mode,
-               "qty": qty, "price": price, "decision_id": f"EXT-{_today_et()}-{symbol}-afterhours"}
+               "qty": qty, "price": price, "decision_id": f"EXT-{_today_et()}-{symbol}-afterhours",
+               **({"experiment_arm": EXECUTION_ARM} if X1_MODE else {})}
         _audit(rec)
         return rec
     from app.risk.sim_entry_budget import sim_entry_account_guard, defer
@@ -4613,6 +4726,10 @@ def _execute_account_locked(
     gate_mode (2026-09-22 研究臂): "strict"=财报门严格臂(默认, 缺省不打标即严格臂);
     "research_momentum"=SIM 研究臂 — 随 rec 落审计、随 metadata_json 落仓/交易记录 (样本永不混算)."""
     acc_id = _mode().account_id()
+    if EXECUTION_ARM not in VALID_EXECUTION_ARMS:
+        return {"ok": False, "skip": "invalid_execution_arm", "execution_arm": EXECUTION_ARM}
+    if X1_MODE and not _mode().is_simulate:
+        return {"ok": False, "skip": "x1_sim_only"}
     # 2026-09-18: 测试占位标的 (TEST/US.TEST/*.TEST) 在**源头**挡掉 —— 它们只可能来自单测 artifact 或
     #   券商账户里的报废测试单 (如 US.TEST order 8185070), 不是真候选股; 且不推告警(见下)。
     if is_test_symbol(symbol):
@@ -4631,7 +4748,8 @@ def _execute_account_locked(
     rec = {"symbol": symbol, "qty": qty, "price": price, "session": session, "side": side,
            "change_pct": round(chg, 2), "volume": vol, "earnings": earn,
            "position_usd": requested_position_usd, "entry_grade": grade,
-           "entry_structure": structure, "gate_mode": gate_mode}
+           "entry_structure": structure, "gate_mode": gate_mode,
+           **({"experiment_arm": EXECUTION_ARM} if X1_MODE else {})}
     from futu import TrdSide, OrderType, TrdEnv, TimeInForce, Session, RET_OK
     tctx = _open_trade_context()
     try:

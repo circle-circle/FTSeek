@@ -11,6 +11,7 @@
 | 事项 | 下一机械点 | 当前边界 |
 |---|---|---|
 | 全链优化实施批（DEB-20261218-fulltrace-optimization-implementation） | **f23530e21已进入origin/main；16:05已重启激活，MainPID1423928，启动冒烟8/8**；scripts-only 项待自然 tick，REAL 端到端另批 | 用户撤销终态、Kill Switch 三态/最终门、REAL 保护数量/撤单终态、全腿 ACK、EXT 恢复/补录、日K/VIX/期望/周报/告警/备份已落地。功能束1428P/14F（全为HEAD既存）；HEAD 1340P/17F，新增失败0；根目录79P。FCX SHORT34不变、非BOOKED=0、启动err0、Dashboard 8901 listening；真实券商/全仓pytest/异机恢复未验 |
+| DA/EXT SIM 扩样与证据链（DEB-20261218-win-small-loss-large-offline-replay §9–§10；复用①③④，不新增槽） | **X1 两条错峰 cron＋日结已安装，待主服务重启/启动冒烟与首个自然 EXT tick**；下一机械点＝commit/push 后核 X1 身份、基线零挤占及每日归档 | 基线参数不变；X1 仅研究臂、日增2/额外在仓2，基线账本/在仓排除 X1；基线等待锁、X1 timeout240 让位；报价/深度/点差/漂移/费用/身份等硬门不放宽；拒绝候选走③反事实；REAL不变。日报同日 vN 归档＋原子 latest |
 | ① EXT RFC-220 前瞻 + M3/C10 + RFC-222 报价龄 | **12-08 cohort 起**；每个工作日 **07:03 CST** record-only 日结；2027-02-28 或样本门到期结算 | **12-12 07:03 自然日结已验**：n=4（research 4/strict 0，3 ET 日），全样本净 −45.5264bps、合计 −$75.61，样本门全 False、verdict=KEEP_SAMPLING；只采证，不自动复活/放大/接实盘；历史补库已裁不做 |
 | ② RFC-188 staged_lock 经济样本 | 每日 06:39 结算；n≥120 或预注册时间分支 | 仪器/首轮自然日结已验收；**12-12 06:39 产物 paired_n=2**、instrument_complete=false、top1_share=93.96%，经济证据未过 |
 | ③ entry-confirm forward（附 C2/SIM_PROBE 仪器） | 等自然样本与两臂覆盖率≥95% | 当前约89%仍INSUFFICIENT；已归因23个confirmed_no_trade+2个真实open、身份冲突0；不降门/不补0 |
@@ -1131,3 +1132,34 @@
 - **凭据**：生产改动 main＋5 app 文件（含新 daily_kline_shared.py）＋相关测试；详见 `docs/debates/DEB-20261130-blackout-dailyk-gc-root-review.md` 实施补记。由本提交入库，`git show --stat HEAD` 可核；未 push。最终 MainPID=531353，持仓 BABA/META/TSLA 在重启前后 symbol/decision_id/entry_time 不变。
 - **验证**：相关回归 **569 passed**；动态 ET 边界套件 57/57；棘轮 39P/2F（仍仅既有 except 897→901/pipeline 3700→3793）。00:47 与 01:06 两次 `systemctl restart ftseek-us`＋startup_smoke 均 **7/7**。01:06 日志实证 743 只 shared=True＋mtime、预热线程、SPY MA200 一次缓存、启动段零 Traceback/CRITICAL。
 - **未验证/下一步**：未跑全仓全量 pytest；下一自然 09:30 核 router_quote、无 full-context timeout/busy、同 mtime 不重复水合、SPY/VIX 无逐票风暴。纯 quote 网络故障仍可有设计内 timeout，不宣称绝对零异常。回滚与验收清单见 DEB。**最后更新：2026-12-01。**
+
+## 2026-12-21 · 【用户「继续，并完成重启，commit和push」】SIM 扩样实施完成，待重启/提交
+
+- **结论**：EXT-X1 已按 §10 实现独立增量 SIM：仅研究臂、日增2/额外在仓2，基线账本重建与在仓帽排除 X1，attempt 去重、严格臂禁提交、非法 arm/非 SIM fail-close。恢复标签随原订单快照，基线等待锁、X1 timeout240 让位。DA 经查无日帽供给瓶颈，本批只扩全 assignment 证据，不伪造 DA 订单。日报按日 vN 归档＋原子 latest，ET20:08 日结。当前 X1 成交/在仓均0，未人为下单验收。
+- **凭据**：`extended_hours_entry_executor.py`、新 `sim_expansion_report.py`、新离线回放三脚本、5 个新测试文件、`shadow_registry.py`、`CONTROL-LOOP-LEDGER.md`、DEB §10、本交接。两条 X1 cron＋一条日结 cron 已安装；备份 `data/crontab.backup.20261221_sim_x1_pre.txt`。日报已生成 `2026-12-21.json` 与 `_v2.json`，latest 已刷新。未 commit/push，待重启。
+- **验证**：新 X1/日报 **26P**；EXT 相邻 **155P/9F**（9F 已在干净 HEAD 逐条复现）；同名完整 `test_extended_hours_entry_executor.py` **49P/4F**（HEAD 45P/8F，当前4F均在HEAD失败集合内）；合并证据 **741P**（`/tmp/sim_x1_expansion_evidence_tests_commit.log`）；棘轮 **74P/3F**（`/tmp/sim_x1_expansion_ratchets_ship.log`，UTC−5×2＋except:pass 930→933，均为他批既存）。控制环34P、日报真实生成 DA=0/EXT_X1=0、静态编译/undefined-names通过。
+- **未验证/下一步**：独立复核3项边界问题及锁死阻断已修并补反例，复审 **No remaining blockers**；待重启冒烟与首个自然 EXT tick；X1 真实成交/收益尚未产生。升4笔不在本批，REAL不变。
+
+
+## 2026-12-21 · 【用户裁决】DA/EXT SIM 基线不停新，扩大交易机会与证据链
+
+- **结论**：撤回此前“DA 停新”建议。DA/EXT 均为模拟交易，用户明确不停新并持续增加机会；后续采用原基线不动＋独立增量 SIM＋拒绝候选反事实对照，扩大有效独立样本而非放宽安全/数据质量门。
+- **凭据**：新 DEB `docs/debates/DEB-20261218-win-small-loss-large-offline-replay.md` §9＋A 队列。DA-X1 复用④、EXT-X1 复用①、拒绝候选复用③，不新增第六实验槽。建议每臂每日 2 笔增量起，覆盖≥95%且基线零挤占才升 4 笔；数值仍须实施前预注册冻结，当前未改代码/交易行为。
+- **验证**：本轮仅治理落档；`git diff --check -- docs/debates/DEB-20261218-win-small-loss-large-offline-replay.md handoff.md` 为验收命令。assignment 最小契约含同刻盘口/quote_age、拒绝原因、planned_R、费后净额、MFE/MAE、退出后漂移、resolved/pending/unknown；新增字段须单位契约＋基数自检。
+- **未验证/下一步**：X1 尚未实施、未产生新增订单或收益。先冻结预注册与仪器再开增量；≥60/10 ET 日只作扩样筛查，≥120/20 ET 日及净 Δ/剔 top1/半窗/日聚门槛作 SIM 毕业。失败只退役扩展假设，不停基线；REAL 授权不变。
+
+
+## 2026-12-21 · 【用户「基于最近交易情况…真正落地」】最新证据否定直接接 EXT 时钟，优先 DA 入场/首日失效
+
+- **结论**：12-15～18 可核 DA 18 笔 15 盈 3 亏仍净 −$75.39，avgW $10.62/avgL $78.22、盈亏平衡胜率 88.05%＞实际 83.33%、每笔 −$4.19；EXT research 17 笔净 +$419.17，不能混算。SNDK 是 gap-up 后追空快速逆向，META 首收盘已 −4.06%，TSLA 则证明首日弱≠立即退出更优。EXT 时钟最新两触发代理 Δ−$71.81＋1 赢家误杀；12-01～18 全窗虽 +$96.15，剔最大受益 −$13.38、后半窗 −$71.81，**NO_PRODUCTION_DEPLOY**。
+- **凭据**：只读复算产物 `/tmp/deb20261218_large_loss_20261215_20261218_latest.{json,md}`、`/tmp/deb20261218_ext_clock_20261201_20261218_full.{json,md}`；方案追加 `docs/debates/DEB-20261218-win-small-loss-large-offline-replay.md` §8。零代码/config/env/cron/DB/交易行为改动，零重启/推送/下单/commit。
+- **验证**：复跑 `PYTHONPATH=. ./venv/bin/python scripts/deb20261218_large_loss_path_attribution.py --from 2026-12-15 --to 2026-12-18 --output-json <new.json> --output-md <new.md>` 与 `...ext_early_tight_clock_replay.py --from 2026-12-01 --to 2026-12-18 ...`；SQLite mode=ro，报告原子新建不覆盖。
+- **未验证/下一步**：生产经济效果与真实 RTH 盘口仍未验。推荐复用 RFC-158 完成 DA 入场确认、复用 B1/B4/RFC-225 验首日失效/隔夜，不造平行门、不动 trail/BE/全局 SL。若只要立即止血，DA 停新或减风险须用户单独裁决，减半尺寸不保证净期望转正。
+
+
+## 2026-12-18 · 【用户「合理真实的改进优化点可以落地」】赢小输大离线测量落地，独立复核修正后无阻断
+
+- **结论**：新增大亏路径/盈利对照与 EXT early-tight 单变量时钟回放，零生产行为变化。默认窗 76 平仓/2 净额未知，大亏 12 笔 −$2,362.79（DA 3 笔 −$407.81；EXT research 9 笔 −$1,954.98；strict 0 大亏仅 1 赢家），路径覆盖 43 OK+18 PARTIAL+15 UNMEASURABLE。真实隔夜缺口 5 笔、首日深亏 1、从未有效 MFE 1、其他/覆盖不足 5。EXT 13 笔中 MRNA/GOOG 两笔新增触发，A/B 时间窗 0/5 bar ⇒ `MECHANISM_CONFIRMED`；主 OHLC 缺口/不利极值代理 Δnet +$167.9606/+$144.6975，但真实盘口 0、仅 2 触发/6 配对日/后半窗 0 ⇒ `INSUFFICIENT_EXECUTABLE_DATA`，不生产接线。
+- **凭据**：3 个新离线脚本＋3 个新测试＋`docs/debates/DEB-20261218-win-small-loss-large-offline-replay.md`；最终产物大亏 `/tmp/deb20261218_large_loss_20261201_20261214_v6.{json,md}`、EXT `/tmp/deb20261218_ext_clock_20261201_20261214_v7.{json,md}`。独立复核发现同日午后减仓前视、09:30:xx 缺口漏计、盘后首收盘前视等 8 项，全部修复并追加反例；复审 **No blockers**。初版 §6 数字已明确作废，§7 为唯一有效结果。未 commit/push，原 DEB 归档分裂未擅动。
+- **验证**：新 32 项＋相邻回归 **671 passed**（`/tmp/deb20261218_offline_replay_tests_ship.log`）；复跑 `PYTHONPATH=. ./venv/bin/python -m pytest -q tests/test_deb20261218_*.py`。棘轮 **41P/3F**（`/tmp/deb20261218_offline_replay_ratchets_final.log`），3F 仍为其他批次 UTC−5×2＋except:pass 930→932，未新增违例/抬基线。报告确定性 `cmp`、`py_compile`、undefined-names、scoped diff-check通过；完整复跑命令见新 DEB §6.1/§7。
+- **未验证/下一步**：历史 RTH 双边盘口、真实成交顺序/滑点、12-14 后样本及生产经济效果未验；若继续只能另起 record-only 前瞻盘口采集＋用户另裁。未改 `app/`、config/env/cron/生产 DB，未重启/推送/下单。原 `DEB-20261111` §14.0 的 A/B 归档选择仍待用户裁决。
