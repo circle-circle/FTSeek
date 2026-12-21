@@ -364,6 +364,7 @@ DA 在当前均值下的持平条件：平均亏损须从 $78.22 降至约 **$53
 ## 12. 重启激活回执（2026-12-21 15:15 CST）
 
 - 实现提交：`55b10a3c28a30efeefe49a4f6b05ae6b921db789`（15 文件）。
+- 激活提交：`3a9336187`；两批已推送 `origin/main`（同批远端还包含此前本地 scripts-only `54145746e`）。
 - 重启前：无未平仓，593 条出场意图全 BOOKED；其他 Agent app/scripts WIP 未纳入本提交。
 - `systemctl restart ftseek-us && PYTHONPATH=. ./venv/bin/python scripts/startup_smoke_check.py --wait 90` exit=0：**8/8**。MainPID **1622463**，active/running、NRestarts=0。
 - 启动后 `journalctl -p err` 无条目；`ftseek-dashboard.socket` active/listening（127.0.0.1:8901）。重启后无未平仓，X1 成交/在仓均为 0，未人为下单。
