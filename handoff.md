@@ -11,7 +11,7 @@
 | 事项 | 下一机械点 | 当前边界 |
 |---|---|---|
 | 全链优化实施批（DEB-20261218-fulltrace-optimization-implementation） | **f23530e21已进入origin/main；16:05已重启激活，MainPID1423928，启动冒烟8/8**；scripts-only 项待自然 tick，REAL 端到端另批 | 用户撤销终态、Kill Switch 三态/最终门、REAL 保护数量/撤单终态、全腿 ACK、EXT 恢复/补录、日K/VIX/期望/周报/告警/备份已落地。功能束1428P/14F（全为HEAD既存）；HEAD 1340P/17F，新增失败0；根目录79P。FCX SHORT34不变、非BOOKED=0、启动err0、Dashboard 8901 listening；真实券商/全仓pytest/异机恢复未验 |
-| DA/EXT SIM 扩样与证据链（DEB-20261218-win-small-loss-large-offline-replay §9–§10；复用①③④，不新增槽） | **X1 两条错峰 cron＋日结已安装，待主服务重启/启动冒烟与首个自然 EXT tick**；下一机械点＝commit/push 后核 X1 身份、基线零挤占及每日归档 | 基线参数不变；X1 仅研究臂、日增2/额外在仓2，基线账本/在仓排除 X1；基线等待锁、X1 timeout240 让位；报价/深度/点差/漂移/费用/身份等硬门不放宽；拒绝候选走③反事实；REAL不变。日报同日 vN 归档＋原子 latest |
+| DA/EXT SIM 扩样与证据链（DEB-20261218-win-small-loss-large-offline-replay §9–§11；复用①③④，不新增槽） | **实现`55b10a3c2`；15:15已重启，MainPID1622463，启动冒烟8/8**；下一机械点＝首个自然 EXT tick 核 X1 身份/配额、基线零挤占及ET20:08日结 | 基线参数不变；X1 仅研究臂、日增2/额外在仓2，基线账本/在仓排除 X1；基线有界等待锁、X1 timeout240 让位；报价/深度/点差/漂移/费用/身份等硬门不放宽；拒绝候选走③反事实；REAL不变。日报同日 vN 归档＋原子 latest；X1当前成交/在仓0 |
 | ① EXT RFC-220 前瞻 + M3/C10 + RFC-222 报价龄 | **12-08 cohort 起**；每个工作日 **07:03 CST** record-only 日结；2027-02-28 或样本门到期结算 | **12-12 07:03 自然日结已验**：n=4（research 4/strict 0，3 ET 日），全样本净 −45.5264bps、合计 −$75.61，样本门全 False、verdict=KEEP_SAMPLING；只采证，不自动复活/放大/接实盘；历史补库已裁不做 |
 | ② RFC-188 staged_lock 经济样本 | 每日 06:39 结算；n≥120 或预注册时间分支 | 仪器/首轮自然日结已验收；**12-12 06:39 产物 paired_n=2**、instrument_complete=false、top1_share=93.96%，经济证据未过 |
 | ③ entry-confirm forward（附 C2/SIM_PROBE 仪器） | 等自然样本与两臂覆盖率≥95% | 当前约89%仍INSUFFICIENT；已归因23个confirmed_no_trade+2个真实open、身份冲突0；不降门/不补0 |
@@ -1163,3 +1163,10 @@
 - **凭据**：3 个新离线脚本＋3 个新测试＋`docs/debates/DEB-20261218-win-small-loss-large-offline-replay.md`；最终产物大亏 `/tmp/deb20261218_large_loss_20261201_20261214_v6.{json,md}`、EXT `/tmp/deb20261218_ext_clock_20261201_20261214_v7.{json,md}`。独立复核发现同日午后减仓前视、09:30:xx 缺口漏计、盘后首收盘前视等 8 项，全部修复并追加反例；复审 **No blockers**。初版 §6 数字已明确作废，§7 为唯一有效结果。未 commit/push，原 DEB 归档分裂未擅动。
 - **验证**：新 32 项＋相邻回归 **671 passed**（`/tmp/deb20261218_offline_replay_tests_ship.log`）；复跑 `PYTHONPATH=. ./venv/bin/python -m pytest -q tests/test_deb20261218_*.py`。棘轮 **41P/3F**（`/tmp/deb20261218_offline_replay_ratchets_final.log`），3F 仍为其他批次 UTC−5×2＋except:pass 930→932，未新增违例/抬基线。报告确定性 `cmp`、`py_compile`、undefined-names、scoped diff-check通过；完整复跑命令见新 DEB §6.1/§7。
 - **未验证/下一步**：历史 RTH 双边盘口、真实成交顺序/滑点、12-14 后样本及生产经济效果未验；若继续只能另起 record-only 前瞻盘口采集＋用户另裁。未改 `app/`、config/env/cron/生产 DB，未重启/推送/下单。原 `DEB-20261111` §14.0 的 A/B 归档选择仍待用户裁决。
+
+## 2026-12-21 · 【用户「继续，并完成重启，commit和push」】SIM 扩样重启激活与启动冒烟通过
+
+- **结论**：实现提交 `55b10a3c2` 已创建，主服务于 15:15:34 CST 重启激活，MainPID **1622463**，active/running、NRestarts=0，启动冒烟 **8/8**。X1 两条 cron 与 ET20:08 日结均在役；当前无 X1 成交/在仓，未人为制造首单。首个自然 EXT tick 继续核身份、基线零挤占和结局覆盖。
+- **凭据**：重启前无未平仓、593 出场意图全 BOOKED；重启后仓位与 X1=0 不变。启动后 `journalctl -p err` 无条目，`ftseek-dashboard.socket` active/listening（127.0.0.1:8901）。实现 15 文件已提交，激活文档另批提交/push；其他 Agent WIP 未纳入。
+- **验证**：`systemctl restart ftseek-us && PYTHONPATH=. ./venv/bin/python scripts/startup_smoke_check.py --wait 90` exit=0：ConfigValidator/漂移/热重载/SSOT/双臂/退出快循环/入场独立循环/零 Traceback 全过。功能证据 741P、EXT 相邻155P/9F（HEAD同9F）、同名完整49P/4F（HEAD45P/8F）、棘轮74P/3F（他批既存）。
+- **未验证/下一步**：首个自然 EXT tick、X1 实际成交/收益和基线零挤占的自然证据尚未产生；ET20:08 日结待自然运行。升4笔不在本批，REAL授权不变。
