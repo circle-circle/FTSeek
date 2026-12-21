@@ -45,6 +45,7 @@ BARS = REPO / "data" / "shadow" / "bars_cache.json"
 REPLAY = REPO / "data" / "replay_bars" / "daily_*.json"
 OUT_JSONL = REPO / "data" / "shadow" / "non_nominated_counterfactual.jsonl"
 OUT_LATEST = REPO / "data" / "shadow" / "non_nominated_counterfactual_latest.json"
+HISTORY = REPO / "data" / "shadow" / "non_nominated_weekly_history.jsonl"
 # 本脚本自己的日线缓存 (只追加自己抓的, 不写别人的 bars_cache.json)
 CCF_BARS = REPO / "data" / "shadow" / "ccf_bars.json"
 HORIZONS = (1, 3, 5)
@@ -306,9 +307,154 @@ def canary(recs):
     return out
 
 
+def _read_history():
+    if not HISTORY.exists():
+        return []
+    out = []
+    for line in HISTORY.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line:
+            try:
+                out.append(json.loads(line))
+            except Exception:
+                continue
+    return out
+
+
+def _record_snapshot(rep):
+    """每周落一条 (run_date 去重), 供"连续 N 周"判定用。"""
+    try:
+        arm = rep["arms"]["mixed"]
+        h5 = arm["horizons"].get("T+5") or {}
+        ci = h5.get("diff_ci95") or [None, None]
+        snap = {"run_date": datetime.now().strftime("%Y-%m-%d"),
+                "coverage": arm["coverage"]["rate"],
+                "n_nominated": (h5.get("nominated") or {}).get("n"),
+                "n_placeholder": (h5.get("placeholder") or {}).get("n"),
+                "diff": h5.get("diff_nominated_minus_placeholder"),
+                "ci_lo": ci[0], "ci_hi": ci[1]}
+    except Exception:
+        return
+    hist = [h for h in _read_history() if h.get("run_date") != snap["run_date"]]
+    hist.append(snap)
+    hist.sort(key=lambda x: x.get("run_date") or "")
+    HISTORY.write_text("\n".join(json.dumps(h, ensure_ascii=False) for h in hist) + "\n",
+                       encoding="utf-8")
+
+
+def _streak():
+    """尾部的连续方向周数 (只认"已排除 0"的周)。"""
+    pos = neg = 0
+    for h in reversed(_read_history()):
+        lo, hi = h.get("ci_lo"), h.get("ci_hi")
+        if lo is None or hi is None:
+            break
+        if lo > 0:
+            if neg:
+                break
+            pos += 1
+        elif hi < 0:
+            if pos:
+                break
+            neg += 1
+        else:
+            break
+    return pos, neg
+
+
+def render_summary(rep) -> str:
+    """白话版摘要 —— 用户只需要看这一段 (2026-11-05 按"看不懂"反馈重写)。"""
+    arm = rep["arms"]["mixed"]
+    cov = arm["coverage"] or {}
+    d5 = arm["horizons"].get("T+5") or {}
+    d1 = arm["horizons"].get("T+1") or {}
+    d3 = arm["horizons"].get("T+3") or {}
+    ph, nm = d5.get("placeholder") or {}, d5.get("nominated") or {}
+    ci = d5.get("diff_ci95") or [None, None]
+    diff = d5.get("diff_nominated_minus_placeholder")
+    lo, hi = ci[0], ci[1]
+    pos_w, neg_w = _streak()
+
+    if lo is None or diff is None:
+        verdict = "数据不足, 本期不出结论"
+        plain = "样本太少或覆盖不足, 本期只记录不判断。"
+    elif lo > 0:
+        verdict = "提名有正选择性"
+        plain = f"被提名的股票 5 日后比没被提名的多涨 {diff:+.2f} 个百分点 (整个区间都在 0 以上)。"
+    elif hi < 0:
+        verdict = "提名方向偏负"
+        plain = f"被提名的股票 5 日后比没被提名的少涨 {abs(diff):.2f} 个百分点 (整个区间都在 0 以下)。"
+    else:
+        verdict = "没有证据表明提名有选择性"
+        plain = (f"被提名的股票 5 日后与没被提名的几乎一样 "
+                 f"(差 {diff:+.2f} 个百分点, 区间跨 0 ⇒ 分不清是本事还是运气)。")
+
+    lines = []
+    lines.append("=" * 46)
+    lines.append(f"提名选择性周报 · 生成 {rep.get('generated_at', '')[:10]}")
+    lines.append(f"数据 {cov.get('rows_with_bars')}/{cov.get('rows_total')} 行 "
+                 f"= 覆盖 {round((cov.get('rate') or 0) * 100)}%")
+    lines.append("=" * 46)
+    lines.append("")
+    lines.append("【一句话】")
+    lines.append(f"  {verdict}: {plain}")
+    lines.append("")
+    lines.append("【这份周报回答什么问题】")
+    lines.append("  DA 每天从约 70 只里只提名 16-24 只(其余打占位)。事后看: 被提名的那批,")
+    lines.append("  后来真的涨得更多吗? 如果没有 ⇒ '把提名率提上去'就不是提高收益的办法。")
+    lines.append("  全程只读, 不改任何交易。")
+    lines.append("")
+    lines.append("【怎么看 (3 行)】")
+    lines.append("  ① 差 = 提名组涨幅 − 未提名组涨幅: 正=提名挑得好, 负=挑得差, 近 0=没区别")
+    lines.append("  ② 区间 [下界,上界]: 跨 0 ⇒ 说不清是本事还是运气(判'无证据'); 不跨 0 才算有方向")
+    lines.append("  ③ 覆盖 < 80% ⇒ 数据不全, 只报覆盖, 不读结论")
+    lines.append("")
+    lines.append("【主表 · 5 日后 (信息时点对齐: 提名按开盘看, 未提名按收盘看)】")
+    lines.append(f"  未提名 {ph.get('n', '?')} 只  {ph.get('mean', float('nan')):+.2f}%")
+    lines.append(f"  被提名 {nm.get('n', '?')} 只  {nm.get('mean', float('nan')):+.2f}%")
+    lines.append(f"  差 {diff:+.2f}pp   区间 [{lo:+.2f}, {hi:+.2f}]"
+                 + ("  ← 不跨 0" if (lo > 0 or hi < 0) else "  ← 跨 0"))
+    def _mark(d):
+        ci = d.get("diff_ci95") or [None, None]
+        if ci[0] is None:
+            return ""
+        return "不跨0" if (ci[0] > 0 or ci[1] < 0) else "跨0"
+    lines.append(f"  1 日 {d1.get('diff_nominated_minus_placeholder', 0):+.2f}pp"
+                 f"({_mark(d1)}) | 3 日 {d3.get('diff_nominated_minus_placeholder', 0):+.2f}pp"
+                 f"({_mark(d3)}) —— 这两个期若跨 0 就只看方向不看结论")
+    lines.append("")
+    lines.append("【方法校验 (可跳过)】")
+    cn = arm.get("canary") or {}
+    if cn.get("corr"):
+        lines.append(f"  数据自检: 已成交笔的前瞻收益与实际盈亏相关 "
+                     f"r1 {cn['corr'].get('r1')} → r5 {cn['corr'].get('r5')} "
+                     f"⇒ {cn.get('verdict')}")
+    o5 = ((rep["arms"].get("open") or {}).get("horizons") or {}).get("T+5") or {}
+    c5 = ((rep["arms"].get("close") or {}).get("horizons") or {}).get("T+5") or {}
+    if o5 and c5:
+        lines.append(f"  另两种入场口径 (仅供核对, 不用于决策): "
+                     f"open {o5.get('diff_nominated_minus_placeholder', 0):+.2f}pp "
+                     f"{o5.get('diff_ci95')} | close {c5.get('diff_nominated_minus_placeholder', 0):+.2f}pp "
+                     f"{c5.get('diff_ci95')}")
+    lines.append("")
+    lines.append("【什么时候需要行动】")
+    lines.append(f"  · 连续 3 周 区间下界 > 0 ⇒ 提名确实挑得准 → 才值得讨论'扩提名/扩池'"
+                 f" (当前连续: 正 {pos_w} 周 / 负 {neg_w} 周)")
+    lines.append("  · 连续 3 周 区间上界 < 0 ⇒ 提名在反向选股 → 该查 DA 多头选股逻辑")
+    lines.append("  · 其余 ⇒ 什么都不做, 下周同一时间再看")
+    lines.append("")
+    lines.append("【别误读】")
+    lines.append("  这不是策略盈亏: 裸持有、不含止损止盈/费用/盘中退出, 不能和 trade_records 净额比。")
+    lines.append("  未提名组没有方向, 只能回答'多头口径上是否被落下'。人群里混着'DA 看过并拒绝'")
+    lines.append("  与'盘前异动、DA 根本没见'两类(库里无字段可拆) ⇒ 读数只能当方向参考。")
+    lines.append("=" * 46)
+    return "\n".join(lines)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--report", action="store_true")
+    ap.add_argument("--brief", action="store_true", help="只打印白话摘要 (周报推送用)")
     ap.add_argument("--refresh-bars", action="store_true",
                     help="先用 Futu K_DAY 补齐 ccf_bars.json (只读行情)")
     ap.add_argument("--days", type=int, default=10, help="refresh 覆盖的最近天数")
@@ -367,6 +513,11 @@ def main():
         rep["arms"][_mode] = _r
     OUT_LATEST.write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    _record_snapshot(rep)
+    print(render_summary(rep))
+    if args.brief:
+        print(f"\n→ {OUT_LATEST}")
+        return
     for _mode in ("mixed", "open", "close"):
         _arm = rep["arms"][_mode]
         _cov = _arm["coverage"]["rate"]
