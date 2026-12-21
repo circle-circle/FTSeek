@@ -1087,10 +1087,24 @@ def run_review_loop(report: Dict, notifier=None, context: Dict = None) -> Dict:
             debate_trades.append(ta)
     
     if debate_trades:
+        # 2026-12-21: 推送前按 |净额| 降序排序 (净额缺失回退毛额), 并在抬头带总数,
+        # 避免 "只展示 3 笔" 被读成 "只有 3 笔"。
+        def _debate_weight(_dt: Dict) -> float:
+            _net = _dt.get('net_pnl')
+            _net = _net if _net is not None else (_dt.get('realized_pnl') or 0)
+            try:
+                return abs(float(_net))
+            except (TypeError, ValueError):
+                return 0.0
+
+        debate_trades.sort(key=lambda _dt: (-_debate_weight(_dt), int(_dt.get('trade_id') or 0)))
         logger.info(f"[ReviewLoop] 检测到 {len(debate_trades)} 笔需要辩论的交易")
         if notifier:
-            debate_msg = "🔍 交易辩论触发\n"
-            for dt in debate_trades[:3]:  # 最多推送 3 笔
+            _shown = min(3, len(debate_trades))
+            _scope = (f"共 {len(debate_trades)} 笔，展示前 {_shown}"
+                      if len(debate_trades) > _shown else f"共 {len(debate_trades)} 笔")
+            debate_msg = f"🔍 交易辩论触发（{_scope}）\n"
+            for dt in debate_trades[:_shown]:
                 # 2026-10-09 净口径修复: 显示净额 (毛正净负曾把净亏单当"盈利"推送)。
                 # net_pnl 缺失时回退毛额 (与 COALESCE(pnl_net, realized_pnl) 同语义)。
                 _net = dt.get('net_pnl')
@@ -1107,6 +1121,11 @@ def run_review_loop(report: Dict, notifier=None, context: Dict = None) -> Dict:
     try:
         from app.review.experience_accumulator import ExperienceAccumulator
 
+        # 2026-12-21: 原实现未把判定分布/辩论候选写回 report ⇒ accumulator 的
+        # `_extract_from_verdicts` / `_extract_from_debates` 两条分支恒空
+        # (实测 lessons 表 premarket_profit_debate 长期 0 条)。此处补齐后再 accumulate。
+        report['verdict_summary'] = verdict_summary
+        report['debate_trades'] = debate_trades
         accumulator = ExperienceAccumulator()
         experience_result = accumulator.accumulate(report)
         logger.info(

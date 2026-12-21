@@ -35,6 +35,16 @@ class TradeVerdict:
     OBSERVE = "待定观察"          # 证据不足，需要更多数据
     UNREASONABLE = "不合理"       # 决策逻辑或执行有明显问题
 
+
+# 策略声明时段 (2026-12-21): extended_hours_entry 的盘前/盘后入场是其设计内入口,
+# 且它是规则执行器、没有 LLM 投票 ⇒ 不得按主链 RTH 口径判 "盘前入场/非交易时段"
+# 或 "signal_strength=0/confidence=0" (曾致 8/8 笔 EXT 单被恒判不合理)。
+EXTENDED_HOURS_SESSION_STRATEGIES = frozenset({"extended_hours_entry"})
+
+
+def _is_extended_hours_strategy(trade: Dict) -> bool:
+    return str((trade or {}).get("strategy_id") or "").strip() in EXTENDED_HOURS_SESSION_STRATEGIES
+
 @dataclass
 class TradeAnalysis:
     """单笔交易分析结果"""
@@ -216,19 +226,21 @@ class TradeAnalyzer:
         strength = analysis.signal_strength
         confidence = analysis.signal_confidence
         
-        # 信号强度检查
-        if strength == 0:
-            issues.append("signal_strength=0 — 投票数据缺失或静默失败")
-            evidence['signal_data_missing'] = True
-        elif strength < 50:
-            issues.append(f"信号强度偏低 (strength={strength})")
-            evidence['weak_signal'] = True
-        
-        # 信心度检查
-        if confidence == 0:
-            issues.append("signal_confidence=0.0 — 投票数据缺失")
-        elif confidence < 0.5:
-            issues.append(f"信心度偏低 (confidence={confidence:.2f})")
+        # 信号强度检查 (延长时段策略为规则执行器, 无 LLM 投票 ⇒ 不做信号缺失判定)
+        _ext_strategy = _is_extended_hours_strategy(trade)
+        if not _ext_strategy:
+            if strength == 0:
+                issues.append("signal_strength=0 — 投票数据缺失或静默失败")
+                evidence['signal_data_missing'] = True
+            elif strength < 50:
+                issues.append(f"信号强度偏低 (strength={strength})")
+                evidence['weak_signal'] = True
+
+            # 信心度检查
+            if confidence == 0:
+                issues.append("signal_confidence=0.0 — 投票数据缺失")
+            elif confidence < 0.5:
+                issues.append(f"信心度偏低 (confidence={confidence:.2f})")
         
         # 决策原因检查
         decision_reason = trade.get('decision_reason', '') or ''
@@ -346,7 +358,9 @@ class TradeAnalyzer:
                 # fallback: 硬编码 13h (DST期间), EST用14h
                 et_hour = (entry_dt.hour - 13) % 24
             
-            if 9 <= et_hour < 16:
+            if _is_extended_hours_strategy(trade) and (4 <= et_hour < 9 or 16 <= et_hour < 20):
+                analysis.timing_assessment = f"延长时段入场 (ET {et_hour}:xx, 策略声明时段)"
+            elif 9 <= et_hour < 16:
                 if et_hour == 9:
                     analysis.timing_assessment = f"开盘时段入场 (ET {et_hour}:xx) — 波动大，需确认"
                 else:
@@ -392,9 +406,10 @@ class TradeAnalyzer:
         issues = analysis.issues
         
         # 不合理判定条件
+        # 2026-12-21: 移除 "盘前入场" 单独充分条件 (曾使所有盘前单恒判不合理)。
+        # 盘前入场仍进 issues 并压制 reasonable (→ 待定观察), 但不再一票定 UNREASONABLE。
         unreasonable_conditions = [
             "signal_strength=0" in ' '.join(issues),
-            "盘前入场" in ' '.join(issues),
             "持仓极短" in ' '.join(issues) and analysis.pnl_pct < 0,
             "单笔亏损" in ' '.join(issues) and analysis.pnl_pct < -0.05,
         ]
@@ -436,7 +451,15 @@ class TradeAnalyzer:
         elif analysis.verdict == TradeVerdict.OBSERVE and analysis.net_pnl is not None and analysis.net_pnl < -500:
             analysis.needs_debate = True
             analysis.debate_reason = f"待定观察但净亏损较大 (净-${abs(analysis.net_pnl):.2f}, 毛${analysis.realized_pnl:+.2f}) — 需要辩论确认是否系统问题"
-        
+
+        elif (analysis.verdict == TradeVerdict.OBSERVE
+              and "盘前入场" in ' '.join(analysis.issues)
+              and analysis.net_pnl is not None and analysis.net_pnl < 0):
+            # 2026-12-21: 与净盈利分支对称 — 亏钱的盘前单同样进辩论队列 (此前亏损侧静默)。
+            # 仅限 OBSERVE (信号可用的常规单); signal_missing 行的既有 no-debate 契约不变。
+            analysis.needs_debate = True
+            analysis.debate_reason = f"盘前入场但净亏损 (净-${abs(analysis.net_pnl):.2f}) — 需要辩论确认是否系统问题"
+
         elif "盘前入场" in ' '.join(analysis.issues) and analysis.net_pnl is not None and analysis.net_pnl > 0:
             analysis.needs_debate = True
             analysis.debate_reason = f"盘前入场但净盈利 (+${analysis.net_pnl:.2f}) — 需要辩论确认是策略有效还是运气"
