@@ -305,40 +305,48 @@ ADJUDICATED: dict[str, dict] = {
     "gap_chase_gate": {
         # 〔2026-10-22 重看: live n=34/30; 09-21 读数 (n✓/笔均✓/符号检验 p=0.93✗, 3 项过 2)
         #   结论不变, 维持攒样。〕
-        "read_at": "2026-10-22", "recheck_after": "2026-11-21", "needs_user": False,
-        "note": "n=31 ✓ / 笔均 -16.6 ✓ / 符号检验 p=0.93 ✗ ⇒ 3 项过 2, 继续攒样 (判据字典 B1)。",
+        "read_at": "2026-12-22", "recheck_after": "2027-01-21", "needs_user": False,
+        "note": "10-22 读数 (n=31 ✓ / 笔均 -16.6 ✓ / 符号检验 p=0.93 ✗ = 3 项过 2, 继续攒样)。"
+                " 12-22 重跑同判 (n=42 / 笔均 -12.1 / 单侧符号 p=0.996 ⇒ KEEP_SAMPLING; 判据字典 B1)。",
     },
     "vwap_gate_ab": {
         # 〔2026-10-22 重看: live n=239/30; 09-21 verdict「不可分辨, 不改门」维持。
         #   10-22 起 FADE_SHORT 轴由 RFC-158 预注册接管 (每 archetype 每臂 n≥30; 当前
         #   FADE_SHORT 处理 5/对照 10, 数月量级); 5 日扩样读数: 处理组 −0.346% vs 对照
         #   +0.164% ⇒ 门总体倾向拦对, 10-21「门反向」小样本假设被推翻。〕
-        "read_at": "2026-10-22", "recheck_after": "2026-11-21", "needs_user": False,
-        "note": "补齐按日聚类后被拦组 +0.176% 但 MDE±0.39 ⇒ 不可分辨, 不改门 (RFC-092 §8.4)。",
+        "read_at": "2026-12-22", "recheck_after": "2027-01-21", "needs_user": False,
+        "note": "12-22 重跑 (28,828 行 / 112 日): 被拦 654 去重事件, 放行假想 +0.121%/笔 (n=580; BUY +0.132% / SHORT +0.103%)"
+                " — 方向仍偏『拦错』但前读已证按日聚类 MDE±0.39 大于效应 ⇒ 不可分辨, 不改门 (RFC-092 §8.4)。",
     },
     "entry_delay_confirm": {
         # 〔2026-10-22 重看: live n=1258/20; 09-21 读数=前瞻子样本全不过 + 日聚类
         #   MDE±7.95 不可分辨 ⇒ 不呈裁, 结论不变。〕
-        "read_at": "2026-10-22", "recheck_after": "2026-11-21", "needs_user": False,
-        "note": "全样本过线但前瞻子样本全不过 + 日聚类 MDE±7.95 ⇒ 不可分辨, 不呈裁。 (读数出处: RFC-092 §5)",
+        "read_at": "2026-12-22", "recheck_after": "2027-01-21", "needs_user": False,
+        "note": "12-22 重跑 (forward): ALL n=523 避免率 47.0% / 机会成本 0.277% 过单门但净价值 −$1,747,"
+                " 按日聚类 t=0.10 MDE80=11.92 不可分辨; 分流后真实人群 B_only n=110 机会成本 0.796%>0.3% 不过"
+                " (前读 MDE±7.95 同判) ⇒ 不呈裁, 继续观察。",
     },
     "exit_disable_cf": {
         # 〔2026-10-22 重看: live n=75/50; 09-21 读数=每规则 n 门未达 (MFE 31<50 /
         #   DEAD 33<50), 判据轴=每规则分桶 ⇒ 结论不变, 攒样。〕
-        "read_at": "2026-10-22", "recheck_after": "2026-11-21", "needs_user": False,
-        "note": "每规则 MFE n=31<50 / DEAD n=33<50 ⇒ 每规则 n 门未达。 (读数出处: RFC-092 §5)",
+        "read_at": "2026-12-22", "recheck_after": "", "needs_user": True,
+        "note": "🔴 12-22 重跑判据翻面: DEAD_SIGNAL_EXIT n=75≥50 ∧ saved 中位 0.2173%>0.15% ∧ 持有更优率 78.7%≥65%"
+                " ⇒ 三条预注册全过, 应按判据开 DEB 裁决『禁用/参数放宽』(DEB-20260904 即该提案, 当时 n=27 建议维持攒样;"
+                " 现值 n=75 达门); MFE_STALL_EXIT n=31 已 EXHAUSTED_FINAL_READOUT (样本枯竭 limited confidence, 不动)。"
+                "⇒ needs_user=True 待裁: 禁用 / 放宽 / 再攒。",
     },
     "extreme_gap_ban_shadow": {
         # 〔2026-10-22 重看: live n=642/30; 09-21 读数=被拦净 −1826 ✓ 但误杀率 53%>40% ✗
         #   ⇒ 判据未过维持纯观测, 结论不变。〕
-        "read_at": "2026-10-22", "recheck_after": "2026-11-21", "needs_user": False,
-        "note": "被拦 n=58 净 -1826 ✓ 但误杀率 53%>40% ✗ ⇒ 判据未过, 维持纯观测。 (读数出处: RFC-092 §5)",
+        "read_at": "2026-12-22", "recheck_after": "2027-01-21", "needs_user": False,
+        "note": "12-22 重跑: 腿 −3.0 n=100 净 −1900.13 误杀率 64%、腿 −3.5 n=89 净 −1753.91 误杀率 64% —"
+                " 两腿同向但误杀率 64%>40% ⇒ 判据未过, 维持纯观测攒样 (DEB-20260909 §5.2)。",
     },
     "gap_alignment": {
         # 〔2026-10-22 重看: live n=642/30; 09-21 读数=格内 n 门未达 (5/10/22/9… 多 <30),
         #   判据轴是分格样本不是总行数 ⇒ 结论不变, 攒样。〕
-        "read_at": "2026-10-22", "recheck_after": "2026-11-21", "needs_user": False,
-        "note": "各格 n=5/10/22/9… 多 <30 ⇒ 格内 n 门未达。 (读数出处: RFC-092 §5)",
+        "read_at": "2026-12-22", "recheck_after": "2027-01-21", "needs_user": False,
+        "note": "12-22 重跑: 18 格 n=3..179 (多格<30) ⇒ 格内 n 门未达, 维持攒样 (与 extreme_gap_ban_shadow 共用同一文件, 裁决纪律不独立转正)。",
     },
     "intraday_loss_breaker_a_prime": {
         # 〔2026-10-22 重看: 处置已于 10-16 固化 (verdict_history: DO_NOT_ENABLE,
@@ -416,8 +424,9 @@ ADJUDICATED: dict[str, dict] = {
     "penetration_shadow": {
         # 〔2026-10-22 重看: live n=203/20; 09-21 读数=假设集 None (未调 LLM) 不判 ⇒
         #   维持; 若要用穿透率尺子须先补假设集。〕
-        "read_at": "2026-10-22", "recheck_after": "2026-11-21", "needs_user": False,
-        "note": "基线穿透率 97.4%; 假设集 None (未调 LLM) ⇒ 不判 (判据字典 B17)。",
+        "read_at": "2026-12-22", "recheck_after": "2027-01-21", "needs_user": False,
+        "note": "12-19 分析器: n_labeled=406≥20, 基线 v_rate_5m=95.8%; hypotheses_scored 仍空 (LLM 已调但无假设匹配) ⇒ 不判;"
+                " B17 门(每假设≥8 ∧ precision≥0.7 ∧ 少数类≥8)未触发。",
     },
     "premarket_invalidation": {
         # 2026-09-21 用户裁「口径随实现」(批准记录见 handoff 当日下午增量):
@@ -437,8 +446,9 @@ ADJUDICATED: dict[str, dict] = {
     "da_blocked_cf": {
         # 〔2026-10-22 重看: live n=253/50; 09-21 读数 T+1 −0.051% 未越 ±0.15% ⇒
         #   KEEP_SAMPLING 结论不变。〕
-        "read_at": "2026-10-22", "recheck_after": "2026-11-21", "needs_user": False,
-        "note": "T+1 mean -0.051% 未越 ±0.15% ⇒ KEEP_SAMPLING (判据字典 B14)。",
+        "read_at": "2026-12-22", "recheck_after": "2027-01-21", "needs_user": False,
+        "note": "12-22 重跑: n=390; T+1 mean +0.283% (旧 −0.051%) 已越 +0.15% 线但 p_over=0.48 不显著 (p_under=0.56);"
+                " T+3 −0.119% / T+5 −1.236% 仅披露 ⇒ 仍 KEEP_SAMPLING (判据字典 B14), 方向继续跟踪。",
     },
     "futu_channel_iv_hv": {
         # 〔2026-10-23 用户裁「退役」结案: NO_RESIDUAL 判据未达 + 采集 9/21 已停 ⇒
@@ -450,8 +460,9 @@ ADJUDICATED: dict[str, dict] = {
         # 〔2026-10-22 重看 (过期闹钟清理批): live n=3246/600 已 5× 越门; 09-21 挂账=OFI 自身 IC
         #   从未单独测 (只测过 capital_flow 相对增量 -0.1192) ⇒ 该测量仍欠, 列 11 月测量任务,
         #   测前不构成待裁。〕
-        "read_at": "2026-10-22", "recheck_after": "2026-11-21", "needs_user": False,
-        "note": "只测到 capital_flow 相对它无增量 (-0.1192); OFI **自身** IC 未单独测 ⇒ 无 KILL 依据。 (读数出处: RFC-092 §5)",
+        "read_at": "2026-12-22", "recheck_after": "2027-01-21", "needs_user": False,
+        "note": "12-22 重跑 (97,994 行): capital_flow rank_ic −0.1174 (t−1.43), 相对 OFI 增量 −0.0951;"
+                " OFI **自身** IC 仍未单独测 ⇒ 无 KILL 依据, 继续观察 (复跑 scripts/futu_channel_shadow_eval.py)。",
     },
 
     # ── 2026-09-26 RFC-109④ 清账批: 9 条待裁面逐项实跑 eval 后的读数登记 ──────────
@@ -495,7 +506,8 @@ ADJUDICATED: dict[str, dict] = {
     # 「你要决定: 暂无」⇒ ①段标题与内容自相矛盾 (正是它想消除的「混淆决策源」)。
     # 本登记只把既有裁决收进 SSOT (同 9/26 清账批先例), 判据/采集/结算器零改动。
     "entry_band_widen": {
-        "read_at": "2026-10-04", "recheck_after": "2026-11-04", "needs_user": False,
+        "read_at": "2026-12-22", "recheck_after": "2027-01-21", "needs_user": False,
+        "note_latest": "2026-12-22 重跑: 已结算 109 (缺bars 4); 全事件 mean −5.592 / 日聚类 t=−1.187 / CI95[−17.18,+5.75]; 时间窗 first mean −20.0(t−1.92) vs second +8.57(t1.92) — 结论同 10-04: NOT_ESTABLISHED_KEEP_SAMPLING。⚠️ RFC-138 参数时代漂移提示仍在 (现役 exit-ca4487172a6f, 引用前须复算/重裁)。",
         "note": "10/04 首跑结算器 (scripts/settle_entry_band_widen.py, RFC-065 §13/§29.3 预注册): "
                 "n_settled=36/30 达门 ✓, 单侧安全门过 (perm p_worse=0.0586>0.025, 不显著劣于 flat) ✓, "
                 "但正向证据不足 (mean δ=-$17.73 / bootstrap CI95=[-40.0,1.68] 含 0 / 符号 p=0.309) ✗ "
@@ -657,9 +669,8 @@ ADJUDICATED: dict[str, dict] = {
         # (立门 = 改 pipeline 加门 = 生产行为变更 = L3, 须另立 DEB 预注册后再裁)。
         # needs_user=False 退出待裁面; recheck_after=2026-10-26 保留重看窗 (不用
         # no_adjudication_reason — 那会永久屏蔽裁决通道, early_dead 批同一坑)。
-        "read_at": "2026-10-31", "recheck_after": "2026-11-30", "needs_user": False,
-        "note_latest": "2026-10-31 10/31 用户裁「不立门」: 61 只被掐 (bridge 26 + entry_confirm_reversed 22); 反事实 scripts/short_blocked_cf_eval.py 全人群 T+1 +0.990%/笔 n=47 p=0.191 不显著 ⇒ 不构成开门依据, 待用现役退出规则重跑 — 见 docs/decisions/DEB-20261031-shadow-clear.md §二",
-
+        "read_at": "2026-12-22", "recheck_after": "2027-01-21", "needs_user": False,
+        "note_latest": "2026-12-22 复跑 short_funnel_shadow_eval: 判据门 85/10 已过; 10-31 用户裁「不立门」不变 (看空→指令转化 71.5%, 最大漏斗口在 指令→成交 层) ⇒ 维持只印不判 — 见 docs/decisions/DEB-20261031-shadow-clear.md §二",
         "note": "✅**已裁 (2026-09-26 用户裁「按建议执行」)**: 维持观测继续攒样; **不立 bridge 层门** — "
                 "26 日同轴回算指向若立门该立在 bridge/通道候选层 (最大漏斗口 27 只, 主因 "
                 "`SKIP: 非当前通道候选(bridge未提名/无方向)` ×17), 但立门 = 改 pipeline 加门 = "
@@ -781,9 +792,40 @@ ADJUDICATED: dict[str, dict] = {
                 "真实 size 未变；写方和数据暂留，停采另走六面消费方路由。",
     },
     "be_half_at_arm_d": {
-        "read_at": "2026-12-04", "recheck_after": "2026-12-18", "needs_user": False,
-        "note": "前瞻 PASS（n89、保守+$2.789/笔、t3.274、剔top3 +$1.86）；用户裁保留第5槽只做"
-                "部分平仓可行性设计，不自动上线。12-18 仅复核设计成本/风险；真实出场变更另批。",
+        "read_at": "2026-12-22", "recheck_after": "", "needs_user": False,
+        "note": "2026-12-22 重读: D.prospective n=185 / 保守 mean +$5.843 / 日聚类 t=0.253 / 剔 top3 −$5.18 ⇒"
+                " flip_verdict=FAIL (12-04 PASS n=89 t=3.274 被新增 96 笔推翻, 旧 PASS 作废不得继承) ⇒ 预注册判据不过,"
+                " 未达转正门; 12-18『部分平仓可行性设计』前提失效 ⇒ 建议 KILLED 退役 (采集属共享 breakeven 埋点, 不停采)。"
+                " 见 docs/debates/DEB-20261222-shadow-16-adjudication.md。",
+    },
+    # ── 2026-12-22 值班简报① 首次待裁 4 项: 首次实跑取读数后登记 (needs_adjudication 时已有读数) ──
+    "winner_overnight": {
+        "read_at": "2026-12-22", "recheck_after": "2027-01-21", "needs_user": False,
+        "note": "12-22 实跑 scripts/settle_winner_overnight_shadow.py: 盈利臂(B16样本) 18 <20 门未达;"
+                " 均值 delta +0.165%/笔 (合计 +$262.21, 刚过 0.15% 费用线), 正收益 66.7%≥60% ✓,"
+                " 但 SL_touch 12/18=66.7% >40% 尾部门 ✗ ⇒ 判据未过, KEEP_SAMPLING 继续观察。"
+                " 注: 注册表 current_n=20 含 2 条亏损对照臂, B16 只数盈利臂 18。",
+    },
+    "conf_tier_guard_shadow": {
+        "read_at": "2026-12-22", "recheck_after": "2027-01-21", "needs_user": False,
+        "note": "12-18 实跑 (scripts/conf_tier_guard_shadow.py, 近 20 交易日): 0.7 高档 tier n=0 (无样本),"
+                " 0.5 档 n=27 t=1.56 / 0.55 档 n=35 t=0.74 ⇒ 无 |t|>2 且无高档样本, suggestion=null 未标旗;"
+                " 判据 (高档滚动均值<0 ∧ |t|>2 ∧ 持续≥5 观察日 ∧ 高档 n≥30) 无法成立 ⇒ 维持观察。",
+    },
+    "exit_intent_reaper_shadow": {
+        "read_at": "2026-12-22", "recheck_after": "2027-01-21", "needs_user": False,
+        "note": "12-22 实跑: 检出 2 个 distinct intent (12-14 US.MSFT 9股 / US.ARM 23股 停在 FILLED_UNBOOKED,"
+                " 195 行采样/8.3h); 现两份均 BOOKED, 全库 606 intent 全 BOOKED 非0; 12-15 起零新检出。"
+                " 成因=外部平仓对账竞态, 已由 RFC-227/228 (12-16 激活) 外部平仓 ACK 实现覆盖 ⇒ 不提案自动补 ack (须另批),"
+                " 维持常设巡检。",
+    },
+    "da_event_prompt_canary": {
+        "read_at": "2026-12-22", "recheck_after": "2027-01-21", "needs_user": False,
+        "note": "12-21 最新报告 + 全量产物: 18 个 ET 日, 15 日有注入, 注入样本合计 ~492 (≥30 pairs ∧ ≥10 ET 日已过);"
+                " valid_card_rate / research_complete_rate 各日 1.0, ungrounded=0, 无重复订单/绕门;"
+                " 12-08/16/17 三日 brief_date_mismatch → 注入跳过 (设计内 fail-close);"
+                " evidence_quality WARN (unsupported indicator/valuation) 仅信息性;"
+                " control 对照仅 11-13 首夜有 (其余 control.enabled=false); 经济评估未做, 任何转常态生产须另裁 ⇒ 继续观察。",
     },
     "fee_gate_shadow": {
         # 〔2026-10-22 重看: live n=161/30; 方向对 (被拦更差) 但子样本 2-4 笔太小;
@@ -4193,7 +4235,9 @@ REGISTRY: list[ShadowItem] = [
     ShadowItem(
         id="be_half_at_arm_d",
         name="D 臂: BE 武装点减半 50% 前瞻影子 (2026-10-20 批, RFC-154 关联)",
-        status=ShadowStatus.OBSERVING,
+        # 2026-12-22: 重读 D.prospective n=185, 日聚类 t=0.253, 剔top3 −$5.18 ⇒ FAIL (12-04 PASS 被推翻)
+        #   ⇒ 预注册判据不过, 12-18 设计复核前提失效, 裁 KILLED (负结果留档; 采集属共享 breakeven 埋点不动)。
+        status=ShadowStatus.KILLED,
         description="breakeven 武装触发时记一半仓位的反事实减半结算 (conservative 口径: "
                     "武装点 10bps 不利滑点 + 二次出场费按实际费 25%)。结算器 "
                     "breakeven_shadow_settle.py 的 D 节 (cron 38 6 * * 2-6 每夜), "
@@ -4209,13 +4253,19 @@ REGISTRY: list[ShadowItem] = [
                             "剔 top3 后均值>0; 历史样本只作假设生成, 不作裁决依据。",
         eval_script="scripts/breakeven_shadow_settle.py",
         created="2026-10-21",
-        last_evaluated="2026-12-04",
+        last_evaluated="2026-12-22",
         verdict_history=[
             {"date": "2026-12-04", "verdict": "PASS_DESIGN_ONLY (用户裁「按推荐组合」)",
              "evidence": "prospective n=89≥30、保守 mean_delta=+$2.789/笔>0、日聚类 t=3.274>2、"
                          "剔 top3 后 +$1.86/笔>0，预注册 flip_criteria 全过。用户将其保留为12月第5槽，"
                          "仅做部分平仓执行可行性/成本设计；当前 close 路径不支持部分平仓，"
                          "PASS≠已部署，不改真实出场、不自动上线。"},
+            {"date": "2026-12-22", "verdict": "FAIL (判据翻面, KILLED 退役)",
+             "evidence": "D.prospective n=185 (12-04 时 n=89), 保守 mean +$5.843/笔,"
+                         " 日聚类 t=0.253 (<2 门), 剔 top3 后 −$5.18/笔 (<0 门) ⇒ flip_verdict=FAIL;"
+                         " 12-04 PASS (n=89 t=3.274 +$1.86) 被新增 96 笔推翻, 旧 PASS 作废不得继承。"
+                         " 预注册判据不过 ⇒ 不转正, 12-18 设计复核前提失效, 裁 KILLED;"
+                         " 采集在共享 breakeven 埋点内, 未停采。见 docs/debates/DEB-20261222-shadow-16-adjudication.md。"},
         ],
         notes="2026-10-22 补登记 (全链路复查 R2: KILLED 项下藏活跃新实验 = 跟踪/告警盲区)。"
               "读数命令: 看 data/breakeven_shadow_settlement.json::D.prospective "

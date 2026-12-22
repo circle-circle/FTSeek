@@ -163,7 +163,8 @@ class TestP4EntryBandWidenNotFakePending:
         from app.playbook.shadow_registry import ADJUDICATED
         assert "entry_band_widen" in ADJUDICATED
         rec = ADJUDICATED["entry_band_widen"]
-        assert rec["read_at"] == "2026-10-04"
+        # 10/04 首读；2026-12-22 重跑后 read_at 前移 (同 NOT_ESTABLISHED_KEEP_SAMPLING，非假待裁)
+        assert rec["read_at"] >= "2026-10-04"
         assert rec["needs_user"] is False
         # note 双锚 (test_adjudicated_note_anchor 守卫): script + doc 出处
         assert "settle_entry_band_widen.py" in rec["note"]

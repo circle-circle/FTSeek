@@ -92,6 +92,13 @@
 
 - 2026-11-30 及以前流水已原样移至 `docs/archive/handoff-archive-2026-11.md`；本文件只保留现役队列与 2026-12 起流水。
 
+## 2026-12-22 · 【用户「按建议优化执行」】值班简报治理批：影子 16 项读数登记 + W7 53 新键落 DEB 定口径
+
+- **执行**：ADJUDICATED 更新 12 项（read_at 2026-12-22 / recheck 2027-01-21）+ 首次登记 4 项；`be_half_at_arm_d` 翻面 FAIL（n185 / t=0.253 / 剔top3 −$5.18）→ `KILLED`（12-04 PASS 作废，共享 breakeven 埋点未停采）；`exit_disable_cf` DEAD_SIGNAL_EXIT n=75 判据全过（saved 中位 0.2173% / 持有更优 78.7%）→ `needs_user=True` 待裁（DEB-20260904）。`data/chg_denominator_baseline.json` divergent 90→128（追加 38 条 09-21 前 pre-fix 键，refs 4 条写裁决出处）；重跑 `_check_chg_denominator` new 53→15（9 真分叉=ctx 昨收陈旧 + 6 时点差误报）。`decisions.jsonl` 追加 `invariant:W7_chg_denominator_divergence` FIX_NOW（action_due_by 2026-12-31 / review_by 2027-01-15）。
+- **新文档**：`docs/debates/DEB-20261222-shadow-16-adjudication.md`、`docs/debates/DEB-20261222-w7-chg-denominator-residual.md`。
+- **未做**：未改策略/阈值/仓位/prompt/交易库/cron，未重启；`exit_disable_cf` 禁用/放宽属出场行为变更须另立 DEB + 用户裁；W7 两条修复建议（prev_close 新鲜度守卫、W7 配对时差门）未实施。
+- **待裁**：`exit_disable_cf`（DEAD_SIGNAL_EXIT 禁用 / 放宽 / 再攒）。
+
 ## 2026-12-18 · 【用户「重启验证检查」】全链实施批已重启激活，启动冒烟8/8
 
 - **结论**：全链实施批已通过重启与启动健康验收。MainPID **1423928**，active/running、NRestarts=0、ActiveEnterTimestamp=16:05:00 CST；启动冒烟8/8，启动后 error 日志为0。FCX SHORT34股与重启前一致，未结出场意图0。Dashboard socket active/listening（127.0.0.1:8901），主 Dashboard service 空闲退出仍属 socket-activated 设计。
