@@ -101,8 +101,8 @@
 ## 2026-12-22 · 【用户「请commit并push」】交易链复查优化批提交与推送回执
 
 - **凭据**：实现提交 **`e8216d6e5`**（40文件，+3228/−162），已推送 **`origin/fix/20261222-chain-review-optimization`**；pre-commit语法/undefined-name/SSOT/stale-index门禁通过。仅纳入本轮代码、测试和治理文档，未纳入Obsidian生成物、`None_US_TEST`产物、`docs/DA-plan.md`或外部建议草稿。
-- **验证**：提交前相邻891P/1S、资本流24P；资本流相邻影子套件另2F为`trigger_context: busy`，不属本批文件。推送后分支upstream已建立，远程返回可创建PR链接；未直接推main、未创建PR。
-- **未验证/下一步**：未跑全仓pytest、未做REAL端到端；上述生成物和其他WIP仍留工作树。下一机械点仍为自然窗与最终合并净额复核，PR合并/进main须另行授权。
+- **验证**：提交前相邻891P/1S、资本流24P；资本流相邻影子套件另2F为`trigger_context: busy`，不属本批文件。推送后分支upstream已建立，远程返回可创建PR链接；用户随后明确「请直接推送main」，`2605518a1..9f30c0458`已fast-forward进入`origin/main`，未创建PR。
+- **未验证/下一步**：未跑全仓pytest、未做REAL端到端；上述生成物和其他WIP仍留工作树。下一机械点仍为自然窗与最终合并净额复核；main已同步至`9f30c0458`，后续提交仍按正常复查/授权流程。
 
 ## 2026-12-22 · 【用户「按建议执行」】收益尺子＋admission/canary/共享锁修复批落地并重启激活
 
