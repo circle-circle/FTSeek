@@ -9,7 +9,7 @@ COALESCE(pnl_net, realized_pnl), 但复盘链漏改, 辩论触发/lesson 提取�
 本文件钉住:
   1. 毛正净负 + 盘前入场 ⇒ 不触发辩论 (核心守卫)
   2. 毛正净正 + 盘前入场 ⇒ 仍触发辩论 (放行安全方向, 双向审计)
-  3. pnl_net=NULL 旧行 ⇒ 回退毛额 (COALESCE 语义, 历史行行为不变)
+  3. pnl_net=NULL 旧行 ⇒ 仅在毛/费双已知时回算毛-费；不得直接回退毛额
   4. net_pnl=0 是合法值 ⇒ 不得被 `or` 当缺失回退成毛额
   5. lesson 提取同口径: 毛正净负不产 lesson / 金额用净额
 """
@@ -57,10 +57,10 @@ class TestDebateTriggerNetBasis:
         assert a.needs_debate is True
         assert "净盈利" in a.debate_reason
 
-    def test_null_pnl_net_falls_back_to_gross(self, analyzer):
-        """旧行 pnl_net=NULL ⇒ COALESCE 语义回退毛额, 历史行为不变"""
+    def test_null_pnl_net_uses_gross_minus_fees_not_gross(self, analyzer):
+        """毛 30 / 费 4.33 / 净缺失 ⇒ 回算 25.67，不得把毛 30 当净额。"""
         a = analyzer._analyze_single_trade(_premarket(30.0, None), {})
-        assert a.net_pnl == 30.0
+        assert a.net_pnl == pytest.approx(25.67)
         assert a.needs_debate is True
 
     def test_zero_net_is_legal_not_fallback(self, analyzer):

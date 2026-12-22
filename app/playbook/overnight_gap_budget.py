@@ -403,9 +403,24 @@ def book_partial_reduction(conn, *, owner: Dict[str, Any], decision: Dict[str, A
         pos = dict(zip((c[0] for c in pos_cur.description), pos_row))
         pos_order = str(pos.get("entry_broker_order_id") or "")
         owner_order = str(owner.get("entry_order_id") or "")
-        if (str(pos.get("direction")).upper() != str(row[1]).upper()
-                or pos.get("entry_time") != row[3]
-                or (pos_order and owner_order and pos_order != owner_order)):
+        if str(pos.get("direction")).upper() != str(row[1]).upper():
+            raise ValueError("partial reduction open_positions identity mismatch")
+        if pos_order and owner_order and pos_order != owner_order:
+            raise ValueError("partial reduction open_positions identity mismatch")
+        entry_time_matches = pos.get("entry_time") == row[3]
+        same_order = bool(pos_order and owner_order and pos_order == owner_order)
+        instruction_link = str(meta.get("playbook_instruction_id") or "")
+        adopted_recovery = (
+            not pos_order and owner_order and not entry_time_matches
+            and meta.get("adopted") is True
+            and meta.get("adopt_origin") == "position_sync"
+            and bool(instruction_link)
+            and instruction_link == str(owner.get("instruction_id") or "")
+            and str(pos.get("owner_strategy") or "") == "auto_main"
+        )
+        # 仅接受三类已证身份：同一入场订单、旧式入场时间一致、或 PositionSync 采用记录
+        # 的订单/指令链/数量全部吻合。缺订单号不是替换仓证据；成本与 owner 标签不作锚。
+        if not (same_order or entry_time_matches or adopted_recovery):
             raise ValueError("partial reduction open_positions identity mismatch")
         try:
             pos_size = float(pos.get("size"))
@@ -414,11 +429,21 @@ def book_partial_reduction(conn, *, owner: Dict[str, Any], decision: Dict[str, A
         if not any(math.isclose(pos_size, candidate, abs_tol=1e-9)
                    for candidate in (owner_qty, remaining)):
             raise ValueError("partial reduction open_positions quantity conflict")
+        repair_projection = not entry_time_matches and (same_order or adopted_recovery)
         position_changed = conn.execute(
-            "UPDATE open_positions SET size=?,is_partially_reduced=1,updated_at=? "
-            "WHERE symbol=? AND direction=? AND size=? AND entry_time=?",
-            (remaining, datetime.fromtimestamp(confirmed_at, ET).isoformat(),
-             row[6], row[1], pos_size, row[3]),
+            "UPDATE open_positions SET size=?,is_partially_reduced=1,updated_at=?,"
+            "entry_time=?,avg_entry_price=?,entry_broker_order_id=? "
+            "WHERE symbol=? AND direction=? AND size=? AND entry_time=? "
+            + ("AND (entry_broker_order_id IS NULL OR entry_broker_order_id='' "
+               "OR entry_broker_order_id=?)" if owner_order else ""),
+            (
+                remaining, datetime.fromtimestamp(confirmed_at, ET).isoformat(),
+                row[3] if repair_projection else pos.get("entry_time"),
+                row[2] if repair_projection else pos.get("avg_entry_price"),
+                owner_order or pos_order or None,
+                row[6], row[1], pos_size, pos.get("entry_time"),
+                *(() if not owner_order else (owner_order,)),
+            ),
         ).rowcount
         if position_changed != 1:
             raise ValueError("partial reduction open_positions CAS failed")

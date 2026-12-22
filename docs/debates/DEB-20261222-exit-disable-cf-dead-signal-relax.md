@@ -86,3 +86,9 @@
   `tests/test_graduation_golden.py` 现役哈希字面量同步 (均引本 DEB)。
 - 重启: 未平仓 1 笔 (US.COIN SHORT 19 @93.62, 隔夜) 确认后 `systemctl restart ftseek-us`;
   生效以「新平仓行 `metadata_json.config_version` == exit-f33bc8c924aa」为活体证据 (§5)。
+
+## 8. 12-21 NUE 边界补记（2026-12-22 独立复查）
+
+- NUE #2090 的 bar/报表 `mfe_pct=0.1549%`，但在线触发字段 `mfe_gate_pct=0.1285%`、实际 `dead_signal_exit.mfe_at_trigger=0.1285%`。
+- 因此 §3 的 bar 回放会把 NUE 归为「0.15 新阈值不触发」，在线新规则却仍触发。**§3「两变体相对比较不受影响」仅可作分布级近似，不适用于阈值边界样本的触发分类**；NUE 的全禁反事实 saved +$19.03 不能当作 0.15 变体的在线收益证据。
+- 观察期逐笔并列记录 `mfe_gate_pct / mfe_pct / 新旧阈值是否触发`，单独统计分类翻转数。该边界不触发即时回滚，也不支持继续放宽；原 §4 的 20 交易日/样本与回滚判据不变。

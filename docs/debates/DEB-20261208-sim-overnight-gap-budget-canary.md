@@ -174,3 +174,14 @@
 - **验证**：`pytest tests/playbook/test_overnight_gap_budget_canary_report.py` **19 passed**（+6 新：LONG/SHORT excluded 滑点+总成本、缺价 fail-soft None、缺费 total None、helper↔settle_event 四组方向不变量）；相邻 `test_overnight_gap_budget_canary.py`＋`test_overnight_gap_budget_shadow.py` 合 **62 passed**；`py_compile` OK；`git diff --check` 本两文件净（obsidian_vault 133 .md 系他人 WIP，未触碰）。
 - **凭据**：`scripts/overnight_gap_budget_canary_report.py`＋`tests/playbook/test_overnight_gap_budget_canary_report.py`（未 commit）；零 app/config/cron/env 改动、零重启。回滚＝`git checkout` 两文件。
 - **未验证/仍待**：F1-a 前瞻影子（**启发式信号定义＋预注册阈值待用户签**；trim 时点 `profit_atr_signed` 可由既录 `atr`/`cohort`/`horizon`/`entry_price`/`plan.reference_price` 算得，签批后测量影子可 scripts-only 实现）与执行侧过滤（另批，退出行为变更）；PDD2014 结算待 12-10 bar（quota 阻塞）；RFC-225 经济改善（n=2，不得宣称）。**全成本测量补完 ≠ 执行侧已修复；代价透明 ≠ 冗余腿已消除。**
+
+## 11. 12-16 测量收口与最新实臂读数（用户「按建议执行，并将情况记录deb文件」）
+
+本轮实施/成本论证与完整凭据见 [DEB-20261216-profit-loss-cost-and-replay-closure](DEB-20261216-profit-loss-cost-and-replay-closure.md) §3/§7；本节是原实臂议题续记，不改原RFC、B4预注册或历史结算。
+
+- **修正**：原数量/滑点/退出腿费用数学正确；报告此前读取却未展示整仓合并毛/净额。现补 `trade_outcomes` 每交易一次原账本已平合并值（缺失/未平NULL、不重复加减仓事件净额），另增离线 `expected_next_session/next_session_match` 和覆盖计数。日K缺口诊断不静默删改原事件/aggregate，缺口/未知不得当可信次日证据。零执行/参数/历史经济列改动。
+- **凭据**：本议题仅 `scripts/overnight_gap_budget_canary_report.py`＋`tests/playbook/test_overnight_gap_budget_canary_report.py`，3其他工程文件属资本流去重；本节、交接与新跨模块DEB为治理记录。未重启、提交、推送或调用模型/行情/券商API。
+- **验证**：独立最终定向束67P（资本流18＋canary31＋相邻消费者18），`/tmp/profit_cost_independent_20261216.log`。真实只读 `report.run(DB,KLINE)` rc0、UTC12-16 01:10:29，完整产物 `/tmp/profit_cost_canary_verified_20261216.json`；主审已核JSON与日志。4夜/3ET日、次日日K匹配4/4、pending0、excluded仅MSFT2007。AMZN−3.3002/GOOG+14.262/PDD−0.8928/META−55.7865，ΣΔnet−45.7175、剔最大+10.069、winner-miss3/4。PDD已随12-10日K结算，META仍未平但12-14单夜已结算；§10的pending/n2属旧时点，不继承为当前状态。
+- **整仓分列**：1972/2001/2007/2014已平合并毛/净为−106.44/−112.67、−158.40/−164.59、+70.14/+64.04、−5.35/−11.67 USD，combined均true；META2038最终未知。四闭仓已知净合计−224.89含日内MSFT，不能与隔夜反事实相加，不能归因canary效果。
+- **不确定性**：按减仓ET日聚类n3，日均Δnet−17.0661 USD，95%CI[−100.7416,+66.6093]，近似80% power MDE100.0428 USD/日。远未达≥30夜∧≥10ET日最低框架，**不判经济PASS/FAIL，不换参数追正，不自动回补**。
+- **未验证**：次日盘前退出无新自然案例；完整因果效果与经济毕业未验；F1-a启发式信号/前瞻影子/执行过滤仍另裁。原服务MainPID1098258不动，scripts-only无重启；测量增强不等于执行冗余已消除。

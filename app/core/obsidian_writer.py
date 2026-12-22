@@ -922,6 +922,10 @@ class ObsidianWriter:
             overnight_count=len(opens),
             win_rate=round(data['win_rate'], 2) if data.get('win_rate') is not None else None,
             total_pnl=round(data['total_pnl'], 2) if data.get('total_pnl') is not None else None,
+            partial_realized_net=(round(data['partial_realized_net'], 2)
+                                  if data.get('partial_realized_net') is not None else None),
+            realized_known_net=(round(data['realized_known_net'], 2)
+                                if data.get('realized_known_net') is not None else None),
         )
 
         _ov_line = (f"- **总交易**: {data.get('total_trades', 0)}（今日触达；"
@@ -952,6 +956,11 @@ class ObsidianWriter:
             if direction_provenance.get('existing_position_skipped'):
                 direction_lines.append(
                     f"- **已有持仓跳过**: {direction_provenance['existing_position_skipped']}"
+                )
+            for rejection in direction_provenance.get('admission_rejections') or []:
+                direction_lines.append(
+                    f"- **准入拒绝**: {rejection.get('symbol')} | "
+                    f"{rejection.get('original_direction')} | {rejection.get('gate_reason')}"
                 )
         direction_block = (
             "\n\n## 方向产出与执行状态\n" + "\n".join(direction_lines)
@@ -999,8 +1008,23 @@ class ObsidianWriter:
             _win_rate_text = f"{_win_rate_value:.1%}"
         _total_pnl_value = data.get('total_pnl', 0)
         _total_pnl_text = "n/a" if _total_pnl_value is None else f"{float(_total_pnl_value):+.2f}"
-        _net_line = (f"- **已知净额 ({_net_measurable}/{len(trades)} 笔可测)**: "
+        _net_line = (f"- **全平已知净额 ({_net_measurable}/{len(trades)} 笔可测)**: "
                      f"{_total_pnl_text}{_unknown_suffix}")
+        _partial_block = ""
+        _partial_n = data.get('partial_reduction_count') or 0
+        _partial_unknown = (data.get('partial_net_unknown_count') or 0) + (
+            data.get('partial_metadata_errors') or 0)
+        if _partial_n or _partial_unknown:
+            _partial_value = data.get('partial_realized_net')
+            _partial_text = "n/a" if _partial_value is None else f"{float(_partial_value):+.2f}"
+            _partial_unknown_text = f" | {_partial_unknown} 腿未知" if _partial_unknown else ""
+            _realized_value = data.get('realized_known_net')
+            _realized_text = "n/a" if _realized_value is None else f"{float(_realized_value):+.2f}"
+            _partial_block = (
+                f"\n- **未平仓部分减仓已实现净额 ({_partial_n} 腿)**: "
+                f"{_partial_text}{_partial_unknown_text}"
+                f"\n- **含部分减仓的已实现可核净额**: {_realized_text}"
+            )
         content = f"""{fm}
 
 # 盘后复盘: {market} ({date_str})
@@ -1008,7 +1032,7 @@ class ObsidianWriter:
 ## 概览
 {_ov_line}
 - **胜率 (已平可测净额口径)**: {_win_rate_text}
-{_net_line}
+{_net_line}{_partial_block}
 - **最大单笔持仓回撤**: {_dd_line}
 
 ## 交易明细 (仅已平仓)

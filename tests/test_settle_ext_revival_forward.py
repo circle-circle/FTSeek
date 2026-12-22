@@ -54,6 +54,8 @@ def _row(sym, td, net, gm=None, erd=None, notional=1000.0):
 def run_settle(tmp_path, monkeypatch):
     def _run(rows, window_start="2026-12-08"):
         db = tmp_path / "t.db"
+        if db.exists():
+            db.unlink()
         _mkdb(db, rows)
         report = tmp_path / "out.json"
         monkeypatch.setattr(mod, "DB", db)
@@ -116,3 +118,20 @@ def test_empty_cohort_no_crash(run_settle):
     assert out["cohort"]["n_trades"] == 0
     assert out["verdict"] == "KEEP_SAMPLING"
     assert out["three_rows"]["all_net_bps"] == 0.0
+
+
+def test_x1_never_enters_original_research_cohort(run_settle):
+    baseline_rows = [
+        _row("US.A", "2026-12-08", 10.0, "research_momentum"),
+        _row("US.B", "2026-12-09", 20.0, "research_momentum"),
+    ]
+    baseline = run_settle(baseline_rows)
+    x1 = _row("US.X1", "2026-12-10", 999.0, "research_momentum")
+    x1["meta"]["experiment_arm"] = "EXT_X1"
+    expanded = run_settle(baseline_rows + [x1])
+    assert expanded["cohort"] == baseline["cohort"]
+    assert expanded["three_rows"] == baseline["three_rows"]
+    assert expanded["arms"] == baseline["arms"]
+    assert expanded["sample_gate"] == baseline["sample_gate"]
+    assert expanded["x1_excluded"]["n"] == 1
+    assert expanded["x1_excluded"]["symbols"] == ["US.X1"]

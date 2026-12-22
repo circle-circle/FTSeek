@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import sqlite3
+import json
+import pytest
 
 from app.analysis.plan_effectiveness import PlanEffectivenessTracker
 
@@ -19,7 +21,7 @@ def _build_db(path):
         " id INTEGER PRIMARY KEY, date TEXT, symbol TEXT, direction TEXT,"
         " decision_id TEXT,"
         " entry_price REAL, stop_loss REAL, take_profit REAL, confidence INTEGER,"
-        " triggered INTEGER, executed INTEGER, skip_reason TEXT)"
+        " triggered INTEGER, executed INTEGER, skip_reason TEXT, raw_instruction_json TEXT)"
     )
     conn.execute(
         "CREATE TABLE trade_records ("
@@ -84,6 +86,30 @@ def test_abandoned_entry_confirm_enters_denominator(tmp_path):
     assert abandoned[0]["symbol"] == "US.AVGO"
     assert abandoned[0]["traded"] is False
     assert abandoned[0]["skip_reason"] == "entry_confirm_reversed"
+
+
+def test_admission_rejected_enters_denominator_with_original_direction(tmp_path):
+    db = tmp_path / "trades.db"
+    _build_db(db)
+    raw = json.dumps({"admission": {"original_direction": "BUY"}})
+    with sqlite3.connect(str(db)) as conn:
+        conn.execute(
+            "INSERT INTO playbook_instructions (id,date,symbol,direction,decision_id,entry_price,"
+            " stop_loss,take_profit,confidence,triggered,executed,skip_reason,raw_instruction_json)"
+            " VALUES (9,'2026-10-19','US.NEW','SKIP','DA-NEW',10.0,0,0,50,1,0,"
+            " 'admission: PRICE_BELOW_FEE_FLOOR',?)", (raw,))
+        conn.commit()
+    tracker = PlanEffectivenessTracker(db_path=str(db), output_dir=str(tmp_path / "out"))
+    report = tracker.evaluate_daily_plan("2026-10-19")
+    assert report["planned_count"] == 9
+    assert report["traded_planned_count"] == 7
+    assert report["traded_rate"] == pytest.approx(7 / 9)
+    target = next(row for row in report["targets"] if row["symbol"] == "US.NEW")
+    planned_target = next(row for row in tracker._load_battle_plan("2026-10-19")["targets"]
+                          if row["symbol"] == "US.NEW")
+    assert planned_target["direction"] == "LONG"
+    assert target["status"] == "rejected_admission" and target["traded"] is False
+    assert "admission rejected" in report["execution_rate_basis"]
 
 
 def test_no_abandoned_targets_keeps_full_rate(tmp_path):

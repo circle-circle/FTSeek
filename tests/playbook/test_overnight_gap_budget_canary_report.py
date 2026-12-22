@@ -240,3 +240,107 @@ def test_slippage_helper_matches_settle_event(direction, fill, expected):
     assert report._trim_slippage_usd(100.0, fill, 4, direction) == expected
     out = report.settle_event(event(direction=direction, fill=fill), direction, "d", 90.0)
     assert out["trim_slippage_usd"] == expected
+
+
+def test_closed_trade_outcome_uses_combined_values_once(tmp_path):
+    meta = json.loads(_meta())
+    meta["exit_telemetry"] = {"partial_reductions_combined": True}
+    meta["overnight_gap_budget_canary"]["events"] *= 2
+    trades = [(2001, "US.MSFT", "LONG", json.dumps(meta), "RTH_EXIT",
+               "2026-12-10T10:00:00-05:00", 5.0, 0.0, "PLAYBOOK_SIM")]
+    db, kl = _setup(tmp_path, trades, _NEXT_BAR)
+    out = report.run(db, kl)
+    assert len(out["trade_outcomes"]) == 1
+    result = out["trade_outcomes"][0]
+    assert result["closed"] is True
+    assert result["realized_pnl"] == 5.0 and result["pnl_net"] == 0.0
+    assert result["partial_reductions_combined"] is True
+    assert out["aggregate"]["sum_delta_net"] == 68.0
+    assert out["measurement_coverage"]["position_nights"] == 1
+
+
+def test_open_trade_outcome_is_not_final_even_with_partial_values(tmp_path):
+    trades = [(2038, "US.MSFT", "LONG", _meta(), "", None,
+               -100.0, -102.0, "PLAYBOOK_SIM")]
+    db, kl = _setup(tmp_path, trades, _NEXT_BAR)
+    result = report.run(db, kl)["trade_outcomes"][0]
+    assert result["closed"] is False
+    assert result["realized_pnl"] is None and result["pnl_net"] is None
+
+
+def test_missing_closed_trade_net_is_unknown(tmp_path):
+    trades = [(2001, "US.MSFT", "LONG", _meta(), "RTH_EXIT",
+               "2026-12-10T10:00:00-05:00", 5.0, None, "PLAYBOOK_SIM")]
+    db, kl = _setup(tmp_path, trades, _NEXT_BAR)
+    result = report.run(db, kl)["trade_outcomes"][0]
+    assert result["closed"] is True and result["pnl_net"] is None
+
+
+def test_intraday_excluded_trade_still_has_actual_outcome(tmp_path):
+    meta = json.loads(_meta())
+    meta["exit_telemetry"] = {"partial_reductions_combined": True}
+    trades = [(2007, "US.MSFT", "SHORT", json.dumps(meta), "PRE_CLOSE_EXIT",
+               "2026-12-09T15:52:38-05:00", 70.14, 66.0, "PLAYBOOK_SIM")]
+    db, kl = _setup(tmp_path, trades, _NEXT_BAR)
+    out = report.run(db, kl)
+    assert out["events"] == []
+    assert out["trade_outcomes"][0]["pnl_net"] == 66.0
+    assert out["trade_outcomes"][0]["net_basis"] == "combined_final_ledger"
+
+
+def test_uncombined_external_close_net_is_unknown(tmp_path):
+    trades = [(2007, "US.MSFT", "SHORT", _meta(), "external_close",
+               "2026-12-09T15:52:38-05:00", 70.14, 66.0, "PLAYBOOK_SIM")]
+    db, kl = _setup(tmp_path, trades, _NEXT_BAR)
+    result = report.run(db, kl)["trade_outcomes"][0]
+    assert result["realized_pnl"] == 70.14
+    assert result["pnl_net"] is None
+    assert result["net_basis"] == "unknown_partial_legs_not_combined"
+
+
+def test_malformed_event_date_degrades_only_calendar_diagnosis(tmp_path):
+    meta = json.loads(_meta())
+    meta["overnight_gap_budget_canary"]["events"][0]["date_et"] = ""
+    trades = [(2038, "US.MSFT", "LONG", json.dumps(meta), "", "", None, None, "PLAYBOOK_SIM")]
+    db, kl = _setup(tmp_path, trades, _NEXT_BAR)
+    out = report.run(db, kl)
+    assert out["events"][0]["expected_next_session"] is None
+    assert out["events"][0]["next_session_match"] is None
+    assert out["measurement_coverage"]["calendar_unknown"] == 1
+
+
+@pytest.mark.parametrize("day,next_day", [
+    ("2026-12-09", "2026-12-10"),
+    ("2026-12-11", "2026-12-14"),
+    ("2026-12-24", "2026-12-28"),
+])
+def test_next_session_check_is_offline_and_preserves_settlement(tmp_path, monkeypatch, day, next_day):
+    from app.utils import holiday_calendar
+
+    def no_network(*args, **kwargs):
+        pytest.fail("read-only report must not request calendar API")
+
+    monkeypatch.setattr(holiday_calendar, "_futu_request_trading_days", no_network)
+    trades = [(2038, "US.MSFT", "LONG", _meta(day), "", "", None, None, "PLAYBOOK_SIM")]
+    symbols = {"US.MSFT": {"bars": [{"time": next_day, "open": 90.0}]}}
+    db, kl = _setup(tmp_path, trades, symbols)
+    out = report.run(db, kl)
+    assert out["events"][0]["expected_next_session"] == next_day
+    assert out["events"][0]["next_session_match"] is True
+    assert out["measurement_coverage"]["next_session_matched"] == 1
+    assert out["aggregate"]["sum_delta_net"] == 34.0
+
+
+def test_missing_next_session_bar_is_visible_without_changing_legacy_cohort(tmp_path):
+    trades = [(2038, "US.MSFT", "LONG", _meta(), "", "", None, None, "PLAYBOOK_SIM")]
+    symbols = {"US.MSFT": {"bars": [{"time": "2026-12-11", "open": 90.0}]}}
+    db, kl = _setup(tmp_path, trades, symbols)
+    out = report.run(db, kl)
+    assert out["events"][0]["expected_next_session"] == "2026-12-10"
+    assert out["events"][0]["next_session_match"] is False
+    assert out["measurement_coverage"]["next_session_mismatch"] == 1
+    assert out["aggregate"]["sum_delta_net"] == 34.0
+
+
+def test_unsupported_offline_calendar_year_is_unknown():
+    assert report._next_session_date("2028-12-31") is None

@@ -73,7 +73,8 @@ def _schema(db_path: Path, direction="LONG"):
     conn.execute("""
         CREATE TABLE open_positions (
             symbol TEXT PRIMARY KEY, direction TEXT, size REAL, avg_entry_price REAL,
-            entry_time TEXT, sync_status TEXT, updated_at TEXT, is_partially_reduced INTEGER)""")
+            entry_time TEXT, sync_status TEXT, updated_at TEXT, is_partially_reduced INTEGER,
+            entry_broker_order_id TEXT, owner_strategy TEXT)""")
     conn.execute("CREATE TABLE capital_state (id INTEGER PRIMARY KEY, trade_env INTEGER, current_equity REAL)")
     entry_time = "2026-12-08T09:35:00-05:00"
     conn.execute(
@@ -427,6 +428,151 @@ def test_null_entry_order_and_fractional_quantity_do_not_wedge_booking(tmp_path)
     assert _book_playbook_exit_result(_dual(), result, conn=conn) == 0
     assert _row(conn)["quantity"] == pytest.approx(6.5)
     assert conn.execute("SELECT size FROM open_positions").fetchone()[0] == pytest.approx(6.5)
+    conn.close()
+
+
+def test_position_sync_adoption_identity_is_repaired_atomically(tmp_path):
+    conn = _schema(tmp_path / "adopted-recovery.db")
+    conn.execute(
+        "UPDATE trade_records SET direction='SHORT',entry_price=49.67,quantity=80,"
+        "entry_time='2026-12-17T09:50:21-05:00',futu_order_id='8474418' WHERE id=1")
+    meta = json.loads(_row(conn)["metadata_json"])
+    meta.update({"adopted": True, "adopt_origin": "position_sync", "playbook_instruction_id": 1})
+    conn.execute("UPDATE trade_records SET metadata_json=? WHERE id=1", (json.dumps(meta),))
+    conn.execute(
+        "UPDATE open_positions SET direction='SHORT',size=34,avg_entry_price=48.601,"
+        "entry_time='2026-12-17T22:50:39.054627',entry_broker_order_id=NULL,"
+        "owner_strategy='auto_main' WHERE symbol='US.TEST'")
+    conn.commit()
+    result = _partial_request(conn, direction="SHORT", trim=46, fill=50.46)
+    dual = _dual()
+    assert _book_playbook_exit_result(dual, result, conn=conn) == 0
+    row = _row(conn)
+    assert row["quantity"] == 34
+    pos = dict(conn.execute("SELECT * FROM open_positions").fetchone())
+    assert pos["size"] == 34 and pos["is_partially_reduced"] == 1
+    assert pos["entry_time"] == "2026-12-17T09:50:21-05:00"
+    assert pos["avg_entry_price"] == 49.67
+    assert pos["entry_broker_order_id"] == "8474418"
+    assert pos["owner_strategy"] == "auto_main"
+    # ACK 重放幂等：身份已修复且 intent 已入账，不重复费用或事件。
+    assert _book_playbook_exit_result(dual, result, conn=conn) == 0
+    assert len(json.loads(_row(conn)["metadata_json"])["overnight_gap_budget_canary"]["events"]) == 1
+    conn.close()
+
+
+def test_matching_entry_order_allows_stale_projection_repair(tmp_path):
+    conn = _schema(tmp_path / "order-anchored.db")
+    conn.execute("UPDATE open_positions SET entry_broker_order_id='E1',avg_entry_price=90.0,"
+                 "entry_time='2026-12-17T22:50:39' WHERE symbol='US.TEST'")
+    conn.commit()
+    assert _book_playbook_exit_result(_dual(), _partial_request(conn), conn=conn) == 0
+    pos = dict(conn.execute("SELECT * FROM open_positions").fetchone())
+    assert pos["entry_broker_order_id"] == "E1"
+    assert pos["avg_entry_price"] == 100.0
+    assert pos["entry_time"] == "2026-12-08T09:35:00-05:00"
+    conn.close()
+
+
+def test_conflicting_entry_order_rolls_back_identity_repair(tmp_path):
+    conn = _schema(tmp_path / "order-conflict.db")
+    conn.execute("UPDATE open_positions SET entry_broker_order_id='OTHER',avg_entry_price=90.0,"
+                 "entry_time='2026-12-17T22:50:39' WHERE symbol='US.TEST'")
+    conn.commit()
+    with pytest.raises(ValueError, match="open_positions identity mismatch"):
+        _book_playbook_exit_result(_dual(), _partial_request(conn), conn=conn)
+    assert _row(conn)["quantity"] == 10
+    assert dict(conn.execute("SELECT * FROM open_positions").fetchone())["entry_broker_order_id"] == "OTHER"
+    conn.close()
+
+
+def test_unproven_legacy_time_mismatch_still_fails_closed(tmp_path):
+    conn = _schema(tmp_path / "legacy-mismatch.db")
+    conn.execute("UPDATE open_positions SET entry_time='2026-12-17T22:50:39',"
+                 "entry_broker_order_id=NULL WHERE symbol='US.TEST'")
+    conn.commit()
+    with pytest.raises(ValueError, match="open_positions identity mismatch"):
+        _book_playbook_exit_result(_dual(), _partial_request(conn), conn=conn)
+    assert _row(conn)["quantity"] == 10
+    conn.close()
+
+
+def test_adopted_row_with_wrong_instruction_link_still_fails_closed(tmp_path):
+    conn = _schema(tmp_path / "wrong-adoption-link.db")
+    conn.execute("UPDATE open_positions SET entry_time='2026-12-17T22:50:39',"
+                 "entry_broker_order_id=NULL,owner_strategy='auto_main' WHERE symbol='US.TEST'")
+    meta = json.loads(_row(conn)["metadata_json"])
+    meta.update({"adopted": True, "adopt_origin": "position_sync", "playbook_instruction_id": 999})
+    conn.execute("UPDATE trade_records SET metadata_json=? WHERE id=1", (json.dumps(meta),))
+    conn.commit()
+    result = _partial_request(conn)
+    result["owner"]["instruction_id"] = 1  # owner=1, metadata=999，禁止错链恢复
+    with pytest.raises(ValueError, match="open_positions identity mismatch"):
+        _book_playbook_exit_result(_dual(), result, conn=conn)
+    assert _row(conn)["quantity"] == 10
+    conn.close()
+
+
+def test_adopted_row_with_empty_instruction_link_fails_closed(tmp_path):
+    conn = _schema(tmp_path / "empty-adoption-link.db")
+    conn.execute("UPDATE open_positions SET entry_time='2026-12-17T22:50:39',"
+                 "entry_broker_order_id=NULL,owner_strategy='auto_main' WHERE symbol='US.TEST'")
+    meta = json.loads(_row(conn)["metadata_json"])
+    meta.update({"adopted": True, "adopt_origin": "position_sync"})
+    meta.pop("playbook_instruction_id", None)
+    conn.execute("UPDATE trade_records SET metadata_json=? WHERE id=1", (json.dumps(meta),))
+    conn.commit()
+    result = _partial_request(conn)
+    result["owner"]["instruction_id"] = None
+    with pytest.raises(ValueError, match="open_positions identity mismatch"):
+        _book_playbook_exit_result(_dual(), result, conn=conn)
+    assert _row(conn)["quantity"] == 10
+    conn.close()
+
+
+def test_normal_partial_reduction_preserves_broker_weighted_cost(tmp_path):
+    conn = _schema(tmp_path / "weighted-cost.db")
+    conn.execute("UPDATE open_positions SET avg_entry_price=99.25 WHERE symbol='US.TEST'")
+    conn.commit()
+    assert _book_playbook_exit_result(_dual(), _partial_request(conn), conn=conn) == 0
+    pos = dict(conn.execute("SELECT * FROM open_positions").fetchone())
+    assert pos["avg_entry_price"] == 99.25
+    assert pos["entry_time"] == "2026-12-08T09:35:00-05:00"
+    conn.close()
+
+
+def test_final_close_after_identity_repair_cleans_remaining_position(tmp_path):
+    conn = _schema(tmp_path / "final-after-repair.db")
+    conn.execute(
+        "UPDATE trade_records SET direction='SHORT',entry_price=49.67,quantity=80,"
+        "entry_time='2026-12-17T09:50:21-05:00',futu_order_id='8474418' WHERE id=1")
+    meta = json.loads(_row(conn)["metadata_json"])
+    meta.update({"adopted": True, "adopt_origin": "position_sync", "playbook_instruction_id": 1})
+    conn.execute("UPDATE trade_records SET metadata_json=? WHERE id=1", (json.dumps(meta),))
+    conn.execute(
+        "UPDATE open_positions SET direction='SHORT',size=34,avg_entry_price=48.601,"
+        "entry_time='2026-12-17T22:50:39',entry_broker_order_id=NULL,"
+        "owner_strategy='auto_main' WHERE symbol='US.TEST'")
+    conn.commit()
+    assert _book_playbook_exit_result(_dual(), _partial_request(
+        conn, direction="SHORT", trim=46, fill=50.46), conn=conn) == 0
+    row = _row(conn)
+    full_owner = {
+        "close_key": "entry:E1", "kind": "trade",
+        "db_path": conn.execute("PRAGMA database_list").fetchone()[2],
+        "trade_id": 1, "instruction_id": 1, "entry_order_id": "8474418",
+        "entry_time": row["entry_time"], "entry_price": 49.67, "quantity": 34,
+        "source_type": "PLAYBOOK_SIM", "symbol": "US.TEST", "direction": "SHORT",
+    }
+    final = {"success": True, "order_filled": True, "exit_state": "FILLED_UNBOOKED",
+             "owner": full_owner, "decision": {"reason": "SL_INITIAL", "reference_price": 50.0,
+             "metadata": json.loads(row["metadata_json"]), "holding_hours": 1.0},
+             "exit_intent_id": "FULL-REPAIR", "filled_price": 50.0, "dealt_qty": 34,
+             "price_source": "broker_deal", "futu_order_id": "M2",
+             "confirmed_at": datetime(2026, 12, 17, 16, 0, tzinfo=ET).timestamp(),
+             "broker_qty_before": 34, "broker_qty_after": 0}
+    assert _book_playbook_exit_result(_dual(), final, conn=conn) == 1
+    assert conn.execute("SELECT COUNT(*) FROM open_positions").fetchone()[0] == 0
     conn.close()
 
 

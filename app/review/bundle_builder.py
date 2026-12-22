@@ -184,10 +184,11 @@ def build_plan_vs_actual(
         "              then (json_extract(raw_instruction_json, '$.confirmation.price_level') "
         "                    - entry_price) / entry_price * 100 end"
         "       ) as gap_pct, "
-        "       json_extract(raw_instruction_json, '$.entry_archetype') as archetype "
+        "       json_extract(raw_instruction_json, '$.entry_archetype') as archetype, "
+        "       json_extract(raw_instruction_json, '$.admission.original_direction') as admission_original_direction "
         "from playbook_instructions "
         "where date = ? and (direction in ('BUY', 'SELL_SHORT') "
-        "or skip_reason = 'entry_confirm_reversed') order by id",
+        "or skip_reason = 'entry_confirm_reversed' or skip_reason like 'admission:%') order by id",
         (report_date,),
     ).fetchall()]
     instruction_identities = [dict(row) for row in connection.execute(
@@ -209,7 +210,8 @@ def build_plan_vs_actual(
     seen_keys = set()
     for row in instructions:
         instruction_id = int(row["id"])
-        key = (row["symbol"], canonical_plan_direction(row["direction"]))
+        key = (row["symbol"], canonical_plan_direction(
+            row.get("admission_original_direction") or row["direction"]))
         if key not in seen_keys:
             seen_keys.add(key)
             unit_keys.append(key)
@@ -249,7 +251,8 @@ def build_plan_vs_actual(
         planned = planned_by_id.get(instruction_id)
         actual_direction = canonical_plan_direction(trade.get("direction"))
         if planned is not None:
-            planned_direction = canonical_plan_direction(planned.get("direction"))
+            planned_direction = canonical_plan_direction(
+                planned.get("admission_original_direction") or planned.get("direction"))
             if planned_direction == actual_direction:
                 executed_ids.add(instruction_id)
                 executed_keys.add(unit_by_instruction_id[instruction_id])

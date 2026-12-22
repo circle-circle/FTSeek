@@ -130,7 +130,7 @@ class PlanEffectivenessTracker:
             "execution_rate": 0.0,
             "execution_rate_basis": (
                 "strict instruction attribution; traded / "
-                "(non-SKIP targets + entry_confirm_reversed abandoned)"
+                "(non-SKIP targets + entry_confirm_reversed abandoned + admission rejected)"
             ),
         }
 
@@ -244,11 +244,14 @@ class PlanEffectivenessTracker:
             try:
                 rows = conn.execute(
                     "SELECT id, symbol, direction, decision_id, entry_price, stop_loss, take_profit, "
-                    "confidence, triggered, executed, skip_reason "
+                    "confidence, triggered, executed, skip_reason, "
+                    "json_extract(raw_instruction_json, '$.admission.original_direction') "
+                    "AS admission_original_direction "
                     "FROM playbook_instructions "
                     "WHERE date = ? AND ("
                     "  direction != 'SKIP' "
                     "  OR (triggered = 1 AND skip_reason = 'entry_confirm_reversed')"
+                    "  OR skip_reason LIKE 'admission:%'"
                     ")",
                     (date,),
                 ).fetchall()
@@ -271,10 +274,12 @@ class PlanEffectivenessTracker:
                 zone = []
             # 方向归一化: SELL_SHORT→SHORT, BUY→LONG
             _DIR_MAP = {"SELL_SHORT": "SHORT", "SELL": "SHORT", "SHORT": "SHORT", "BUY": "LONG", "LONG": "LONG"}
-            raw_dir = str(r["direction"] or "").upper()
+            raw_dir = str(r["admission_original_direction"] or r["direction"] or "").upper()
             direction = _DIR_MAP.get(raw_dir, raw_dir)
             skip_reason = str(r["skip_reason"] or "")
-            if r["triggered"] and skip_reason == "entry_confirm_reversed":
+            if skip_reason.startswith("admission:"):
+                status = "rejected_admission"
+            elif r["triggered"] and skip_reason == "entry_confirm_reversed":
                 status = "abandoned_entry_confirm"
             else:
                 status = "triggered" if r["triggered"] else (

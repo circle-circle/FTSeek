@@ -103,10 +103,14 @@ def load_budget_and_guardrails(
         from app.core.paths import get_trade_records_db
         connection = safe_sqlite_connect(get_trade_records_db(), timeout=5)
         try:
+            # DA 基线分配统计排除 X1；上方 max_deploy 与 sim_entry_budget 的
+            # 全局账户风险仍包含 X1，防止借隔离绕过总敞口/回撤约束。
             row = connection.execute(
                 "SELECT COALESCE(SUM(entry_price * quantity), 0), COUNT(*) "
                 "FROM trade_records WHERE substr(entry_time,1,10) = ? "
-                "AND source_type IN ('PLAYBOOK_SIM','PLAYBOOK_LIVE')",
+                "AND source_type IN ('PLAYBOOK_SIM','PLAYBOOK_LIVE') "
+                "AND (NOT json_valid(COALESCE(metadata_json,'')) "
+                "OR COALESCE(json_extract(metadata_json,'$.experiment_arm'),'') <> 'EXT_X1')",
                 (today,)
             ).fetchone()
             today_opened_notional = float(row[0] or 0)
@@ -114,7 +118,9 @@ def load_budget_and_guardrails(
             open_row = connection.execute(
                 "SELECT COUNT(*) FROM trade_records "
                 "WHERE source_type IN ('PLAYBOOK_SIM','PLAYBOOK_LIVE') "
-                "AND (exit_time IS NULL OR exit_time = '')"
+                "AND (exit_time IS NULL OR exit_time = '') "
+                "AND (NOT json_valid(COALESCE(metadata_json,'')) "
+                "OR COALESCE(json_extract(metadata_json,'$.experiment_arm'),'') <> 'EXT_X1')"
             ).fetchone()
             open_positions_count = int(open_row[0] or 0)
         finally:

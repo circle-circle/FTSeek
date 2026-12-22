@@ -555,7 +555,7 @@ def attribution_plan(db, today, plan):
         row["symbol"] for row in db.execute(
             "SELECT symbol FROM playbook_instructions WHERE date = ? "
             "AND (direction IN ('BUY','SELL_SHORT') "
-            "OR skip_reason = 'entry_confirm_reversed')", (today,)
+            "OR skip_reason = 'entry_confirm_reversed' OR skip_reason LIKE 'admission:%')", (today,)
         ).fetchall()
     }
     # 标的列表只用于展示；数量与计划单元指标始终以 bundle 为准。

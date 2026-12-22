@@ -89,7 +89,7 @@ def recon_db(tmp_path):
     conn.execute(
         "CREATE TABLE trade_records ("
         "id INTEGER PRIMARY KEY, symbol TEXT, trade_date TEXT, exit_time TEXT, "
-        "exit_price REAL, realized_pnl REAL, fees_est REAL, pnl_net REAL)"
+        "exit_price REAL, realized_pnl REAL, fees_est REAL, pnl_net REAL, metadata_json TEXT)"
     )
     conn.execute(
         "CREATE TABLE capital_state (id INTEGER PRIMARY KEY, current_equity REAL, "
@@ -138,6 +138,34 @@ def test_bridge_closes_on_closing_prints(recon_db):
     assert r["realized_net"] == pytest.approx(-350.0)      # 日报净额口径
     assert r["residual"] == pytest.approx(0.0)
     assert r["within_tolerance"] is True
+
+
+def test_bridge_includes_open_partial_reduction_once(recon_db):
+    import json
+    event = {"date_et": SESSION, "gross_pnl": -100.0, "net_pnl": -105.0}
+    with sqlite3.connect(str(recon_db)) as conn:
+        conn.execute("UPDATE trade_records SET metadata_json=? WHERE symbol='US.CCC'",
+                     (json.dumps({"overnight_gap_budget_canary": {"events": [event]}}),))
+        conn.commit()
+    r = _recon(recon_db)
+    assert r["verdict"] == "ok"
+    assert r["realized_gross"] == pytest.approx(-300.0)  # 桥的 U 已含原仓变动，不重复加减仓毛额
+    assert r["partial_realized_gross"] == pytest.approx(-100.0)
+    assert r["fees"] == pytest.approx(55.0)
+    assert r["realized_net"] == pytest.approx(-455.0)
+    assert r["residual"] == pytest.approx(0.0)
+    assert r["net_unknown"] == 0
+
+
+def test_bridge_marks_unknown_net_without_using_gross(recon_db):
+    with sqlite3.connect(str(recon_db)) as conn:
+        conn.execute("UPDATE trade_records SET pnl_net=NULL,fees_est=NULL WHERE symbol='US.AAA'")
+        conn.commit()
+    r = _recon(recon_db)
+    assert r["verdict"] == "ok"
+    assert r["realized_net"] == pytest.approx(80.0)
+    assert r["net_unknown"] == 1
+    assert "净额待核 1" in das._format_equity_recon_line(r)
 
 
 def test_single_row_current_with_history_completes_bridge(recon_db):
@@ -219,7 +247,7 @@ def test_missing_capital_state_table_not_judged(tmp_path):
     conn = sqlite3.connect(str(db))
     conn.execute("CREATE TABLE trade_records (id INTEGER PRIMARY KEY, symbol TEXT, "
                  "trade_date TEXT, exit_time TEXT, exit_price REAL, realized_pnl REAL, "
-                 "fees_est REAL, pnl_net REAL)")
+                 "fees_est REAL, pnl_net REAL, metadata_json TEXT)")
     conn.commit()
     conn.close()
     r = _recon(db, broker=(None, "不该走到这步"))
@@ -423,7 +451,7 @@ class TestPrevTradeDateHolidayAware:
         conn.execute(
             "CREATE TABLE trade_records (id INTEGER PRIMARY KEY, symbol TEXT, "
             "trade_date TEXT, exit_time TEXT, exit_price REAL, realized_pnl REAL, "
-            "fees_est REAL, pnl_net REAL)")
+            "fees_est REAL, pnl_net REAL, metadata_json TEXT)")
         conn.execute(
             "CREATE TABLE capital_state (id INTEGER PRIMARY KEY, current_equity REAL, "
             "last_update TEXT, trade_env INTEGER DEFAULT 1)")

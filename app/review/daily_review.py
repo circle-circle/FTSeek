@@ -26,7 +26,7 @@ from typing import Dict, List, Any, Optional
 
 from app.core.paths import get_trade_records_db, get_decisions_db, get_rejections_db, get_reviews_dir
 from app.review.source_attribution import aggregate_source_direction, playbook_source_sql
-from app.review.net_basis import resolve_net_pnl
+from app.review.net_basis import resolve_net_pnl, summarize_open_partial_reductions
 from app.playbook.instruction_attribution import (
     AMBIGUOUS,
     canonical_plan_direction,
@@ -136,7 +136,9 @@ class DailyReviewGenerator:
             'report_version': '2.0',
             'report_date': date,
             'generated_at': datetime.now().isoformat(),
-            'summary': self._generate_summary(trades, closed_trades, capital_state),
+            'summary': self._generate_summary(
+                trades, closed_trades, capital_state,
+                report_date=date, open_trades=open_trades),
             # 2026-08-13: report 此前无 'trades' 键 → _save_report 取空列表 →
             # Obsidian postmarket 笔记正文恒为"无交易"。补上已平仓交易行
             # (_save_report 内会做 symbol→code / realized_pnl→pnl 映射)。
@@ -859,9 +861,11 @@ class DailyReviewGenerator:
 
         try:
             instructions = self._query(
-                "SELECT id, symbol, direction, decision_id, skip_reason FROM playbook_instructions "
+                "SELECT id, symbol, direction, decision_id, skip_reason, "
+                "json_extract(raw_instruction_json, '$.admission.original_direction') "
+                "AS admission_original_direction FROM playbook_instructions "
                 "WHERE date = ? AND (direction IN ('BUY','SELL_SHORT') "
-                "OR skip_reason = 'entry_confirm_reversed')",
+                "OR skip_reason = 'entry_confirm_reversed' OR skip_reason LIKE 'admission:%')",
                 (date,)
             )
             planned_symbols = sorted({r['symbol'] for r in instructions})
@@ -886,6 +890,13 @@ class DailyReviewGenerator:
                 (date,)
             )
             planned_by_id = {int(row['id']): row for row in instructions}
+
+            def _planned_direction(row):
+                # admission enforce 会把 direction 改写成 SKIP；计划/成交/错过必须统一
+                # 使用持久化原始方向，否则同票同向另一轮成交后仍会被列为 missed。
+                return canonical_plan_direction(
+                    row.get('admission_original_direction') or row.get('direction'))
+
             _attr_sources: list = []
             resolved_ids = resolve_trade_instruction_ids(
                 trades, instruction_identities, sources=_attr_sources)
@@ -900,7 +911,7 @@ class DailyReviewGenerator:
                 planned = planned_by_id.get(instruction_id)
                 actual_direction = canonical_plan_direction(trade.get('direction'))
                 if planned is not None:
-                    planned_direction = canonical_plan_direction(planned.get('direction'))
+                    planned_direction = _planned_direction(planned)
                     if planned_direction == actual_direction:
                         executed_ids.add(instruction_id)
                         continue
@@ -921,16 +932,15 @@ class DailyReviewGenerator:
             # 错过 = 计划 (symbol, direction) 对未执行; 同标的同向多轮指令只算一次,
             #   避免未执行的第 2 轮把已执行标的重新标成 missed。
             _planned_pairs = {
-                (row['symbol'], canonical_plan_direction(row['direction']))
+                (row['symbol'], _planned_direction(row))
                 for row in instructions
             }
             _executed_pairs = {
-                (planned_by_id[row_id]['symbol'],
-                 canonical_plan_direction(planned_by_id[row_id]['direction']))
+                (planned_by_id[row_id]['symbol'], _planned_direction(planned_by_id[row_id]))
                 for row_id in executed_ids
             }
             _abandoned_pairs = {
-                (row['symbol'], canonical_plan_direction(row['direction']))
+                (row['symbol'], _planned_direction(row))
                 for row in instructions
                 if (row.get('skip_reason') or '') == 'entry_confirm_reversed'
             }
@@ -971,7 +981,7 @@ class DailyReviewGenerator:
                 "execution_price, skip_reason, decision_id, raw_instruction_json "
                 "FROM playbook_instructions "
                 "WHERE date = ? AND (direction IN ('BUY','SELL_SHORT') "
-                "OR skip_reason = 'entry_confirm_reversed') ORDER BY id",
+                "OR skip_reason = 'entry_confirm_reversed' OR skip_reason LIKE 'admission:%') ORDER BY id",
                 (date,)
             )
             reverse_abstain_symbols = []
@@ -983,6 +993,11 @@ class DailyReviewGenerator:
                 if raw_instruction.get('source') != 'deep_analysis':
                     continue
                 original_direction = row.get('direction')
+                if original_direction not in ('BUY', 'SELL_SHORT'):
+                    # admission 已改写 direction=SKIP 时，原始方向必须读持久化 admission 审计，
+                    # 不能用 UNKNOWN 抹掉；entry-confirm 只作后续回退。
+                    admission = raw_instruction.get('admission') or {}
+                    original_direction = admission.get('original_direction')
                 if original_direction not in ('BUY', 'SELL_SHORT'):
                     confirm = confirm_rows.get(row.get('decision_id') or '', {})
                     original_direction = confirm.get('direction')
@@ -1072,6 +1087,16 @@ class DailyReviewGenerator:
                 'ue_da_reverse_challenger_abstain_symbols': sorted(
                     set(reverse_abstain_symbols)
                 ),
+                'admission_rejections': [
+                    {
+                        'symbol': row['symbol'],
+                        'original_direction': row['original_direction'],
+                        'gate_reason': row['gate_reason'],
+                        'decision_id': row['decision_id'],
+                    }
+                    for row in result['planned_details']
+                    if str(row.get('gate_reason') or '').startswith('admission:')
+                ],
                 'policy': 'record-only; DA direction and execution unchanged',
             }
 
@@ -1159,8 +1184,22 @@ class DailyReviewGenerator:
     #  基础统计
     # =========================================================================
     
-    def _generate_summary(self, all_trades: List, closed_trades: List, capital: Dict = None) -> Dict:
-        """生成基础统计摘要"""
+    def _generate_summary(self, all_trades: List, closed_trades: List, capital: Dict = None,
+                          report_date: str = None, open_trades: List = None) -> Dict:
+        """生成基础统计摘要；全平净额与未平仓部分减仓分账，禁止双算。"""
+        _partial = summarize_open_partial_reductions(
+            open_trades if open_trades is not None else all_trades,
+            report_date or "",
+        )
+        _partial_fields = {
+            'partial_realized_net': round(_partial['net'], 2),
+            'partial_realized_gross': round(_partial['gross'], 2),
+            'partial_realized_fees': round(_partial['fees'], 2),
+            'partial_reduction_count': _partial['event_n'],
+            'partial_net_measurable_n': _partial['net_measurable_n'],
+            'partial_net_unknown_count': _partial['net_unknown_n'],
+            'partial_metadata_errors': _partial['metadata_errors'],
+        }
         if not closed_trades:
             base = {
                 'total_trades': len(all_trades),
@@ -1177,6 +1216,8 @@ class DailyReviewGenerator:
                 'net_measurable_n': 0,
                 'net_unknown_count': 0,
             }
+            base.update(_partial_fields)
+            base['realized_known_net'] = round(base['total_pnl'] + base['partial_realized_net'], 2)
             base['trades'] = []
             if capital:
                 base['equity_snapshot'] = {
@@ -1227,6 +1268,8 @@ class DailyReviewGenerator:
                 _cap_ratios.append(max(0.0, min(1.0, _pp / _mfe)))
 
         return {
+            **_partial_fields,
+            'realized_known_net': round(total_pnl + _partial['net'], 2),
             'total_trades': len(all_trades),
             'closed_trades': len(closed_trades),
             'trades': list(closed_trades),
@@ -1795,6 +1838,11 @@ class DailyReviewGenerator:
                 'total_pnl': summary.get('total_pnl_net', summary.get('total_pnl', 0)),
                 'net_measurable_n': summary.get('net_measurable_n'),
                 'net_unknown_count': summary.get('net_unknown_count', 0),
+                'partial_realized_net': summary.get('partial_realized_net', 0),
+                'partial_reduction_count': summary.get('partial_reduction_count', 0),
+                'partial_net_unknown_count': summary.get('partial_net_unknown_count', 0),
+                'partial_metadata_errors': summary.get('partial_metadata_errors', 0),
+                'realized_known_net': summary.get('realized_known_net'),
                 # 量纲声明: pp = 百分点 (源字段口径), 不是小数 — 渲染端不得再套百分比格式
                 'max_drawdown_pp': summary.get('max_position_drawdown_pp'),
                 'max_drawdown_symbol': summary.get('max_position_drawdown_symbol'),

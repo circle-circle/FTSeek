@@ -1683,8 +1683,9 @@ class PlaybookService:
         archetype_route=None, reprice_from=None,
     ):
         _entry_portfolio_state_shadow(symbol, target_env)
-        from app.risk.sim_entry_budget import sim_entry_account_guard, defer
-        with sim_entry_account_guard(target_env) as guard:
+        from app.risk.sim_entry_budget import sim_entry_account_guard_with_baseline_priority, defer
+        # DA 基线优先于 EXT_X1；旧 guard 包装器不支持 wait_sec 时保持原签名。
+        with sim_entry_account_guard_with_baseline_priority(target_env) as guard:
             if guard is not None and not guard.acquired:
                 return defer(guard.reason)
             return self._execute_via_dual_broker_symbol_locked(

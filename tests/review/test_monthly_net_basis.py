@@ -168,16 +168,19 @@ class TestPrerequisiteStillHolds:
             f"{col} 已出现在生产库 ⇒ 拆除伪止损执行率的前提变了, 需重评: "
             "此时应改为真实接线读取该列, 而不是保持删除")
 
-    def test_pnl_net_and_fees_are_filled_in_production(self):
-        """净口径前提: 已平仓行必须有 pnl_net/fees_est (否则三列会大面积回退毛额)。"""
+    def test_unknown_net_is_scoped_to_external_close_in_production(self):
+        """外部对账先落账可缺净/费；其他已平仓行不得静默缺字段或回退毛额。"""
         con = sqlite3.connect(PROD_DB)
         row = con.execute(
             "SELECT COUNT(*), SUM(CASE WHEN pnl_net IS NULL THEN 1 ELSE 0 END), "
-            "SUM(CASE WHEN fees_est IS NULL THEN 1 ELSE 0 END) "
+            "SUM(CASE WHEN fees_est IS NULL THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN (pnl_net IS NULL OR fees_est IS NULL) "
+            "AND COALESCE(exit_reason, '') <> 'external_close' THEN 1 ELSE 0 END) "
             "FROM trade_records WHERE realized_pnl IS NOT NULL "
             "AND trade_date >= '2026-09-01'").fetchone()
         con.close()
-        total, null_net, null_fee = row
+        total, null_net, null_fee, unexplained = row
         assert total and total > 100, f"已平仓样本不足 ({total}), 前提未实证"
-        assert (null_net or 0) == 0, f"{null_net} 笔已平仓缺 pnl_net ⇒ 净口径失真"
-        assert (null_fee or 0) == 0, f"{null_fee} 笔已平仓缺 fees_est ⇒ 费用列失真"
+        assert (unexplained or 0) == 0, (
+            f"{unexplained} 笔非 external_close 已平仓缺净/费 ⇒ 净口径失真 "
+            f"(缺净 {null_net or 0} / 缺费 {null_fee or 0})")

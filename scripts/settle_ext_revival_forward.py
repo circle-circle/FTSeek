@@ -211,9 +211,12 @@ def main():
     rows = [dict(r) for r in conn.execute(q)]
     conn.close()
     signal, artifact = split_signal_artifact(rows)
-    extpm = [r for r in signal
-             if str(r.get("decision_id") or "").startswith("EXT")
-             and (r.get("entry_session") or "") == "premarket"]
+    extpm_all = [r for r in signal
+                 if str(r.get("decision_id") or "").startswith("EXT")
+                 and (r.get("entry_session") or "") == "premarket"]
+    # X1 只进独立侧车，绝不进入 RFC-220 原预注册 research/combined 判据。
+    x1_excluded = [r for r in extpm_all if _meta(r, "experiment_arm") == "EXT_X1"]
+    extpm = [r for r in extpm_all if _meta(r, "experiment_arm") != "EXT_X1"]
 
     # [批次4 2026-12-04] 锁样本日期边界: cohort = wstart <= trade_date <= WINDOW_DEADLINE。
     #   死线后成交不入判据 (审计 #12 case B), 单列 post_deadline_excluded; 窗前笔历史参照。
@@ -315,6 +318,12 @@ def main():
             "symbols": sorted({str(r.get("symbol")) for r in net_unknown}),
             "note": "pnl_net 与 fees_est 双缺 ⇒ 净额不可算, 剔出判据不以毛额冒充净额 (缺费不填零)",
         },
+        "x1_excluded": {
+            "n": len(x1_excluded),
+            "symbols": sorted({str(r.get("symbol")) for r in x1_excluded}),
+            "sidecar": "data/shadow/sim_expansion_latest.json",
+            "note": "experiment_arm=EXT_X1 只进独立侧车，不进入原 research/combined 判据",
+        },
         "historical_pre_window_reference": {
             "n": len(pre_window), "net_bps": round(_bps(pre_window, _net), 4),
             "note": "窗前 EXT 笔 (含旧制度), 仅参照, 不入判据, 禁跨制度混算",
@@ -349,7 +358,7 @@ def main():
     print(f"样本门: {sample_gate}")
     print(f"verdict: {verdict}")
     print(f"证据充分性: {evidence_sufficiency}")
-    print(f"死线后排除 n={len(post_deadline)} / 缺费净额未知排除 n={len(net_unknown)}")
+    print(f"死线后排除 n={len(post_deadline)} / 缺费净额未知排除 n={len(net_unknown)} / X1排除 n={len(x1_excluded)}")
     print(f"产物: {REPORT}")
     return 0
 

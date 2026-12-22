@@ -14,8 +14,9 @@
         app/review/lesson_injector._trade_net_pnl (validate_lessons 剔除 None 样本)。
 完整旧数据 (pnl_net 在场) 的结果与修复前逐字一致。
 """
+import json
 import math
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 
 def _num(value: Any) -> Optional[float]:
@@ -39,3 +40,61 @@ def resolve_net_pnl(trade: Dict[str, Any]) -> Optional[float]:
     if gross is None or fees is None:
         return None
     return gross - fees
+
+
+def summarize_open_partial_reductions(
+        trades: List[Dict[str, Any]], date_et: str) -> Dict[str, Any]:
+    """按事件发生日汇总**仍未全平**交易的 canary 部分减仓（单位均为 USD）。
+
+    已全平交易的最终 ``trade_records`` 毛/净额已合并减仓腿，本函数刻意跳过，
+    防止日报再次累加同一事件。净额只读持久化 ``events[].net_pnl``；缺净、缺毛、
+    坏 metadata 分开计数，绝不用毛额或 0 冒充完整值。返回的已知合计可展示，
+    但调用方须同时展示 ``net_unknown_n`` / ``metadata_errors`` 覆盖缺口。
+    """
+    known_net: List[float] = []
+    known_gross: List[float] = []
+    known_fees: List[float] = []
+    out: Dict[str, Any] = {
+        "event_n": 0, "net_measurable_n": 0, "net_unknown_n": 0,
+        "gross_unknown_n": 0, "fees_unknown_n": 0, "metadata_errors": 0,
+    }
+    for trade in trades:
+        if trade.get("exit_time") or (_num(trade.get("exit_price")) or 0) > 0:
+            continue  # 最终账本已合并部分腿，禁止双算。
+        raw = trade.get("metadata_json")
+        try:
+            meta = (json.loads(raw) if isinstance(raw, str) and raw.strip()
+                    else (raw if isinstance(raw, dict) else {}))
+            if not isinstance(meta, dict):
+                raise ValueError("metadata is not an object")
+        except (TypeError, ValueError):
+            out["metadata_errors"] += 1
+            continue
+        state = meta.get("overnight_gap_budget_canary") or {}
+        for event in state.get("events") or []:
+            if str(event.get("date_et") or "") != date_et:
+                continue
+            out["event_n"] += 1
+            net = _num(event.get("net_pnl"))
+            gross = _num(event.get("gross_pnl"))
+            if net is None:
+                out["net_unknown_n"] += 1
+            else:
+                known_net.append(net)
+            if gross is None:
+                out["gross_unknown_n"] += 1
+            else:
+                known_gross.append(gross)
+            if net is None or gross is None:
+                out["fees_unknown_n"] += 1
+            else:
+                known_fees.append(gross - net)
+    out.update({
+        "net_measurable_n": len(known_net),
+        "net": round(math.fsum(known_net), 6),
+        "gross": round(math.fsum(known_gross), 6),
+        "fees": round(math.fsum(known_fees), 6),
+        "complete": not any(out[key] for key in (
+            "net_unknown_n", "gross_unknown_n", "fees_unknown_n", "metadata_errors")),
+    })
+    return out

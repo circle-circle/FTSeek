@@ -33,6 +33,7 @@ Karpathy 原则:
 import os
 import sys
 import re
+import math
 import argparse
 import gzip
 import json
@@ -363,34 +364,50 @@ def parse_log_alerts_window(log_path: str, since: datetime,
 # ================== 交易数据汇总 ==================
 
 def get_us_trade_summary(trade_date: str) -> Dict:
-    """获取美股当日交易数据"""
+    """获取美股当日交易数据；全平与未平仓部分减仓分账，未知净额不用毛额顶替。"""
     summary = {"trades": 0, "pnl": 0.0, "positions": 0, "errors": 0}
+    conn = None
     try:
+        from app.review.net_basis import resolve_net_pnl, summarize_open_partial_reductions
+
         db_path = US_ROOT / "data" / "ftseek_us.db"
         if not db_path.exists():
             return summary
         conn = sqlite3.connect(str(db_path))
-        # 2026-08-27 出场日记账修复 (同 AccountCircuitBreaker 口径): 原
-        # WHERE trade_date = ? 按入场日归集 — 隔夜仓当日出场 (含跳空亏损) 记在
-        # 入场日, 当日盈亏失真 (8/27 实证: 报 +332.78 vs 出场日净 +119.37,
-        # 隔夜 UBER -307/ORCL +91/HOOD +3 三笔全部漏记)。净口径 2026-08-20 用户裁"切"
-        # (pnl_net 优先)。substr(exit_time,1,10)=出场 ET 日的前提仅对现役窗口成立
-        # (调用方传 ET 最后交易日), 遗留 naive/+00:00 行分布见
-        # account_circuit_breaker._get_daily_pnl 注释。
-        row = conn.execute(
-            "SELECT COUNT(*), COALESCE(SUM(COALESCE(pnl_net, realized_pnl)), 0) "
-            "FROM trade_records "
+        conn.row_factory = sqlite3.Row
+        # 归集日=出场 ET 日。净额统一 resolve_net_pnl：已知净保留；毛费双已知回算；
+        # 其余保持未知，不再 COALESCE 成毛额。部分减仓按 events[].date_et 归集，
+        # 且只取仍未全平交易；全平后的最终账本已合并这些腿，禁止双算。
+        closed = [dict(row) for row in conn.execute(
+            "SELECT realized_pnl,pnl_net,fees_est FROM trade_records "
             "WHERE substr(exit_time, 1, 10) = ? AND exit_price > 0",
-            (trade_date,)
-        ).fetchone()
-        summary["trades"] = row[0]
-        summary["pnl"] = float(row[1])
-        # 当前持仓
+            (trade_date,),
+        ).fetchall()]
+        open_rows = [dict(row) for row in conn.execute(
+            "SELECT exit_time,exit_price,metadata_json FROM trade_records "
+            "WHERE (exit_time IS NULL OR exit_time = '') AND (exit_price IS NULL OR exit_price <= 0)"
+        ).fetchall()]
+        nets = [resolve_net_pnl(row) for row in closed]
+        known_nets = [value for value in nets if value is not None]
+        partial = summarize_open_partial_reductions(open_rows, trade_date)
+        closed_net = math.fsum(known_nets)
+        summary.update({
+            "trades": len(closed),
+            "closed_net": round(closed_net, 2),
+            "partial_net": round(partial["net"], 2),
+            "partial_reductions": partial["event_n"],
+            "pnl": round(closed_net + partial["net"], 2),
+            "net_unknown": sum(value is None for value in nets) + partial["net_unknown_n"]
+                           + partial["metadata_errors"],
+        })
         row2 = conn.execute("SELECT COUNT(*) FROM open_positions WHERE is_filled = 1").fetchone()
         summary["positions"] = row2[0]
-        conn.close()
     except Exception as e:
         print(f"[汇总报告] US 交易数据获取失败: {e}")
+        summary["errors"] = 1
+    finally:
+        if conn is not None:
+            conn.close()
     return summary
 
 
@@ -536,7 +553,8 @@ def get_us_equity_reconciliation(trade_date: str, db_path: Path = None, broker_f
                                  session_date: str = None) -> Dict:
     """桥接当日: 权益变动 vs (已了结毛利 + 未平仓当日波动). 观测用, 失败即声明不可判."""
     out = {"verdict": "not_judgeable", "reason": None, "trade_date": trade_date,
-           "realized_net": None, "realized_gross": None, "fees": None,
+           "realized_net": None, "realized_gross": None, "fees": None, "net_unknown": 0,
+           "partial_reductions": 0, "partial_realized_gross": 0.0,
            "equity_change": None, "open_mv_change": None,
            "residual": None, "within_tolerance": None}
     # 会话守卫: 券商 today_pl_val 只描述"当前会话"的当日波动, 无法回填历史日 —— 拿今天的
@@ -553,14 +571,37 @@ def get_us_equity_reconciliation(trade_date: str, db_path: Path = None, broker_f
             out["reason"] = f"库不可读 ({db_path.name})"
             return out
         conn = sqlite3.connect(str(db_path))
-        row = conn.execute(
-            "SELECT COUNT(*), COALESCE(SUM(COALESCE(pnl_net, realized_pnl)), 0), "
-            "COALESCE(SUM(realized_pnl), 0), COALESCE(SUM(fees_est), 0) "
-            "FROM trade_records WHERE substr(exit_time, 1, 10) = ? AND exit_price > 0",
+        conn.row_factory = sqlite3.Row
+        from app.review.net_basis import resolve_net_pnl, summarize_open_partial_reductions
+
+        closed = [dict(row) for row in conn.execute(
+            "SELECT realized_pnl,pnl_net,fees_est FROM trade_records "
+            "WHERE substr(exit_time, 1, 10) = ? AND exit_price > 0",
             (trade_date,),
-        ).fetchone()
-        gross, fees, net = float(row[2]), float(row[3]), float(row[1])
-        out.update(realized_net=round(net, 2), realized_gross=round(gross, 2), fees=round(fees, 2))
+        ).fetchall()]
+        open_rows = [dict(row) for row in conn.execute(
+            "SELECT exit_time,exit_price,metadata_json FROM trade_records "
+            "WHERE (exit_time IS NULL OR exit_time = '') AND (exit_price IS NULL OR exit_price <= 0)"
+        ).fetchall()]
+        nets = [resolve_net_pnl(row) for row in closed]
+        partial = summarize_open_partial_reductions(open_rows, trade_date)
+        gross_missing = sum(row.get("realized_pnl") is None for row in closed)
+        # 权益桥的 U=券商 today_pl_val 已包含原仓当日变动（含已减部分），
+        # 因此 G 只加全平毛额；部分减仓仅进日报净额分账，不能再加进桥接 G。
+        gross = math.fsum(float(row["realized_pnl"]) for row in closed
+                          if row.get("realized_pnl") is not None)
+        fees = math.fsum(float(row["fees_est"]) for row in closed
+                         if row.get("fees_est") is not None) + partial["fees"]
+        net = math.fsum(value for value in nets if value is not None) + partial["net"]
+        net_unknown = (sum(value is None for value in nets)
+                       + partial["net_unknown_n"] + partial["metadata_errors"])
+        out.update(realized_net=round(net, 2), realized_gross=round(gross, 2),
+                   fees=round(fees, 2), net_unknown=net_unknown,
+                   partial_reductions=partial["event_n"],
+                   partial_realized_gross=round(partial["gross"], 2))
+        if gross_missing:
+            out["reason"] = f"全平毛额缺失 {gross_missing} 笔 → 不做权益桥"
+            return out
         try:
             has_table = conn.execute(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='capital_state'").fetchone()[0]
@@ -627,10 +668,16 @@ def _format_equity_recon_line(r: Dict) -> str:
     if r.get("verdict") != "ok":
         return f"- **权益对账**: 不可判 — {r.get('reason')} (不以 0 冒充已对账)"
     flag = "" if r.get("within_tolerance") else f" ⚠️超容差 ${EQUITY_RECON_TOLERANCE_USD:.0f}"
+    unknown = r.get("net_unknown") or 0
+    if unknown:
+        net_text = f"已实现可核净额 ${r['realized_net']:+.2f} | 净额待核 {unknown}"
+    elif r.get("partial_reductions"):
+        net_text = f"含减仓已实现可核净额 ${r['realized_net']:+.2f}"
+    else:
+        net_text = f"日报净额 ${r['realized_net']:+.2f} = 毛利 − 费用 ${r['fees']:.2f}"
     return (f"- **权益对账** (观测, 不进判据): 账户权益 ${r['equity_change']:+.2f} ≈ "
             f"已了结毛利 ${r['realized_gross']:+.2f} + 未平仓当日 ${r['open_mv_change']:+.2f}"
-            f" | 残差 ${r['residual']:+.2f}{flag} (日报净额 ${r['realized_net']:+.2f} = 毛利 − 费用 "
-            f"${r['fees']:.2f})")
+            f" | 残差 ${r['residual']:+.2f}{flag} ({net_text})")
 
 
 # ================== 告警防抖器状态 ==================
@@ -752,6 +799,15 @@ def build_summary_report(
     # 非盘中被过滤的数量
     us_offhours_count = len(us_offhours)
 
+    _closed_net = float(us_summary.get('closed_net', us_summary.get('pnl', 0.0)) or 0.0)
+    _trade_line = (f"- **交易**: {us_summary['trades']} 笔 | "
+                   f"全平已知净额: ${_closed_net:+.2f}")
+    if us_summary.get('partial_reductions'):
+        _trade_line += (f" | 部分减仓已实现: ${float(us_summary.get('partial_net', 0.0)):+.2f}"
+                        f" | 合计已实现可核: ${float(us_summary.get('pnl', 0.0)):+.2f}")
+    if us_summary.get('net_unknown'):
+        _trade_line += f" | 净额待核: {us_summary['net_unknown']}"
+
     lines = [
         f"## 📊 FTSeek 每日告警汇总 — {report_date}",
         "",
@@ -759,7 +815,7 @@ def build_summary_report(
         "",
         "### 🇺🇸 美股 (FTSeek-US)",
         "",
-        f"- **交易**: {us_summary['trades']} 笔 | 盈亏: ${us_summary['pnl']:+.2f}",
+        _trade_line,
         f"- **持仓**: {us_summary['positions']} 只",
         f"- **盘中告警**: {us_error} 错误 + {us_warn} 警告 (共 {len(us_trading)} 条)",
     ]

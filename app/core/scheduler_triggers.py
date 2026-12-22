@@ -1301,13 +1301,25 @@ def _format_daily_review(report: dict) -> str:
         _wr_net = (summary.get('win_rate_net') or 0) * 100
         _fake = summary.get('fake_wins', 0)
         _gross = summary.get('total_pnl_gross')
-        header_emoji = "🟠" if net_unknown else ("🟢" if pnl_net > 0 else "🔴" if pnl_net < 0 else "⚪")
+        header_emoji = "🟠" if net_unknown else (
+            "🟢" if summary.get('realized_known_net', pnl_net) > 0 else
+            "🔴" if summary.get('realized_known_net', pnl_net) < 0 else "⚪")
         if _gross is None:
             # 旧 JSON (2026-11-04 前生成) 无 total_pnl_gross, 而 total_pnl 语义为净额
             #   ⇒ 不得把净额顶替"毛"打印 (2026-11-03 日报实见 "毛 -188.58 | 费 42.92 | 净 -188.58")
             _money = f"• 总盈亏：净 ${pnl_net:+.2f} | 费 ${_fees:.2f}（旧 JSON 无毛额, 不回填）"
         else:
-            _money = f"• 总盈亏：毛 ${_gross:+.2f} | 费 ${_fees:.2f} | 净 ${pnl_net:+.2f}"
+            _money = f"• 总盈亏：毛 ${_gross:+.2f} | 费 ${_fees:.2f} | 全平净 ${pnl_net:+.2f}"
+        _partial_n = summary.get('partial_reduction_count') or 0
+        _partial_unknown = (summary.get('partial_net_unknown_count') or 0) + (
+            summary.get('partial_metadata_errors') or 0)
+        _partial_tail = ""
+        if _partial_n or _partial_unknown:
+            _partial_tail = (
+                f"\n• 部分减仓已实现：{float(summary.get('partial_realized_net') or 0):+.2f}"
+                f"（{_partial_n} 腿" + (f"，{_partial_unknown} 腿未知" if _partial_unknown else "") + "）"
+                f"\n• 合计已实现可核：{float(summary.get('realized_known_net') or 0):+.2f}"
+            )
         # RFC-218 §22 (P1-A): 未知净额披露 — 净额/净胜率只覆盖可测样本; unknown>0 时
         #   毛-费≠净 是覆盖差不是矛盾, 必须明示 (旧 JSON 无 net_unknown_count 键 → 不打印)。
         _net_unknown = net_unknown
@@ -1342,7 +1354,7 @@ def _format_daily_review(report: dict) -> str:
         pnl_lines = (
             f"• 可核胜率：{_wr_net_text}（{net_measurable} 笔可核样本"
             + (f", 假盈利 {_fake} 笔" if _fake else "") + ")\n"
-            + _money + _ov_tail + _facts
+            + _money + _partial_tail + _ov_tail + _facts
         )
     else:
         header_emoji = pnl_emoji

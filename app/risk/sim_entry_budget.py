@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextvars
 import fcntl
+import inspect
 import json
 import math
 import os
@@ -99,25 +100,39 @@ class SimAccountGuard:
 
 
 @contextmanager
-def sim_entry_account_guard(target_env="sim"):
-    """Nonblocking thread + process lock, held through SDK send and final booking."""
+def sim_entry_account_guard(target_env="sim", wait_sec=0.0):
+    """Serialize SIM admission; optional bounded baseline wait, default immediate defer."""
     if str(target_env).lower() != "sim":
         yield None
         return
     guard = SimAccountGuard()
     owned = _THREAD_LOCK.acquire(blocking=False)
     token = None
+    deadline = time.monotonic() + max(0.0, float(wait_sec or 0.0))
     try:
         if owned:
             try:
                 guard.marker_path = core_paths.get_data_dir().resolve() / "locks" / "sim-entry-account.json"
                 guard.marker_path.parent.mkdir(parents=True, exist_ok=True)
-                guard.fd = os.open(str(guard.marker_path.with_suffix(".lock")), os.O_CREAT | os.O_RDWR, 0o600)
-                fcntl.flock(guard.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                guard.acquired = True
-                token = _CURRENT_GUARD.set(guard)
-            except BlockingIOError:
-                guard.reason = "account_busy"
+                while True:
+                    try:
+                        guard.fd = os.open(str(guard.marker_path.with_suffix(".lock")), os.O_CREAT | os.O_RDWR, 0o600)
+                        fcntl.flock(guard.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        guard.acquired = True
+                        token = _CURRENT_GUARD.set(guard)
+                        break
+                    except BlockingIOError:
+                        if guard.fd is not None:
+                            os.close(guard.fd)
+                            guard.fd = None
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            guard.reason = "account_busy"
+                            break
+                        time.sleep(min(0.05, remaining))
+                    except Exception:
+                        guard.reason = "account_lock_unavailable"
+                        break
             except Exception:
                 guard.reason = "account_lock_unavailable"
         yield guard
@@ -130,6 +145,44 @@ def sim_entry_account_guard(target_env="sim"):
             os.close(guard.fd)
         if owned:
             _THREAD_LOCK.release()
+
+
+_DA_BASELINE_WAIT_SEC = 240.0
+
+
+@contextmanager
+def sim_entry_account_guard_with_baseline_priority(target_env="sim"):
+    """DA 有界等待，但重试间隙释放进程内锁，避免阻塞其他同进程 admission。
+
+    等待预算是**每条指令**最多 240s，不是整个 auto_execute cycle 的共享预算；
+    X1/position_sync 仍走原立即让位路径。兼容不含 wait_sec 的旧 guard 包装器。
+    """
+    def immediate_guard():
+        try:
+            parameters = inspect.signature(sim_entry_account_guard).parameters
+            if "wait_sec" in parameters:
+                return sim_entry_account_guard(target_env, wait_sec=0.0)
+        except (TypeError, ValueError):
+            pass
+        return sim_entry_account_guard(target_env)
+
+    if str(target_env).lower() != "sim":
+        with immediate_guard() as guard:
+            yield guard
+        return
+    deadline = time.monotonic() + _DA_BASELINE_WAIT_SEC
+    while True:
+        with immediate_guard() as guard:
+            if guard.acquired or guard.reason != "account_busy":
+                yield guard
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                yield guard
+                return
+        # 只能在 guard 已退出、_THREAD_LOCK 已释放后睡眠；否则 DA 等跨进程
+        # flock 时会把同进程其他 admission 一并卡住最长 240s。
+        time.sleep(min(0.05, remaining))
 
 
 def _guard():
