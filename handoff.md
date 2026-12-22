@@ -12,7 +12,7 @@
 |---|---|---|
 | 批次1控制回执真实性（DEB-20261216 §7–§9） | **已提交`9033c1a74`并进入origin/main；主服务已激活**；启用紧急令牌前仍需真实券商历史单/最终回读验收 | **12-18复核：92P/1S＋完整250P、启动冒烟8/8、MainPID1399375；Dashboard socket active/listening**。token仍未配置、真实紧急API未调用；90日以前GTC不覆盖。其余守卫62P/4F，新增2F为后续EXT测试`test_ext_entry_deb20261217_hardening.py:134`固定UTC−5，另2F为既存except/config，不属批次1；批次2及真实券商验收另批 |
 | 全链优化实施批（DEB-20261218-fulltrace-optimization-implementation） | **f23530e21已进入origin/main；16:05已重启激活，MainPID1423928，启动冒烟8/8**；scripts-only 项待自然 tick，REAL 端到端另批 | 用户撤销终态、Kill Switch 三态/最终门、REAL 保护数量/撤单终态、全腿 ACK、EXT 恢复/补录、日K/VIX/期望/周报/告警/备份已落地。功能束1428P/14F（全为HEAD既存）；HEAD 1340P/17F，新增失败0；根目录79P。FCX SHORT34不变、非BOOKED=0、启动err0、Dashboard 8901 listening；真实券商/全仓pytest/异机恢复未验 |
-| DA/EXT SIM 扩样与证据链（DEB-20261218-win-small-loss-large-offline-replay §9–§12；DEB-20261221-x1-shared-budget-and-architecture-review §10–§11；复用①③④，不新增槽） | **首个自然窗已验＋12-22修复批已激活**：X1成交2笔净+$37.86，ET20:08日结完整；RFC-220 `x1_excluded=2`、原cohort n32。MainPID1727448冒烟8/8；下一机械点＝继续原配额攒样及下一ET自然窗 | DA基线5成交未见容量挤占但单日不能证明零挤占/经济有效；共享锁重试间隙已释放进程内锁、每指令240s不变。P0及12-22修复仍未commit/push；硬门/REAL/DEAD数值不变。891P/1S，棘轮3F为HEAD既存；详见DEB-20261222-latest-optimization-and-20261221-chain-review §7 |
+| DA/EXT SIM 扩样与证据链（DEB-20261218-win-small-loss-large-offline-replay §9–§12；DEB-20261221-x1-shared-budget-and-architecture-review §10–§11；复用①③④，不新增槽） | **首个自然窗已验＋12-22修复批已激活**：X1成交2笔净+$37.86，ET20:08日结完整；RFC-220 `x1_excluded=2`、原cohort n32。MainPID1727448冒烟8/8；下一机械点＝继续原配额攒样及下一ET自然窗 | DA基线5成交未见容量挤占但单日不能证明零挤占/经济有效；共享锁重试间隙已释放进程内锁、每指令240s不变。P0及12-22修复已随`e8216d6e5`提交并推送`fix/20261222-chain-review-optimization`分支；硬门/REAL/DEAD数值不变。891P/1S，棘轮3F为HEAD既存；详见DEB-20261222-latest-optimization-and-20261221-chain-review §7 |
 | ① EXT RFC-220 前瞻 + M3/C10 + RFC-222 报价龄 | **12-08 cohort 起**；每个工作日 **07:03 CST** record-only 日结；2027-02-28 或样本门到期结算 | **12-12 07:03 自然日结已验**：n=4（research 4/strict 0，3 ET 日），全样本净 −45.5264bps、合计 −$75.61，样本门全 False、verdict=KEEP_SAMPLING；只采证，不自动复活/放大/接实盘；历史补库已裁不做 |
 | ② RFC-188 staged_lock 经济样本 | 每日 06:39 结算；n≥120 或预注册时间分支 | 仪器/首轮自然日结已验收；**12-12 06:39 产物 paired_n=2**、instrument_complete=false、top1_share=93.96%，经济证据未过 |
 | ③ entry-confirm forward（附 C2/SIM_PROBE 仪器） | 等自然样本与两臂覆盖率≥95% | 当前约89%仍INSUFFICIENT；已归因23个confirmed_no_trade+2个真实open、身份冲突0；不降门/不补0 |
@@ -47,7 +47,7 @@
 
 ### B. 待用户一次性裁决（agent 不自动执行）
 
-**2026-12-18 FCX 部分减仓与 RIVN 复盘修复：已重启并生产验收**：见 `docs/debates/DEB-20261218-fcx-partial-booking-and-admission-review.md` §6。用户直接重启 MainPID **1399375**（11:00:16 CST），intent 已 BOOKED、非 BOOKED=0；FCX 34 股/event=1、订单/时间/均价恢复、owner 标签不变，恢复错误新增 0。RIVN 已入 planned_targets/details，计划数/指令数 15、执行率 20%、其他闸门 6。`run_once()` code=0/七断言全过；CLI `--wait` exit=2 仅为迟运行 120s 轮询窗口。生产修复完成，真实后续全平与经济效果待自然窗，未提交本批代码。
+**2026-12-18 FCX 部分减仓与 RIVN 复盘修复：已重启并生产验收**：见 `docs/debates/DEB-20261218-fcx-partial-booking-and-admission-review.md` §6。用户直接重启 MainPID **1399375**（11:00:16 CST），intent 已 BOOKED、非 BOOKED=0；FCX 34 股/event=1、订单/时间/均价恢复、owner 标签不变，恢复错误新增 0。RIVN 已入 planned_targets/details，计划数/指令数 15、执行率 20%、其他闸门 6。`run_once()` code=0/七断言全过；CLI `--wait` exit=2 仅为迟运行 120s 轮询窗口。生产修复完成，真实后续全平与经济效果待自然窗；相关修复已随`e8216d6e5`提交并推送`fix/20261222-chain-review-optimization`分支。
 
 **2026-12-17 DA 增量优化（离线A/B完成；DA两开关已激活，自然窗待验）**：见 `docs/debates/DEB-20261217-da-instruction-prompt.md` §9–11及 `obsidian_vault/daily/review/2026-12-17_da_prompt_ab.md`。12案例36次分析师调用全部成功，成本$4.39206；8/8归档确定性定价断言消失、严格词表UNKNOWN新增5/8；3/12基线方向不稳、4/12归档与A1/A2不一致。仅1个可归因方向变化（12-11 META BUY→SKIP，但仍带执行价），7例方向—计划不一致，未测SIM经济结果。净额展示修复离线实证=已知净额+$430.15（13/15）、2未知。**已激活 `DA_PRICED_IN_UNKNOWN=1` 与 `DA_DIRECTION_PLAN_CONTRACT=1`，fresh config/指纹/SKIP清理/双关回滚均验证，hermetic 1605P/7F（全为登记存量）；`ALLOW_REAL_TRADING=false`未变，未重启主服务，下一自然DA窗待验。净额app修复因其他agent app WIP未重启部署，不顺带上线。**
 
@@ -98,12 +98,18 @@
 
 - 2026-11-30 及以前流水已原样移至 `docs/archive/handoff-archive-2026-11.md`；本文件只保留现役队列与 2026-12 起流水。
 
+## 2026-12-22 · 【用户「请commit并push」】交易链复查优化批提交与推送回执
+
+- **凭据**：实现提交 **`e8216d6e5`**（40文件，+3228/−162），已推送 **`origin/fix/20261222-chain-review-optimization`**；pre-commit语法/undefined-name/SSOT/stale-index门禁通过。仅纳入本轮代码、测试和治理文档，未纳入Obsidian生成物、`None_US_TEST`产物、`docs/DA-plan.md`或外部建议草稿。
+- **验证**：提交前相邻891P/1S、资本流24P；资本流相邻影子套件另2F为`trigger_context: busy`，不属本批文件。推送后分支upstream已建立，远程返回可创建PR链接；未直接推main、未创建PR。
+- **未验证/下一步**：未跑全仓pytest、未做REAL端到端；上述生成物和其他WIP仍留工作树。下一机械点仍为自然窗与最终合并净额复核，PR合并/进main须另行授权。
+
 ## 2026-12-22 · 【用户「按建议执行」】收益尺子＋admission/canary/共享锁修复批落地并重启激活
 
 - **结论**：全平与未平仓部分减仓已分账，日报/推送/Obsidian新增`partial_realized_net/realized_known_net`且全平后不双算；告警不再毛冒净。权益桥实证`today_pl_val`已含原仓变动，G不重复加减仓，12-21残差仍为−25.87。admission原始方向/分母、canary空身份/成本/竞态净额/坏日期、DA锁等待期占进程内锁均已修；11-11 DEB按推荐A恢复原文，12月分析完整迁移新DEB。策略参数/配额/REAL未动。
 - **凭据**：`app/review/net_basis.py`、`daily_review.py`、`scheduler_triggers.py`、`daily_alert_summary.py`、`plan_effectiveness.py`、`overnight_gap_budget{,_canary_report}.py`、`sim_entry_budget.py`及反例测试；`DEB-20261222-latest-optimization-and-20261221-chain-review` §7。12-21生产重建=全平158.08/部分−147.74/合计10.34/待核1；canary aggregate净−109.5217不变、5/5 next-session matched。
 - **验证**：定向663P/1S；相邻复盘/告警/canary/X1 **891P/1S**；静态编译/undefined-names/scoped diff-check通过。棘轮41P/3F，干净HEAD同3F（except 933＋UTC−5两项；工作树934来自他批WIP），本批未新增命中/抬基线。重启前COIN19＋非BOOKED0，重启后MainPID**1727448**、冒烟8/8、journal err0、Dashboard active、COIN19与606 BOOKED不变。
-- **未验证/下一步**：未跑全仓pytest、未做REAL端到端；未commit/push，未外推日报（`--no-push`落盘，CLI rc1为无推送返回语义）。继续下一ET自然窗验prev_close/W7、X1长窗经济、DEAD bar/tick分类差及COIN最终合并净额。
+- **未验证/下一步**：未跑全仓pytest、未做REAL端到端；实现已提交`e8216d6e5`并推送上述分支，未外推日报（`--no-push`落盘，CLI rc1为无推送返回语义）。继续下一ET自然窗验prev_close/W7、X1长窗经济、DEAD bar/tick分类差及COIN最终合并净额。
 
 ## 2026-12-22 · 【用户「检查最新优化及昨日交易链/结果」】独立复查：主链闭合，日度经济口径须修，WIP 不宜整包验收
 
