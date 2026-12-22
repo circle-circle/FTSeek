@@ -204,7 +204,7 @@ class PlaybookConfig:
                 "sl_tighten_min_pct": self.get("sl_tighten_min_pct", 1.5),
                 "dead_signal_exit_enabled": self.get("dead_signal_exit_enabled", True),
                 "dead_signal_exit_minutes": self.get("dead_signal_exit_minutes", 60),
-                "dead_signal_exit_mfe_pct": self.get("dead_signal_exit_mfe_pct", 0.2),
+                "dead_signal_exit_mfe_pct": self.get("dead_signal_exit_mfe_pct", 0.15),
                 "dead_signal_reentry_extension_min": self.get("dead_signal_reentry_extension_min", 60),
                 # RFC-073 (2026-09-02): DEAD_SIGNAL 隔夜仓时间口径开关 — 改变隔夜仓已实现
                 #   PnL, 入哈希 (9/2 漏键纪律: 漏键=KR2 判分假绿).

@@ -1474,7 +1474,11 @@ playbook:
     #   历史: 1000→1015(8/12水坝修复). 回滚: 改回1015+重启.
     dead_signal_exit_enabled: true
     dead_signal_exit_minutes: 60
-    dead_signal_exit_mfe_pct: 0.2
+    # 2026-12-22 (DEB-20261222-exit-disable-cf-dead-signal-relax, 用户「按建议执行」):
+    #   exit_disable_cf 判据三条全过 (n=75/中位 +0.217%/持有更优 78.7%) → 单变量放宽 0.2→0.15
+    #   (0.15% ≈ 往返费用线; 回放: 中位 −0.165%→−0.062%, 按日聚类 t=2.03, 极端尾部不劣于 90min 变体)。
+    #   回滚: 改回 0.2 + systemctl restart ftseek-us (预注册回滚判据见 DEB §4)。
+    dead_signal_exit_mfe_pct: 0.15
     # ── RFC-073 (2026-09-02, 用户裁"确认正效应直接上sim"): DEAD_SIGNAL 隔夜仓时间口径对齐 ──
     #   隔夜仓墙钟 held_minutes 次日恒≫60min → 规则退化为"开盘第一眼秒杀".
     #   修复与 RFC-064 (TIME_EXIT 隔夜每日重置) 同款: 改用今日开盘以来分钟数.

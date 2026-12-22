@@ -19,8 +19,10 @@ import yaml
 from app.playbook.config import PlaybookConfig, _strip_annotation_keys
 
 CONFIG_PATH = "config/playbook_horizon.yaml"
-# 2026-10-28 之前 (E1 标注键落地前) 的退出参数指纹
-BASELINE_VERSION = "exit-ca4487172a6f"
+# 2026-12-22: DEB-20261222-exit-disable-cf-dead-signal-relax (用户「按建议执行」)
+#   dead_signal_exit_mfe_pct 0.2→0.15 单变量放宽 → 现役退出口径指纹前进一格
+#   (exit-ca4487172a6f → exit-f33bc8c924aa; 已登记 config_freeze_baseline.json + KNOWN_EXEMPT)。
+BASELINE_VERSION = "exit-f33bc8c924aa"
 
 
 def _version_for(horizon_config):

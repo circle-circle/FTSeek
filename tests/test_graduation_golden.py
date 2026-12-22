@@ -143,7 +143,9 @@ class TestGraduationScriptEraBlock:
         from app.review.verdict_era import era_of_date
         expected_then = era_of_date(ADJUDICATED["exit_param_shadow"]["read_at"])["version"]
         assert era["then"] == expected_then, "裁决日指纹必须由 DB 按 read_at 推导, 不得硬编码"
-        assert era["current"] == "exit-ca4487172a6f"
+        # 2026-12-22 (DEB-20261222-exit-disable-cf-dead-signal-relax): dead_signal_exit_mfe_pct
+        #   0.2→0.15 单变量放宽 → 现役指纹前进到 exit-f33bc8c924aa (then=ca4487 ≠ current ⇒ applies=False)。
+        assert era["current"] == "exit-f33bc8c924aa"
         assert era["applies"] is (era["then"] == era["current"]), \
             "applies 必须与 then/current 指纹比较一致"
 

@@ -47,6 +47,26 @@ from app.data.quote_cache_policy import DATA_CACHE_PUBLICATION_ALLOWED
 
 logger = logging.getLogger(__name__)
 
+# ── DEB-20261222 修复A: prev_close 新鲜度守卫的日志去重 (每标的每日一次 WARNING) ──
+#   日K额度耗尽 (300/300, 7 天释放) 时缓存会连续多日陈旧, 逐轮打 WARNING = 刷屏。
+_STALE_DAILY_K_LOGGED = set()
+
+
+def _prev_us_trading_day_str(today_str: str) -> Optional[str]:
+    """ET 日 YYYY-MM-DD → 上一交易日 (YYYY-MM-DD); 只读周末/节假日缓存, 不发网络请求。"""
+    try:
+        from datetime import date as _date, timedelta as _td
+        from app.utils.holiday_calendar import get_holiday_calendar
+        cal = get_holiday_calendar()
+        d = _date.fromisoformat(today_str) - _td(days=1)
+        for _ in range(14):
+            if not cal.is_us_holiday(d):   # 语义 = 非交易日 (已含周末), 只读缓存
+                return d.isoformat()
+            d -= _td(days=1)
+    except Exception:
+        return None
+    return None
+
 # C2 record-only light 不得把本可成功的 full 拖过既有 3s 单飞预算。
 # light 底层 SDK 调用不可中断，故这里只做保守准入：剩余预算不足时跳过 light。
 _C2_PAIR_SAFETY_MARGIN_S = 0.2
@@ -707,11 +727,37 @@ class MarketDataRouter:
                                      float(b.get("close", 0) or 0))
                                     for b in (_bars_pc or [])
                                 ]
-                                _prior_pc = [c for d, c in _closes_pc if d and d < _today_pc and c > 0]
+                                _prior_pc = [(d, c) for d, c in _closes_pc if d and d < _today_pc and c > 0]
+                                # ── DEB-20261222 修复A: prev_close 新鲜度守卫 ──
+                                # 旧行为: 取「< today 的最后一根日K close」, 无「必须是上一交易日」校验。
+                                # 日K额度耗尽走陈旧缓存时 (12-14 实测缓存止于 12-07) 把一周前收盘当昨天,
+                                # 09-22 的「用 prev_close 重算 change_percent」又把它固化进 ctx
+                                # (W7 实测 9 条真分叉, 如 MSFT −3.465% vs 真 +0.173%)。
+                                # 现: 末根日期 != 上一交易日 → 不用它、不重算 chg、标 stale_daily_k,
+                                # 下游按缺数据 fail-open (宁可缺数据, 不拿一周前收盘冒充昨天)。
+                                # 日K完全不可得仍走原 quote.prev_close 回落 (旧行为不变)。
                                 if _prior_pc:
-                                    ts_ctx["prev_close"] = _prior_pc[-1]
+                                    _last_d, _last_c = _prior_pc[-1]
+                                    _expect_d = _prev_us_trading_day_str(_today_pc)
+                                    if _expect_d is None or _last_d == _expect_d:
+                                        ts_ctx["prev_close"] = _last_c
+                                        ts_ctx["prev_close_source"] = "daily_k_prev_trading_day"
+                                    else:
+                                        ts_ctx["prev_close_source"] = "stale_daily_k"
+                                        ts_ctx["change_percent_source"] = "stale_daily_k"
+                                        _stale_key = (symbol, _today_pc)
+                                        if _stale_key not in _STALE_DAILY_K_LOGGED:
+                                            _STALE_DAILY_K_LOGGED.add(_stale_key)
+                                            if len(_STALE_DAILY_K_LOGGED) > 2000:
+                                                _STALE_DAILY_K_LOGGED.clear()
+                                            logger.warning(
+                                                f"[Router] prev_close 新鲜度守卫 {symbol}: 日K末根={_last_d} "
+                                                f"≠ 上一交易日={_expect_d} → 不注入 prev_close、不重算 "
+                                                f"change_percent (标 stale_daily_k; DEB-20261222)"
+                                            )
                                 elif futu_quote and float(futu_quote.get("prev_close", 0) or 0) > 0:
                                     ts_ctx["prev_close"] = float(futu_quote["prev_close"])
+                                    ts_ctx["prev_close_source"] = "quote_fallback_no_daily_k"
                         except Exception as _pc_err:
                             logger.debug(f"[Router] prev_close注入跳过 {symbol}: {_pc_err}")
 
@@ -1053,6 +1099,7 @@ class MarketDataRouter:
         # prev_close (LV3 全挂时门仍有数据; TD 缺该字段回落现价 → chg=0 自然放行)。
         if not ts_ctx.get("prev_close") and float(ts_ctx.get("previous_close", 0) or 0) > 0:
             ts_ctx["prev_close"] = float(ts_ctx["previous_close"])
+            ts_ctx["prev_close_source"] = "td_previous_close_fallback"
 
         # ── RFC-091 / DEB-20260922 §4.4 修复 (2026-09-22, 用户裁「先修分母」) ──
         # 病灶 (行级): ts_ctx["change_percent"] 由 LV3TechnicalCalculator._calc_change_percent
@@ -1071,7 +1118,12 @@ class MarketDataRouter:
             _px_rf = float(ts_ctx.get("price") or 0)
             if _pc_rf > 0 and _px_rf > 0:
                 ts_ctx["change_percent"] = round((_px_rf - _pc_rf) / _pc_rf * 100.0, 3)
-                ts_ctx["change_percent_source"] = "router_recomputed_daily_close"
+                # 溯源键按 prev_close 来源区分 (DEB-20261222 修复A): 只有真昨收 (日K上一交易日)
+                # 才叫 daily_close; quote/TD 回落值单独标, 免把回落口径记成日K口径。
+                ts_ctx["change_percent_source"] = (
+                    "router_recomputed_daily_close"
+                    if ts_ctx.get("prev_close_source") == "daily_k_prev_trading_day"
+                    else "router_recomputed_fallback_prev_close")
         except Exception as _cp_rf_err:
             logger.debug(f"[Router] change_percent重算跳过 {symbol}: {_cp_rf_err}")
 

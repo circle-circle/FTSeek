@@ -210,3 +210,54 @@ def test_healthy_pair_zero_divergence(tmp_path, monkeypatch):
                       baseline=_baseline(tmp_path, []))
     assert info["status"] == "ok" and hits == []
     assert info["divergent"] == [] and info["paired"] == 1
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 2026-12-22 (DEB-20261222-w7-chg-denominator-residual): 判定量改为「扣时点价格
+# 漂移后的残差」。12 月观测到 PMI↔ETS 时差稳定 9.2–10.0min, 价格漂移本身就能
+# 造出 2–3pp 的 |Δchg| (6/15 条即此) ⇒ 旧的 |Δchg|>2pp 把漂移读成分母分叉。
+# ─────────────────────────────────────────────────────────────────────────────
+
+_KMX_PMI = {  # 12-18 真实形态: 同分母 (56.29), 两样本差 9.9min, 价格漂移 2.70pp
+    "ts": "2026-12-18T09:35:41-05:00", "date": "2026-12-18", "symbol": "US.KMX",
+    "inst_id": 6056, "prev_close": 56.29, "premarket_price": 58.5, "chg_pct": 3.926,
+}
+_KMX_ETS = {
+    "ts": "2026-12-18T09:45:35-05:00", "symbol": "US.KMX", "inst_id": 6056,
+    "current_price": 60.02, "features": {"change_percent": 6.626},
+}
+_MSFT143_PMI = {  # 12-14 真实形态: 分母分叉 (真昨收 439.91 vs ctx 隐含 458.57)
+    "ts": "2026-12-14T09:35:46-05:00", "date": "2026-12-14", "symbol": "US.MSFT",
+    "inst_id": 5993, "prev_close": 439.91, "premarket_price": 439.15, "chg_pct": -0.173,
+}
+_MSFT143_ETS = {
+    "ts": "2026-12-14T09:45:11-05:00", "symbol": "US.MSFT", "inst_id": 5993,
+    "current_price": 442.68, "features": {"change_percent": -3.465},
+}
+
+
+def test_time_drift_pair_is_not_denominator_divergence(tmp_path, monkeypatch):
+    """时点漂移误报 (KMX 12-18): 同分母下 Δchg 2.7pp 完全由 9.9min 价格漂移解释 → 不告警。"""
+    info, hits = _run(monkeypatch, tmp_path, [_KMX_PMI], [_KMX_ETS],
+                      baseline=_baseline(tmp_path, []))
+    assert info["status"] == "ok" and hits == [], "价格漂移不得读成分母分叉"
+    assert info["paired"] == 1 and info["divergent"] == []
+
+
+def test_stale_denominator_pair_across_10min_gap_still_alarms(tmp_path, monkeypatch):
+    """真分叉 (MSFT 12-14): 两样本差 9.7min 但残差 4.09pp — 扣掉漂移后仍 >2pp 必须告警。"""
+    info, hits = _run(monkeypatch, tmp_path, [_MSFT143_PMI], [_MSFT143_ETS],
+                      baseline=_baseline(tmp_path, []))
+    assert info["status"] == "drift"
+    assert [h[0] for h in hits] == ["W7_chg_denominator_divergence"]
+    assert info["divergent"] == ["2026-12-14 US.MSFT#5993"]
+    assert "3.29" in hits[0][2] and "4.09" in hits[0][2], "告警文本须同时带原始差与漂移后残差"
+
+
+def test_missing_price_falls_back_to_raw_delta_not_blind(tmp_path, monkeypatch):
+    """旧行缺 current_price → 退回原 |Δchg| 语义 (不得静默失明)。"""
+    ets_nopx = {"ts": "2026-12-18T09:45:35-05:00", "symbol": "US.KMX", "inst_id": 6056,
+                "features": {"change_percent": 6.626}}
+    info, hits = _run(monkeypatch, tmp_path, [_KMX_PMI], [ets_nopx],
+                      baseline=_baseline(tmp_path, []))
+    assert info["status"] == "drift" and hits, "缺价 → 回退旧语义, 宁可多报不可失明"

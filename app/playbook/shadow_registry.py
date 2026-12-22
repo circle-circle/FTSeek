@@ -329,11 +329,12 @@ ADJUDICATED: dict[str, dict] = {
     "exit_disable_cf": {
         # 〔2026-10-22 重看: live n=75/50; 09-21 读数=每规则 n 门未达 (MFE 31<50 /
         #   DEAD 33<50), 判据轴=每规则分桶 ⇒ 结论不变, 攒样。〕
-        "read_at": "2026-12-22", "recheck_after": "", "needs_user": True,
-        "note": "🔴 12-22 重跑判据翻面: DEAD_SIGNAL_EXIT n=75≥50 ∧ saved 中位 0.2173%>0.15% ∧ 持有更优率 78.7%≥65%"
-                " ⇒ 三条预注册全过, 应按判据开 DEB 裁决『禁用/参数放宽』(DEB-20260904 即该提案, 当时 n=27 建议维持攒样;"
-                " 现值 n=75 达门); MFE_STALL_EXIT n=31 已 EXHAUSTED_FINAL_READOUT (样本枯竭 limited confidence, 不动)。"
-                "⇒ needs_user=True 待裁: 禁用 / 放宽 / 再攒。",
+        "read_at": "2026-12-22", "recheck_after": "2027-01-22", "needs_user": False,
+        "note": "✅ 12-22 判据三条全过 (DEAD_SIGNAL_EXIT n=75≥50 ∧ saved 中位 0.2173%>0.15% ∧ 持有更优率 78.7%≥65%)"
+                " → 用户裁「按建议执行」= ① 放宽单变量: dead_signal_exit_mfe_pct 0.2→0.15"
+                " (exit-f33bc8c924aa; 回放对比 60→90min 见 DEB-20261222-exit-disable-cf-dead-signal-relax §3)。"
+                " 预注册 20 交易日观察/回滚判据见该 DEB §4, 2027-01-22 复算分月读数; ② 全禁提案保留未关闭。"
+                " MFE_STALL_EXIT n=31 已 EXHAUSTED_FINAL_READOUT (不动)。",
     },
     "extreme_gap_ban_shadow": {
         # 〔2026-10-22 重看: live n=642/30; 09-21 读数=被拦净 −1826 ✓ 但误杀率 53%>40% ✗

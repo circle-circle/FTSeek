@@ -892,9 +892,11 @@ def _check_log_hygiene(rec) -> dict:
 #    ctx["change_percent"] 消费者 (short_chase_ban_shadow / entry_timing_shadow / 记分牌)
 #    当日读数全部不可信, 但此前无守卫盯「分母口径」维度 — 两个影子各自零违反 ≠ 口径一致。
 #    机制: 两影子 jsonl 按 inst_id (缺失退 (symbol,date)) join, 可比窗 ±10min 内取最小
-#    |Δchg| (两读数最接近的时刻才是同一次测量; 窗外行含日内价格漂移, 不可比不判)。
+#    残差 (2026-12-22 起判定量 = 扣时点价格漂移后的残差, DEB-20261222-w7-chg-denominator-residual:
+#    同分母的两样本 chg 差会完全等于时点价差 (9.2–10min 漂移 2–3pp), 旧 |Δchg| 判据把
+#    12 月六条误报读成分叉; 残差同分母≈0, 分母分叉≈N% 不随时点消失; 门槛 2pp/窗 ±10min 不动)。
 #    纪律 (照 W2/W456 棘轮形态):
-#      |Δchg|>2pp 基线外新增 → 当晚 W7_chg_denominator_divergence (损失封顶当天);
+#      残差>2pp 基线外新增 → 当晚 W7_chg_denominator_divergence (损失封顶当天);
 #      基线内存量 (BIDU 9/8 等 90 例) → silenced_known 计数, 不刷不可动作噪声 (分母修复前排期中);
 #      愈合 → healed 列出提示人工收缩基线 (棘轮只降不升, 守卫绝不自动改写);
 #      影子档缺失 = 部署形态差异 → skipped_no_shadow 静默 (与 W1 skipped_old_schema 同纪律);
@@ -917,6 +919,27 @@ def _w7_ts(value):
     except (ValueError, TypeError):
         return None
     return t if t.tzinfo is not None else None
+
+
+def _w7_residual_pp(chg0: float, pc0: float, px1: float, chg1: float) -> float:
+    """W7 判定量: 扣掉「两样本时点价差造成的 chg 漂移」后的残差 (pp)。
+
+    为何不直接用 |Δchg| (DEB-20261222-w7-chg-denominator-residual §3):
+      同一标的两次采样 (PMI 09:35 快照 vs ETS 09:45 行) 若分母相同, 二者 chg 之差
+      **完全等于**价格从 p0 走到 p1 的幅度 (约 (p1-p0)/pc×100) — 12-14 后观测到
+      时差稳定在 9.2–10.0min ⇒ 价格漂移 2.3–3.1pp 被旧的 |Δchg|>2pp 判据读成
+      「分母分叉」 (6/15 条即此)。
+      分母若真的分叉 (pc_pmi ≠ pc_ctx), 则 ETS 的 chg 相对「同分母预期」
+          expected = (px1 - pc0)/pc0*100
+      的残差 ≈ |pc_ctx - pc0|/pc0×100 — 与两样本时点无关 (12-14 八只实测 1.97–9.5%,
+      健康对 0.000–0.001%)。
+    门槛仍 2pp、窗仍 ±10min (本函数只换判定量, 不放宽阈值)。
+    缺 current_price / prev_close 的旧行 → 退回原 |Δchg| 语义 (不静默失明)。
+    """
+    raw = abs(chg1 - chg0)
+    if pc0 <= 0 or px1 <= 0:
+        return raw
+    return abs(chg1 - (px1 - pc0) / pc0 * 100.0)
 
 
 def _load_jsonl_quiet(path: Path) -> tuple:
@@ -952,6 +975,8 @@ def _check_chg_denominator(rec) -> dict:
                 info["status"] = "detector_error"
                 return info
         # ets 双索引: inst_id 精确 (指令表唯一键) + (symbol,date) 兜底 (供 pmi 侧无 inst_id 的行)
+        # 2026-12-22 (DEB-20261222-w7-chg-denominator-residual): 每行多带 current_price —
+        #   判定改成「扣时点价格漂移后的残差」, 见 _w7_residual_pp。
         idx_inst, idx_sym = {}, {}
         for r in ets_rows:
             cp = (r.get("features") or {}).get("change_percent")
@@ -961,9 +986,14 @@ def _check_chg_denominator(rec) -> dict:
             if t is None:
                 continue
             date = str(r.get("ts"))[:10]
-            idx_sym.setdefault((str(r.get("symbol") or ""), date), []).append((t, float(cp)))
+            try:
+                px = float(r.get("current_price") or 0)
+            except (TypeError, ValueError):
+                px = 0.0
+            item = (t, float(cp), px)
+            idx_sym.setdefault((str(r.get("symbol") or ""), date), []).append(item)
             if r.get("inst_id") is not None:
-                idx_inst.setdefault((r["inst_id"], date), []).append((t, float(cp)))
+                idx_inst.setdefault((r["inst_id"], date), []).append(item)
         divergent, paired, unpaired = {}, 0, 0
         for r in pmi_rows:
             chg = r.get("chg_pct")
@@ -979,19 +1009,28 @@ def _check_chg_denominator(rec) -> dict:
             else:
                 cands = idx_sym.get((str(r.get("symbol") or ""), date), [])
             # 可比窗 ±10min: 触发评估与 09:35 快照的时差; 窗外行含日内价格漂移 → 不可比不判。
-            # 窗内取最小 |Δchg|: 分母若一致, 最接近时刻的两次读数必 ≈0; 分母若分叉, 全日冻结必全发散。
-            deltas = [abs(cp - float(chg)) for t, cp in cands
-                      if abs((t - t0).total_seconds()) <= _W7_WINDOW_MIN * 60]
-            if not deltas:
+            # 窗内取最小残差: 分母若一致, 扣掉时点价格漂移后残差必 ≈0; 分母若分叉, 残差≈N% 不随时点消失。
+            try:
+                pc0 = float(r.get("prev_close") or 0)
+            except (TypeError, ValueError):
+                pc0 = 0.0
+            scored = []
+            for t1, chg1, px1 in cands:
+                if abs((t1 - t0).total_seconds()) > _W7_WINDOW_MIN * 60:
+                    continue
+                raw = abs(chg1 - float(chg))
+                residual = _w7_residual_pp(float(chg), pc0, px1, chg1)
+                scored.append((residual, raw))
+            if not scored:
                 unpaired += 1
                 continue
             paired += 1
-            dmin = min(deltas)
-            if dmin > _W7_THRESHOLD_PP:
+            resmin, raw_at_min = min(scored, key=lambda x: x[0])
+            if resmin > _W7_THRESHOLD_PP:
                 inst = r.get("inst_id")
                 vk = f"{date} {r.get('symbol')}#{inst if inst is not None else 'noinst'}"
-                if dmin > divergent.get(vk, -1.0):
-                    divergent[vk] = dmin
+                if resmin > divergent.get(vk, (-1.0, -1.0))[0]:
+                    divergent[vk] = (resmin, raw_at_min)
         keys = sorted(divergent)
         info.update({"paired": paired, "unpaired": unpaired,
                      "divergent_n": len(keys), "divergent": keys})
@@ -1003,7 +1042,8 @@ def _check_chg_denominator(rec) -> dict:
                          "divergent = 已知分叉存量 (date symbol#inst_id), 判据只用它; "
                          "refs = 诊断样本。只降不升: 分叉愈合后由人工收缩本文件, 守卫绝不自动改写。"
                          "改 divergent = 改判据, 须先落档 ADR/DEB 并在 refs 写裁决出处。"
-                         "判据: |Δchg|>2pp, 可比窗 ±10min 窗内取最小差。"),
+                         "判据: 扣时点价格漂移后残差>2pp, 可比窗 ±10min 窗内取最小残差"
+                         " (DEB-20261222-w7-chg-denominator-residual)。"),
                 "refs": {"2026-09-08 US.BIDU#2353": (
                     "DEB-20260911 C6: push 缓存昨收跨日不更新 (pmi 快照 -7.65% vs ctx "
                     "+4.07%, 7 秒内差 11.72pp, change_percent 全日冻结) — 立档实锤")},
@@ -1016,10 +1056,11 @@ def _check_chg_denominator(rec) -> dict:
         info["silenced_known"] = len([k for k in keys if k in known])
         info["healed"] = sorted(known - set(keys))
         for k in new:
+            _res, _raw = divergent[k]
             rec("W7_chg_denominator_divergence", "-", k,
-                f"两影子同标的同窗 chg 差 {divergent[k]:.2f}pp > {_W7_THRESHOLD_PP}pp "
-                f"(pmi 快照昨收 vs ctx push 缓存昨收) → 昨收分母口径分叉, 该日所有 "
-                f"ctx[change_percent] 消费者读数不可信; 已知存量登记 {_W7_BASELINE.name} "
+                f"两影子同标的同窗 chg 差 {_raw:.2f}pp (扣时点价格漂移后残差 {_res:.2f}pp) "
+                f"> {_W7_THRESHOLD_PP}pp (pmi 快照昨收 vs ctx push 缓存昨收) → 昨收分母口径分叉, "
+                f"该日所有 ctx[change_percent] 消费者读数不可信; 已知存量登记 {_W7_BASELINE.name} "
                 f"(改基线=改判据, 须先落档 DEB)")
         info["status"] = "drift" if new else "ok"
         return info

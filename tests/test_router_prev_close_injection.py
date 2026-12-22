@@ -20,14 +20,33 @@ MarketDataRouter = _mdr_mod.MarketDataRouter
 _SRC_PATH = Path(_mdr_mod.__file__)
 
 
-def _fake_bars(et_today: str, prior_close: float = 107.02, n: int = 40):
-    """造 n+1 根日K (锚 ET 日历日): 最后完整收盘日=ET今日-1(收盘=prior_close),
-    再附加一根 ET 今日盘中 bar (收盘=现价附近) — 验证注入不会误取盘中今日 bar."""
+def _prev_trading_day(d: datetime.date) -> datetime.date:
+    """真上一交易日 (节假日历只读缓存) — 2026-12-22 起 prev_close 注入有新鲜度守卫,
+    夹具必须锚在真上一交易日 (否则在周末/假日跑测试会被守卫判陈旧 → 假红)。"""
+    from app.utils.holiday_calendar import get_holiday_calendar
+    cal = get_holiday_calendar()
+    x = d - datetime.timedelta(days=1)
+    for _ in range(14):
+        if not cal.is_us_holiday(x):
+            return x
+        x -= datetime.timedelta(days=1)
+    raise AssertionError("no previous trading day found")
+
+
+def _fake_bars(et_today: str, prior_close: float = 107.02, n: int = 40,
+               stale_days: int = 0):
+    """造 n+1 根日K (锚 ET 日历日): 最后完整收盘日=上一交易日(收盘=prior_close),
+    再附加一根 ET 今日盘中 bar (收盘=现价附近) — 验证注入不会误取盘中今日 bar。
+    stale_days>0: 模拟日K缓存陈旧 (最后 bar 停在 prior_close 的前 stale_days 个交易日,
+    即 12-14 富途额度耗尽形态)。"""
     base = datetime.date.fromisoformat(et_today)
+    last = _prev_trading_day(base)
+    for _ in range(stale_days):
+        last = _prev_trading_day(last)
     bars = []
     for i in range(n):
-        d = base - datetime.timedelta(days=n - i)
-        c = prior_close if (base - d).days == 1 else 100.0 + i * 0.1
+        d = last - datetime.timedelta(days=(n - 1 - i))
+        c = prior_close if d == last else 100.0 + i * 0.1
         bars.append({
             "time": d.isoformat(), "time_key": d.isoformat(),
             "open": c, "high": c + 1.0, "low": c - 1.0,
@@ -210,3 +229,45 @@ def test_change_percent_untouched_when_prev_close_or_price_missing():
     assert ctx.get("change_percent") == pytest.approx(_prior_session_move(_fake_1m_klines()), abs=0.05), (
         "应保留数据路径原值 (1m 回退口径), 既不改数也不留溯源键")
     assert ctx.get("prev_close") in (0, 0.0, None), "该分支无真昨收 ⇒ 不得凭空编一个"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# DEB-20261222 修复A: prev_close 新鲜度守卫 (2026-12-22)
+# 病灶: 旧逻辑取「< today 的最后一根日K close」, 无「必须是上一交易日」校验。
+# 12-14 富途日K额度耗尽 (300/300) 走缓存 → 缓存止于 12-07 → 12-07 收盘被当「昨天」,
+# W7 实测 9 条真分叉 (MSFT ctx −3.465% vs 真 +0.173%, 隐含昨收 458.57 = 12-07)。
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_stale_daily_bars_not_injected_as_prev_close():
+    """陈旧日K (末根 ≠ 上一交易日) 不得注入昨收, 也不得据此重算 chg。"""
+    today = _et_today()
+    r = _make_router(_fake_bars(today, prior_close=107.02, stale_days=5),
+                     quote_prev_close=999.0, quote_chg=1.28)
+    ctx = r.get_full_market_context("US.TEST")
+    assert ctx is not None
+    assert not ctx.get("prev_close"), "一周前收盘不得冒充昨收 (宁可缺数据 fail-open)"
+    assert ctx.get("prev_close_source") == "stale_daily_k"
+    assert ctx.get("change_percent_source") == "stale_daily_k", "不得声称已重算"
+    assert abs(float(ctx.get("change_percent") or 0) - (101.24 - 107.02) / 107.02 * 100) > 0.5, (
+        "未重算 ⇒ 保留数据路径原值 (旧口径残余), 且不等于用陈旧昨收重算的结果")
+
+
+def test_fresh_daily_bar_marks_source_daily_k():
+    """新鲜度通过 (末根 = 上一交易日) ⇒ 注入且溯源键标明日K真昨收。"""
+    today = _et_today()
+    r = _make_router(_fake_bars(today, prior_close=107.02), quote_prev_close=999.0)
+    ctx = r.get_full_market_context("US.TEST")
+    assert ctx.get("prev_close") == pytest.approx(107.02)
+    assert ctx.get("prev_close_source") == "daily_k_prev_trading_day"
+    assert ctx.get("change_percent_source") == "router_recomputed_daily_close"
+
+
+def test_quote_fallback_prev_close_labelled_as_fallback():
+    """日K全不可得回落 quote.prev_close (旧行为) 时, 溯源键不得记成"日K口径"。"""
+    today = _et_today()
+    r = _make_router([], quote_prev_close=106.5, klines=_fake_1m_klines())
+    ctx = r.get_full_market_context("US.TEST")
+    assert ctx.get("prev_close") == pytest.approx(106.5)
+    assert ctx.get("prev_close_source") == "quote_fallback_no_daily_k"
+    assert ctx.get("change_percent_source") == "router_recomputed_fallback_prev_close"

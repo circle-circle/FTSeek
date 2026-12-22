@@ -60,6 +60,49 @@
 
 ## 6. 局限
 
-- 隐含昨收由 `current_price / (1 + change_percent/100)` 反推, `current_price` 可能是 mid/bid 口径; 但匹配日K收盘的误差多为 0.00% (最大 0.13%), 定性可靠。
+- 隐含昨收由 `current_price / (1 + change_percent/100)` 反推, `current_price` 可能是 mid/bid 口径;
+  但匹配日K收盘的误差多为 0.00% (最大 0.13%), 定性可靠。
 - 日K缓存 `data/cache/daily_kline_v1.json` 本身也可能陈旧; 本文只用它取「候选历史收盘日」做匹配, 未用它判定真昨收以外的结论。
 - 38 条 pre-fix 只按日期界线 (≤09-21) 切分, 未逐条复验其根因 (DEB-20260922 §7 已记 38 键为该次读数)。
+
+## 7. 实施记录 (2026-12-22, 用户「按建议执行」; 修复A + 修复B 已落地)
+
+### 7.1 修复B 为何没按原案「时差 ≤2min 才判」落地 — 先证伪再改法
+
+落地前先在两条影子档上测了原案的可达性: **≤2min 配对在 12 月 = 0/87** (12 月时差 549–600s,
+10 月 92/286、11 月 33/176、08-09 月占多数)。PMI 09:35 快照 vs ETS 09:45 行是当前采样节奏的常态,
+硬上 2min 门 ⇒ 哨兵在**现行采样形态下永久 paired=0、永不告警 = 守卫失明** (恰好与目的相反)。
+且 12-14 那批真分叉本身的时差就是 9.7min — 加了 2min 门会把真目标一起丢进 unpaired。
+
+改法 (同目的、更直接): 判定量从 `|Δchg|` 换成 **扣掉时点价格漂移后的残差**
+`_w7_residual_pp`: `|chg_ets − (px_ets − pc_pmi)/pc_pmi×100|`。
+- 同分母时两样本 chg 差 **完全等于** 价格从 p0 走到 p1 的幅度 (9.7min 漂移 2.3–3.1pp) ⇒ 残差 ≈0;
+- 分母真分叉时, 残差 ≈ `|pc_ctx − pc_pmi|/pc_pmi` (与两样本时点无关) ⇒ 不随时间窗消失。
+- **2pp 阈值 / ±10min 窗 / 窗口起止一字不动**; 缺 `current_price` 或 `prev_close` 的旧行退回原 `|Δchg|` (不失明)。
+- 全量 895 对实测: 阈值 2pp 下 143 键 → 133 键; 未入基线的新键 15 → **11** (6 条漂移误报消失,
+  9 条真分叉全保留 + **多抓到 1 条真分叉 12-14 US.AMD#5996** (残差 2.01pp, 旧 |Δchg| 仅 1.28pp 被漏报) +
+  1 条 09-22 前存量 08-28 US.META#1860 (残差 2.40pp, 旧判据因漂移反向抵消仅 1.92pp 未报))。
+- 基线 (`data/chg_denominator_baseline.json`) 同步: 移除 6 个漂移误报键 (08-19 ORCL#1267 / 08-21 AVGO#1438 /
+  09-01 BWXT#2034 / 09-15 META#2699 / 09-15 ORCL#2702 / 09-18 TSLA#2916), 追加 08-28 META#1860 (存量豁免),
+  refs/note 写本 DEB 出处; 128 → **123**, 实跑 `healed=[]`。
+- 测试: `tests/test_w7_chg_denominator_sentinel.py` +3 (漂移误报不告警 / 9.7min 真分叉仍告警 / 缺价回退旧语义);
+  变异验证 (pre-change worktree): 3 例中 2 红 (第 3 例是前提保持型, 修前修后都绿, 已注明)。
+- 实施后实跑 `_check_chg_denominator`: `paired=895 / divergent_n=133 / silenced_known=123 / new=10`
+  (10 = 12-11 NVDA + 12-14 八只 + 12-14 AMD)。
+
+### 7.2 修复A: prev_close 新鲜度守卫 (已落地, `app/data/market_data_router.py`)
+
+- 注入前校验日K末根 bar 日期 == 上一交易日 (`_prev_us_trading_day_str`, 用 `holiday_calendar.is_us_holiday`
+  **只读缓存**, 热路径零网络); 不等 = 缓存陈旧/额度耗尽 ⇒ 不注入 `prev_close`、不重算 `change_percent`、
+  写 `prev_close_source="stale_daily_k"` + `change_percent_source="stale_daily_k"`, WARNING 每标的每日一次;
+  下游按缺数据 fail-open (B门/评分器语义)。日K完全不可得仍走原 `quote.prev_close` 回落 (标 `quote_fallback_no_daily_k`),
+  回落值重算 chg 时标 `router_recomputed_fallback_prev_close` (不再伪装成 daily_close); TD `previous_close` 同标 `td_previous_close_fallback`。
+- 代价 (如实披露): 日K额度耗尽期间 `prev_close` 缺 → B门 (飞刀) 按 fail-open 不触发; 这是「宁可缺数据」的已知取舍,
+  影子档 W7 仍能盯 PMI vs ctx 分叉。
+- 测试: `tests/test_router_prev_close_injection.py` +3 (陈旧日K不注入 / 新鲜标记 daily_k / quote 回落不标记成日K口径)
+  + 夹具锚到真上一交易日 (否则周末/假日跑测试会假红); 变异验证: 新 3 例在 pre-change worktree 全红。
+- 回归: `test_trigger_context_equivalence / test_market_regime / test_entry_confirm_gate / test_router_prev_close_injection /
+  test_w7_chg_denominator_sentinel / test_invariant_d4_settled_fields / test_invariant_i10_exit_time` 全绿
+  (唯一红 = `tests/test_entry_archetype_routing.py` 4 例, 在 HEAD worktree 同样红 = 并行 agent 的 sim_entry_budget WIP, 与本案无关)。
+- 生效: 代码路径随 `systemctl restart ftseek-us` 加载; 活体证据 = 下个 ET 交易日 (12-22) 日志出现
+  `[Router] prev_close 新鲜度守卫` WARNING (若仍陈旧) 或 W7 new 不再新增。
