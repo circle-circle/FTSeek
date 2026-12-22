@@ -22,6 +22,7 @@ KNOWN_EXEMPT = {
     "exit-34c7153088a1",   # DEB-20260917 §20–§22/§23.8 (Codex 66d781dcc + 2d0bcf60f, 9/17 盘前批): adaptive trailing 上限开放; 基线 note 已留痕, 本钉子当时漏同步 (2026-09-24 补登, 非新增豁免 — 裁决先在)
     "exit-ca4487172a6f",   # 410297295 (2026-10-08, RFC-106 §5.2): overnight_gap_stop_pct=3.0 同值显式化, 零行为变更, 整文件哈希副作用; 2026-10-09 resume 会话逐提交二分归因 + 用户裁「继续」; 仅解 W1_exit_version_drift, cohort 两维 BROKEN 维持
     "exit-f33bc8c924aa",   # DEB-20261222-exit-disable-cf-dead-signal-relax (12-22 用户「按建议执行」): dead_signal_exit_mfe_pct 0.2→0.15 单变量放宽 (exit_disable_cf 判据全过), 预注册回滚判据见 DEB §4
+    "exit-1ba9bf7973c5",   # DEB-20261222-overnight-gap-stop-3to5 (12-22 用户「同意方案A, 不用影子, 直接落地」): overnight_gap_stop_pct 3.0→5.0 单变量放宽 (规则2 隔夜快平 + SL 兜底归因尺子), 预注册回滚判据见 DEB §4
 }
 
 

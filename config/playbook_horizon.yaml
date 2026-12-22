@@ -407,7 +407,13 @@ short_horizon:
   skip_pre_close_if_profit: false
   # 2026-10-08 配置显式化: 此前 short 靠代码默认 3.0 兜底 (exit_engine.py L363),
   # 生效阈值无 yaml 溯源。显式写同值 = 零行为变更, 纯消除"3% 从哪来"的考证成本。
-  overnight_gap_stop_pct: 3.0
+  # 2026-12-22 用户裁「同意方案A, 不用影子, 直接落地」(DEB-20261222-overnight-gap-stop-3to5):
+  #   隔夜深亏快平阈值 3.0→5.0 单变量放宽。128 笔水下隔夜样本 MAE 反事实: 3% 误杀 18 笔
+  #   最终盈利仓(+$510), 5% 误杀 0 笔且总净最优区(4-5%); >5% 放任亏损仓 bleed 读数转差。
+  #   与 vol_buckets high/extreme sl_ceil_pct=5.0 及 2026-07-09「>5% 胜率 14%」研究上界一致。
+  #   只放宽规则2(隔夜+亏损≥阈值)与 SL 兜底归因尺子; 初始 SL/BE/trail/TP/减仓均不动。
+  #   代码兜底默认仍 3.0 (缺键/降级路径 fail 向更紧, 保守)。回滚: 改回 3.0 + 重启 + 冒烟。
+  overnight_gap_stop_pct: 5.0
   time_exit_hours: 2.0
   # Phase 2 (2026-06-30): 波动率分桶止损/止盈
   # 2026-07-08: sl_multiplier 0.8/0.7/0.6/0.5 → 1.2/1.5/1.5/1.2
@@ -464,7 +470,9 @@ long_horizon:
   # 2026-07-08: max_hold_days 5→3 (T3数据最优, T5胜率回落)
   max_hold_days: 3
   skip_pre_close_if_profit: true
-  overnight_gap_stop_pct: 3.0
+  # 2026-12-22 用户裁「同意方案A, 不用影子, 直接落地」(DEB-20261222-overnight-gap-stop-3to5):
+  #   与 short_horizon 同步 3.0→5.0 (单变量, 同一阈值语义)。依据/回滚见 short_horizon 注与 DEB。
+  overnight_gap_stop_pct: 5.0
   time_exit_hours: 999
   # Phase 2 (2026-06-30): 波动率分桶止损/止盈 (长线默认用更宽的止损让利润奔跑)
   # 2026-07-08 DEB: sl_ceil+0.5% (3天持仓波动>日内, 给趋势发展空间)

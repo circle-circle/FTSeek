@@ -145,7 +145,9 @@ class TestGraduationScriptEraBlock:
         assert era["then"] == expected_then, "裁决日指纹必须由 DB 按 read_at 推导, 不得硬编码"
         # 2026-12-22 (DEB-20261222-exit-disable-cf-dead-signal-relax): dead_signal_exit_mfe_pct
         #   0.2→0.15 单变量放宽 → 现役指纹前进到 exit-f33bc8c924aa (then=ca4487 ≠ current ⇒ applies=False)。
-        assert era["current"] == "exit-f33bc8c924aa"
+        # 2026-12-22 (DEB-20261222-overnight-gap-stop-3to5): overnight_gap_stop_pct 3.0→5.0
+        #   单变量放宽 → 现役指纹再前进到 exit-1ba9bf7973c5 (then ≠ current ⇒ applies=False)。
+        assert era["current"] == "exit-1ba9bf7973c5"
         assert era["applies"] is (era["then"] == era["current"]), \
             "applies 必须与 then/current 指纹比较一致"
 

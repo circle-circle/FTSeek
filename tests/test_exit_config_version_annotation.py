@@ -22,7 +22,10 @@ CONFIG_PATH = "config/playbook_horizon.yaml"
 # 2026-12-22: DEB-20261222-exit-disable-cf-dead-signal-relax (用户「按建议执行」)
 #   dead_signal_exit_mfe_pct 0.2→0.15 单变量放宽 → 现役退出口径指纹前进一格
 #   (exit-ca4487172a6f → exit-f33bc8c924aa; 已登记 config_freeze_baseline.json + KNOWN_EXEMPT)。
-BASELINE_VERSION = "exit-f33bc8c924aa"
+# 2026-12-22: DEB-20261222-overnight-gap-stop-3to5 (用户「同意方案A, 不用影子, 直接落地」)
+#   overnight_gap_stop_pct 3.0→5.0 单变量放宽 → 现役指纹再前进一格
+#   (exit-f33bc8c924aa → exit-1ba9bf7973c5; 已登记 config_freeze_baseline.json + KNOWN_EXEMPT)。
+BASELINE_VERSION = "exit-1ba9bf7973c5"
 
 
 def _version_for(horizon_config):
