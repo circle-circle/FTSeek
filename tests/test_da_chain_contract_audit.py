@@ -4,6 +4,8 @@ import json
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -335,6 +337,13 @@ def _make_stage_db(path: Path):
     conn.close()
 
 
+def _add_intent_clocks(conn):
+    conn.execute("ALTER TABLE playbook_instructions ADD COLUMN created_at TEXT")
+    conn.execute("ALTER TABLE trade_records ADD COLUMN entry_time TEXT")
+    conn.execute("UPDATE playbook_instructions SET created_at='2026-10-22T13:00:00Z'")
+    conn.execute("UPDATE trade_records SET entry_time='2026-10-22T09:45:10-04:00'")
+
+
 def test_stage_audit_keeps_plan_submitted_filled_distinct(tmp_path):
     db = tmp_path / "t.db"
     _make_stage_db(db)
@@ -368,6 +377,274 @@ def test_stage_audit_keeps_plan_submitted_filled_distinct(tmp_path):
     assert r["trade_attribution"]["metadata"] == 1
     assert r["plan_vs_filled_rr_mismatch_gt_0_05"] == 1
     assert r["tp_swallowed"] == 1
+
+
+def test_intent_report_keeps_three_price_stages_and_rejects_loose_identity(tmp_path):
+    day = "2026-10-22"
+    db = tmp_path / "t.db"
+    _make_stage_db(db)
+    conn = sqlite3.connect(db)
+    conn.execute("ALTER TABLE trade_records ADD COLUMN source_type TEXT DEFAULT 'PLAYBOOK_SIM'")
+    conn.execute("INSERT INTO trade_records SELECT 3,trade_date,symbol,direction,entry_price,"
+                 "quantity,realized_pnl,pnl_net,fees_est,fees_source,exit_time,exit_price,"
+                 "exit_reason,metadata_json,'EXT-x',source_type FROM trade_records WHERE id=2")
+    _add_intent_clocks(conn)
+    conn.commit()
+    conn.close()
+    analyses = {"US.SNDK": {"decision_id": "DA-x", "direction": "BUY", "analysis_price": 1380,
+                            "plan": {"entry_price": 1315, "stop_loss_price": 1260,
+                                     "take_profit_price": 1450, "chase_cap_price": 1400}}}
+    trigger = {"type": "trigger", "date": day, "inst_id": 1, "decision_id": "DA-x",
+               "symbol": "US.SNDK", "entry_path": "chase", "trigger_price": 1340}
+    trigger_log = tmp_path / "triggers.jsonl"
+    trigger_log.write_text("broken\n" + "\n".join(map(json.dumps, [
+        trigger, dict(trigger, decision_id="OTHER"), dict(trigger, date="2026-10-21"),
+    ])), encoding="utf-8")
+
+    stages = M.stage_audit(analyses, db, day, strict_intent=True)
+    report = M.intent_report({"analyses": analyses}, stages, trigger_log, day,
+                             confirm_log=tmp_path / "absent.jsonl")
+    row = stages["rows"][0]
+    assert report["runtime_confirmation_log"] == {"status": "missing_log"}
+    assert stages["identity_conflicts_excluded"] == 1
+    assert report["triggers"] == {"path_counts_in_source": {"chase": 2},
+                                  "unmatched": 1, "malformed_lines": 1}
+    assert report["economic_verdict_eligible"] is False
+    assert report["geometry"]["analysis_quote_rr_below_one_n"] == 1
+    assert row["plan"]["entry"] == 1315
+    assert row["triggers"][0]["quote"] == 1340
+    assert row["instruction_parameters"]["entry"] == 1330.64
+    assert row["filled"]["entry"] == 1331.673
+    assert row["filled"]["adverse_entry_drift_pct_vs_plan"] == round((1331.673 - 1315) / 1315 * 100, 6)
+    assert row["filled"]["rr_at_original_bounds"] == M.compute_rr("BUY", 1331.673, 1260, 1450)
+    assert row["outcome"]["trade_ids"] == [2]
+
+    analyses["US.SNDK"]["decision_id"] = "DA-missing"
+    row = M.stage_audit(analyses, db, day, strict_intent=True)["rows"][0]
+    assert row["match"] == "no_instruction"
+    assert row["fills"] == []
+
+
+def test_tca_stage_drift_and_plan_path_coverage_stay_non_economic(tmp_path):
+    day = "2026-12-22"
+    row = {
+        "instruction_id": 6095, "decision_id": "DA-x", "symbol": "US.ORCL",
+        "analyst_direction": "SELL_SHORT", "submitted": {"direction": "SELL_SHORT"},
+        "archived_entry_archetype": "FADE_SHORT", "archived_chase_cap": 117.0,
+        "plan": {"entry": 120.6, "sl": 124.6, "tp": 112.42},
+        "sampled_plan_confirmation": {
+            "level": 120.6, "side": "above", "ttl_min": 90,
+            "window_start": f"{day}T13:37:12+00:00", "status": "level_not_observed_in_samples",
+        },
+        "triggers": [{"at": f"{day}T09:45:59-05:00"}],
+        "runtime_confirmations": [], "execution_tca": [],
+    }
+    matched = {(6095, "DA-x", "US.ORCL"): row}
+    good = {
+        "schema": "execution_tca_v1", "date": day, "inst_id": 6095,
+        "decision_id": "DA-x", "symbol": "US.ORCL", "direction": "SHORT",
+        "ts_et": f"{day}T10:00:38-05:00", "planned_entry": 120.6,
+        "db_entry_price": 117.59, "execution_entry": 117.42,
+        "bid": 117.42, "ask": 117.48, "mid": 117.45, "fill_price": 117.50,
+        "book_is_proxy": False, "quote_age_ms": 347, "spread_bps": 5.1086,
+        "executed": True, "success": True,
+    }
+    log = tmp_path / "tca.jsonl"
+    log.write_text("\n".join((
+        "broken", json.dumps(good),
+        json.dumps(dict(good, decision_id="OTHER")),
+        json.dumps(dict(good, book_is_proxy=True)),
+    )), encoding="utf-8")
+    counts = M._load_tca_events(log, matched, day)
+    assert counts == {"status": "available", "unmatched": 1, "malformed_lines": 1,
+                      "matched_events": 2, "valid_discrete_bid_ask_events": 1}
+    tca = row["execution_tca"][0]
+    assert tca["valid_discrete_bid_ask"] is True
+    assert tca["planned_to_effective_bps"] == pytest.approx((1 - 117.42 / 120.6) * 10000, abs=1e-6)
+    assert tca["effective_to_fill_bps"] == pytest.approx((1 - 117.50 / 117.42) * 10000, abs=1e-6)
+    assert tca["mid_to_fill_bps"] == pytest.approx((1 - 117.50 / 117.45) * 10000, abs=1e-6)
+    assert tca["planned_to_fill_bps"] == pytest.approx((1 - 117.50 / 120.6) * 10000, abs=1e-6)
+    assert row["execution_tca"][1]["valid_discrete_bid_ask"] is False
+
+    coverage = M.plan_path_coverage([row])
+    item = coverage["rows"][0]
+    assert item["structure_eligible"] is True and item["structure_exclusions"] == []
+    assert item["discrete_tca_n"] == 2 and item["valid_discrete_tca_book_n"] == 1
+    assert item["continuous_executable_path"] == "UNKNOWN_NOT_PROVEN_FROM_FROZEN_INPUTS"
+    assert item["complete_minute_reaction"] == "UNKNOWN_NOT_PROVEN_FROM_FROZEN_INPUTS"
+    assert item["would_submit"] is None and item["would_fill"] is None
+    assert item["economic_evaluable"] is False
+    assert coverage["structure_eligible_n"] == 1
+    assert coverage["economic_evaluable_pairs"] == 0
+    assert coverage["continuous_executable_path_n"] == 0
+    assert coverage["economic_verdict_eligible"] is False
+
+    bad = dict(row, plan={"entry": 120.6, "sl": 110.0, "tp": 112.42})
+    bad_item = M.plan_path_coverage([bad])["rows"][0]
+    assert bad_item["structure_eligible"] is False
+    assert "invalid_plan_geometry" in bad_item["structure_exclusions"]
+    assert bad_item["economic_evaluable"] is False
+
+    assert M._adverse_bps("BUY", 100, 101) == 100.0
+    assert M._adverse_bps("SHORT", 100, 99) == 100.0
+    assert M._adverse_bps("LONG", None, 101) is None
+    assert M._adverse_bps("UNKNOWN", 100, 101) is None
+
+
+def test_intraday_news_uses_processed_clock_and_observed_visibility(tmp_path):
+    day = "2026-10-22"
+
+    def ref(eid, published, *, story=None, visible=True, status="PARSED"):
+        return {"evidence_id": eid, "story_id": story or eid, "source": "WIRE", "title": eid,
+                "prompt_visible": visible, "published": {"utc": published, "status": status}}
+
+    obj = {"timestamp": M.datetime.fromisoformat(f"{day}T13:00:00+00:00").timestamp(),
+           "_llm_output": {"direction": "BUY"}, "recommendation_evidence": {
+               "event_references": {"visibility_basis": "OBSERVED_USER_PROMPT", "references": [
+                   ref("a", f"{day}T11:00:00Z", story="same"), ref("b", f"{day}T12:00:00Z", story="same"),
+                   ref("old", f"{day}T02:00:00Z"), ref("ahead", f"{day}T13:10:00Z"),
+                   ref("hidden", f"{day}T08:30:00Z", visible=False), ref("naive", f"{day}T12:00:00"),
+               ]}, "claim_lineage": {"claims": [
+                   {"link_status": "EXACT_SOURCE_MATCH", "evidence_ids": ["b", "ahead", "old", "hidden"]},
+                   {"link_status": "UNLINKED", "evidence_ids": []},
+               ]}}}
+    (tmp_path / "US.SNDK.json").write_text(json.dumps(obj), encoding="utf-8")
+    (tmp_path / "US.SNDK.raw.json").write_text(json.dumps({"saved_at": f"{day}T14:00:00Z"}), encoding="utf-8")
+    analysis = M.audit_checkpoints(tmp_path, day)["analyses"]["US.SNDK"]
+    news = M._intraday_news(analysis, day)
+    assert len(news["same_day_prompt_stories"]) == 1
+    assert [ref["evidence_id"] for ref in news["same_day_prompt_stories"][0]["references"]] == ["a", "b"]
+    assert news["claims"][0]["same_day_evidence_ids"] == ["b"]
+    assert news["claims"][1]["same_day_evidence_ids"] == []
+    assert news["excluded_references"] == {"prior_et_day": 1, "after_archive_cutoff": 1,
+                                           "not_observed_in_prompt": 1, "unknown_time": 1}
+    analysis["analysis_started_epoch"] = None
+    assert M._intraday_news(analysis, day)["excluded_references"]["unknown_time"] == 5
+    events = analysis["recommendation_evidence"]["event_references"]
+    events["visibility_basis"] = "CURRENT_RENDER_VIEW_NOT_HISTORICAL_PROOF"
+    assert M._intraday_news(analysis, day)["excluded_references"] == {"not_observed_in_prompt": 6}
+
+
+def test_raw_research_requires_exact_render_clock_identity_and_provenance(tmp_path):
+    day, symbol = "2026-10-22", "US.COIN"
+
+    def item(title, at, source_id):
+        return {"title": title, "publish_time": at, "news_id": source_id}
+
+    good = item("Exact <em>COIN</em> report", f"{day}T11:35:12Z", "1")
+    raw = {"symbol": symbol, "trade_date": day, "saved_at": f"{day}T13:09:00Z",
+           "user_prompt": (f"## 研报 (共9条)\n  [10-22 07:35ET] {good['title']}\n"
+                           f"  [10-22 07:36ET] repeat{M._RESEARCH_REPOST}\n"
+                           "  [10-22 07:37ET] ambiguous\n  [10-22 09:00ET] future\n"
+                           "  [10-21 22:00ET] prior\n  [10-22 07:40ET] no source\n"
+                           "  [10-22 07:00ET] wrong minute\n## 新闻\n  [10-22 07:38ET] wrong section\n"),
+           "collected": {"symbol": symbol, "_timestamp": M._aware_time(f"{day}T12:00:00Z").timestamp(),
+                         "research": [good, good.copy(), item("repeat", f"{day}T11:36:00Z", "2"),
+                                      item("ambiguous", f"{day}T11:37:03Z", "3"),
+                                      item("ambiguous", f"{day}T11:37:29Z", "4"),
+                                      item("future", f"{day}T13:00:00Z", "5"),
+                                      item("prior", f"{day}T02:00:00Z", "6"),
+                                      item("wrong section", f"{day}T11:38:00Z", "7"),
+                                      item("wrong minute", f"{day}T11:39:00Z", "8"),
+                                      item("no source", f"{day}T11:40:00Z", None),
+                                      item("naive time", f"{day}T11:41:00", "9")]}}
+    path = tmp_path / f"{symbol}.raw.json"
+    path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    before = path.read_bytes()
+    assert "raw_research" not in M.audit_checkpoints(tmp_path, day)
+    view = M.audit_checkpoints(tmp_path, day, include_raw_research=True)["raw_research"][symbol]
+    assert path.read_bytes() == before
+    assert [r["source_id"] for r in view["same_day_references"]] == ["1"]
+    assert [r["source_id"] for r in view["possible_reposts"]] == ["2"]
+    assert view["exclusions"] == {"ambiguous_rendered_reference": 1, "after_collection_start": 1,
+                                  "prior_et_day": 1, "not_rendered_exactly": 2,
+                                  "unknown_publication_time": 1, "incomplete_provenance": 1}
+    assert M._raw_research_evidence(raw, "US.META", day)["status"] == "unknown_archive_identity"
+    assert M._raw_research_evidence(dict(raw, saved_at=None), symbol, day)["status"] == "unknown_collection_clock"
+    assert M._raw_research_evidence(dict(raw, user_prompt=raw["user_prompt"] * 2), symbol, day)["status"] == (
+        "research_section_missing_or_ambiguous")
+
+
+def test_intent_confirmation_uses_only_exact_timed_quotes_and_fill_geometry(tmp_path):
+    day = "2026-10-22"
+    db = tmp_path / "t.db"
+    _make_stage_db(db)
+    with sqlite3.connect(db) as conn:
+        conn.execute("ALTER TABLE trade_records ADD COLUMN source_type TEXT DEFAULT 'PLAYBOOK_SIM'")
+        _add_intent_clocks(conn)
+        conn.execute("UPDATE trade_records SET direction='SHORT',entry_price=99 WHERE id=2")
+        conn.execute("UPDATE playbook_instructions SET direction='SELL_SHORT' WHERE id=1")
+    analyses = {"US.SNDK": {"decision_id": "DA-x", "direction": "SHORT", "plan": {
+        "entry_price": 100, "stop_loss_price": 105, "take_profit_price": 90,
+        "confirmation": {"price_level": 100, "side": "above", "ttl_min": 46},
+    }}}
+    trigger = {"type": "trigger", "date": day, "inst_id": 1, "decision_id": "DA-x",
+               "symbol": "US.SNDK", "direction": "SHORT", "entry_path": "chase",
+               "ts": f"{day}T09:45:00-04:00", "trigger_price": 99.5}
+    confirm = dict(trigger, type="entry_confirm", arm="holdout", status="ok",
+                   anchor=101, still_triggers=True, px_at_confirm=None)
+    trigger_log, confirm_log = tmp_path / "triggers.jsonl", tmp_path / "confirm.jsonl"
+    trigger_log.write_text(json.dumps(trigger), encoding="utf-8")
+
+    def run(observations):
+        confirm_log.write_text("\n".join(map(json.dumps, observations)), encoding="utf-8")
+        stages = M.stage_audit(analyses, db, day, strict_intent=True)
+        return M.intent_report({"analyses": analyses}, stages, trigger_log, day, confirm_log=confirm_log)
+
+    report = run([confirm, dict(confirm, type="entry_confirm_post", px_at_confirm=101),
+                  dict(confirm, px_at_confirm=101, ts=f"{day}T13:45:10Z"),
+                  dict(confirm, px_at_confirm=101, ts=f"{day}T09:47:00-04:00"),
+                  dict(confirm, px_at_confirm=101, ts=f"{day}T08:59:59-04:00"),
+                  dict(confirm, px_at_confirm=101, ts=f"{day}T09:45:05"),
+                  dict(confirm, px_at_confirm=101, direction="BUY"),
+                  dict(confirm, px_at_confirm=101, inst_id=99)])
+    row = report["stages"]["rows"][0]
+    sampled = row["sampled_plan_confirmation"]
+    assert report["runtime_confirmation_log"]["unmatched"] == 2
+    assert sampled["status"] == "level_not_observed_in_samples"
+    assert sampled["samples"] == [{"source": "trigger", "at": trigger["ts"], "quote": 99.5,
+                                   "level_observed": False}]
+    assert sampled["excluded_samples"] == {"missing_quote_or_clock": 2,
+                                          "at_or_after_first_fill": 1, "outside_instruction_ttl_window": 2}
+    assert row["filled"]["adverse_entry_drift_pct_vs_plan"] == 1.0
+    assert row["filled"]["rr_at_original_bounds"] == 1.5
+    assert row["filled"]["rr_change_at_original_bounds"] == -0.5
+
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE trade_records SET entry_time=NULL WHERE id=2")
+    report = run([dict(confirm, px_at_confirm=100)])
+    assert report["intraday_checks"]["sampled_level_filled_status"] == {"unknown_window": 1}
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE playbook_instructions SET direction='SKIP' WHERE id=1")
+    report = run([dict(confirm, px_at_confirm=100), dict(confirm, px_at_confirm=101, direction=None)])
+    assert report["runtime_confirmation_log"]["unmatched"] == 1
+    assert report["intraday_checks"]["sampled_level_actionable_status"] == {"level_observed_in_samples": 1}
+    assert report["intraday_checks"]["ledger_fills"] == 0
+
+
+def test_intent_net_requires_fees_or_net_and_confirmed_lifecycle_booking(tmp_path):
+    db = tmp_path / "t.db"
+    _make_stage_db(db)
+    analyses = {"US.SNDK": {"decision_id": "DA-x", "direction": "BUY"}}
+    conn = sqlite3.connect(db)
+    conn.execute("ALTER TABLE trade_records ADD COLUMN source_type TEXT DEFAULT 'PLAYBOOK_SIM'")
+    _add_intent_clocks(conn)
+
+    def measure(meta, raw_net, fee):
+        conn.execute("UPDATE trade_records SET pnl_net=?, fees_est=?, metadata_json=? WHERE id=2",
+                     (raw_net, fee, json.dumps(meta)))
+        conn.commit()
+        return M.stage_audit(analyses, db, "2026-10-22", strict_intent=True)["rows"][0]["outcome"]["pnl_net"]
+
+    meta = {"playbook_instruction_id": 1}
+    assert measure(meta, None, None) is None
+    assert measure(meta, None, 4.06) == 11.01
+    meta["overnight_gap_budget_canary"] = {"events": [{"qty": 1}]}
+    assert measure(meta, 11.01, 4.06) is None
+    meta["exit_telemetry"] = {"partial_reductions_combined": True}
+    assert measure(meta, 11.01, 4.06) == 11.01
+    conn.close()
+    assert M.compute_rr("SHORT", 120, 130, 0) is None
 
 
 def test_stage_audit_marks_duplicate_decision_ambiguous_but_keeps_exact_fill_outcome(tmp_path):

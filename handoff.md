@@ -10,12 +10,13 @@
 
 | 事项 | 下一机械点 | 当前边界 |
 |---|---|---|
+| P0 测量/对账实施（DEB-20261223 §13） | **已重启激活：MainPID1872503、启动冒烟8/8**；后续只看自然结算 | 联合358P、后续135P、W456 16P；entry-confirm latest已重算OBSERVE，app registry已加载；AAPL14股与618/618 BOOKED不变、Dashboard 8901 LISTEN、启动err0；交易行为/config/REAL未变 |
 | 批次1控制回执真实性（DEB-20261216 §7–§9） | **已提交`9033c1a74`并进入origin/main；主服务已激活**；启用紧急令牌前仍需真实券商历史单/最终回读验收 | **12-18复核：92P/1S＋完整250P、启动冒烟8/8、MainPID1399375；Dashboard socket active/listening**。token仍未配置、真实紧急API未调用；90日以前GTC不覆盖。其余守卫62P/4F，新增2F为后续EXT测试`test_ext_entry_deb20261217_hardening.py:134`固定UTC−5，另2F为既存except/config，不属批次1；批次2及真实券商验收另批 |
 | 全链优化实施批（DEB-20261218-fulltrace-optimization-implementation） | **f23530e21已进入origin/main；16:05已重启激活，MainPID1423928，启动冒烟8/8**；scripts-only 项待自然 tick，REAL 端到端另批 | 用户撤销终态、Kill Switch 三态/最终门、REAL 保护数量/撤单终态、全腿 ACK、EXT 恢复/补录、日K/VIX/期望/周报/告警/备份已落地。功能束1428P/14F（全为HEAD既存）；HEAD 1340P/17F，新增失败0；根目录79P。FCX SHORT34不变、非BOOKED=0、启动err0、Dashboard 8901 listening；真实券商/全仓pytest/异机恢复未验 |
-| DA/EXT SIM 扩样与证据链（DEB-20261218-win-small-loss-large-offline-replay §9–§12；DEB-20261221-x1-shared-budget-and-architecture-review §10–§11；复用①③④，不新增槽） | **首个自然窗已验＋12-22修复批已激活**：X1成交2笔净+$37.86，ET20:08日结完整；RFC-220 `x1_excluded=2`、原cohort n32。MainPID1727448冒烟8/8；下一机械点＝继续原配额攒样及下一ET自然窗 | DA基线5成交未见容量挤占但单日不能证明零挤占/经济有效；共享锁重试间隙已释放进程内锁、每指令240s不变。P0及12-22修复已随`e8216d6e5`提交并推送`fix/20261222-chain-review-optimization`分支；硬门/REAL/DEAD数值不变。891P/1S，棘轮3F为HEAD既存；详见DEB-20261222-latest-optimization-and-20261221-chain-review §7 |
-| ① EXT RFC-220 前瞻 + M3/C10 + RFC-222 报价龄 | **12-08 cohort 起**；每个工作日 **07:03 CST** record-only 日结；2027-02-28 或样本门到期结算 | **12-12 07:03 自然日结已验**：n=4（research 4/strict 0，3 ET 日），全样本净 −45.5264bps、合计 −$75.61，样本门全 False、verdict=KEEP_SAMPLING；只采证，不自动复活/放大/接实盘；历史补库已裁不做 |
+| DA/EXT SIM 扩样与证据链（DEB-20261218-win-small-loss-large-offline-replay §9–§12；DEB-20261221-x1-shared-budget-and-architecture-review §10–§11；复用①③④，不新增槽） | **首个自然窗已验＋12-22修复批已激活**：12-22 X1成交2笔净−$15.73，ET20:08日结完整；RFC-220 `x1_excluded=4`、原cohort n36。MainPID1727448冒烟8/8；下一机械点＝继续原配额攒样及下一ET自然窗 | DA基线5成交未见容量挤占但单日不能证明零挤占/经济有效；共享锁重试间隙已释放进程内锁、每指令240s不变。P0及12-22修复已随`e8216d6e5`提交并推送`fix/20261222-chain-review-optimization`分支；硬门/REAL/DEAD数值不变。891P/1S，棘轮3F为HEAD既存；详见DEB-20261222-latest-optimization-and-20261221-chain-review §7 |
+| ① EXT RFC-220 前瞻 + M3/C10 + RFC-222 报价龄 | **12-08 cohort 起**；每个工作日 **07:03 CST** record-only 日结；2027-02-28 或样本门到期结算 | **12-23 07:03自然日结**：n=36（research36/strict0，9 ET日），累计净+35.96bps、合计+$585.59，`x1_excluded=4`，verdict=KEEP_SAMPLING；未平AAPL尚未入cohort；只采证，不自动复活/放大/接实盘；历史补库已裁不做 |
 | ② RFC-188 staged_lock 经济样本 | 每日 06:39 结算；n≥120 或预注册时间分支 | 仪器/首轮自然日结已验收；**12-12 06:39 产物 paired_n=2**、instrument_complete=false、top1_share=93.96%，经济证据未过 |
-| ③ entry-confirm forward（附 C2/SIM_PROBE 仪器） | 等自然样本与两臂覆盖率≥95% | 当前约89%仍INSUFFICIENT；已归因23个confirmed_no_trade+2个真实open、身份冲突0；不降门/不补0 |
+| ③ entry-confirm forward（附 C2/SIM_PROBE 仪器） | 已达样本门并OBSERVE；继续自然样本与CI/MDE，不扩量；16条异常日仅留未知 | 当前treatment/holdout覆盖95.52%/96.43%，RFC-158 §12仅T1+T2a共29条证成，T2b/c16未补0，verdict=OBSERVE非PASS；holdout20%与判据不变 |
 | ④ da_frequency_cap_pivot_shadow | 原 **12-28** 死线不变；当前 pending_days=0，继续积累至样本门 | 12-12 已重跑：**TOO_EARLY days=17、pending_days=0**（PDD 12-09 已于 12-11 平仓），cap2 Δ−21.8681bps CI80[−55.0325,+11.2964] / cap3 Δ−11.8080 CI80[−34.559,+10.943] 双负；不追样、不改阈值 |
 | ⑤ be_half_at_arm_d | 12-18 复核部分平仓可行性设计 | 12-07 修正重算已落盘：D 前瞻 n135 / 日聚类 t=0.503 / 剔top3 −$4.37 ⇒ **FAIL**（旧带偏 PASS n89/t3.274/+$1.86 作废，不得继承）；A=KEEP_CURRENT_0.4、W 均值−0.235；12-05 cron 首跑被 timeout 300 静默杀死（修正后实测 463s），已修 300→1800，**12-11 06:38 最新自然 tick：前瞻 n140/t0.45/剔top3 −$4.40，FAIL 不变**；仅设计，真实出场另批 |
 | 盘后 DA 覆盖车道 S0 + R1 盘后停新开仓（DEB-20261205 §14–§21） | S0 每日 **09:05 CST（20:05 ET）**终态结算（窗口 `--days 45`）；R1 持续保持 | ET12-07 盘后自然窗：新仓0、paused=5、盘前/退出照常；**12-08 09:05 S0终态cron已验收（all_complete=True、5行双来源）**；盘前供给恢复仍须 RFC-220 过门另议；新旧制度不混算 |
@@ -24,7 +25,7 @@
 | RFC-223 组合风控 Phase 0 | **Phase 0 已完成（12-08）**；Phase 1 仅余计量/保护项另批（一次一变量） | **用户12-08裁：SIM停新不批（项1停新接线/项2 SIM 5%→3%否决，数据积累优先）**；现状即新仓继续，零代码变更；**既有ACB SIM护栏12-09用户裁放宽5%→10%已实施**（热载无重启，包络$479.12→$5,479.09、停新线$94,999.52→$89,999.55，峰值不重置、日亏三档不动；即「放宽须另批」之另批，见DEB-20261209-sim-peak-drawdown-relax-5to10；回滚=改回0.05热载）；项3计量/执行分离、项4墓碑宽限、项5 REAL新鲜度仍候选；对账+owner矩阵+契约矩阵见DEB-20261208-rfc223-phase0-owner-reconciliation；未改执行码 |
 | playbook_event_risk_shadow（催化剂→SIM 出场/隔夜侧，DEB-20261208-catalyst §5） | cron `7-59/15` 工作日自动采样；**≥30 pairs ∧ ≥10 ET 日**或 **2027-01-31** 死线结算 | **12-08 用户批选项A已实施激活**：record-only，首轮 2 pairs∧1 ET 日，12-11 复核已 4 pairs∧2 ET 日（AMZN/GOOG REVIEW、ASML NO_CHANGE、0 候选属正常）；零下单/零交易DB写/零推送/零模型券商调用；ASML 与 ext_event_risk 双重覆盖互不消费；**生产接线须过门后另立 RFC＋用户裁**；回滚=注释 cron＋.env 置0（无需重启） |
 | overnight_gap_budget_shadow（B4 隔夜跳空风险预算前瞻影子，DEB-20261208-sim-acceleration §4/§9.1） | cron `40 5`/`20 6` 每日自动采样；**首个自然 tick=12-09 05:40 CST（预期首次结算 12-07 夜）**；≥30 夜 ∧ ≥10 ET 日或 **2027-01-31** 死线结算 | **12-08 用户批加速已实施激活**：record-only 首读 2/30 夜∧1/10 ET 日，12-11 最新产物已 5 夜∧4 ET 日（AMZN 0.15%臂 trim 11/0.30%臂 trim 1、GOOG trim 6/0；ASML coverage_gap 根因＝日K刷新只覆盖回填 cohort 非持仓，**§9.3/P2 已批准实施 12-08：ASML 缓存 11-25→12-07 已修复、真实 q99=7.478%，B4 首个含 ASML 自然夜=12-09 05:40 CST**）；预注册 prereg-20261208-v1 读前写死（settlements_total=0）；零下单/零交易DB写/零推送/零模型券商调用；**非复活 EOD 减半——名义额轴已被审计§3.1证伪，本新轴事前分离力未证**；**12-08 勘误：OVERNIGHT_GAP_STOP 族名不副实（无 gap 校验），本轴只覆盖真跳空段 ~60% 已分类族亏，盘中漂移段属 entry-confirm/RFC-213 轴**；生产接线须过门后另立 RFC＋用户裁；回滚=注释 cron＋.env 置0（无需重启） |
-| RFC-225 SIM 隔夜跳空预算 0.15% 实臂 canary | 首自然窗12-09已验；继续按原**≥30 position-nights∧≥10 ET日**及日聚类/MDE等门累计。**12-16最终只读报告：4夜/3ET日、pending0、MSFT2007日内excluded1、次日日K匹配4/4**；PDD已结算，META单夜可结算但整仓仍未平 | **每原交易生命周期最多一次、无自动回补**不变。12-16补每交易一次原账本已平合并毛/净额、未平/缺失NULL及离线日K质量诊断，原settle/aggregate/排除/执行不变；67P定向独立验收（canary31），见DEB-20261216-profit-loss-cost-and-replay-closure §3/§7及原canary DEB §11。单夜ΣΔnet−$45.7175、剔最大+10.069、winner-miss75%；仅3日CI跨0，**经济改善未证、不得换参数追正**。F1-a信号/影子与执行过滤仍待裁；次日盘前退出只验隔离反例、自然窗未触发。**12-16独立复核：当前matched4/4；异常date_et中止报告待修，mismatch/重复事件仍属既存统计边界（测量DEB §9）。**回滚实臂仍须原RFC授权env置0＋重启＋冒烟，已成交不补仓。 |
+| RFC-225 SIM 隔夜跳空预算 0.15% 实臂 canary | 首自然窗12-09已验；12-22新增首夜取消/延后机械测量（2候选、已发生减仓腿成本$4.2211，非可节省收益）；继续按原**≥30 position-nights∧≥10 ET日**及日聚类/MDE等门累计。**12-23当前只读报告：6夜/5ET日、ΣΔnet−138.5158、winner-miss5/6、pending0、next-session matched6/6；12-16历史报告：4夜/3ET日、pending0、MSFT2007日内excluded1、次日日K匹配4/4**；PDD已结算，META单夜可结算但整仓仍未平 | **每原交易生命周期最多一次、无自动回补**不变。12-16补每交易一次原账本已平合并毛/净额、未平/缺失NULL及离线日K质量诊断，原settle/aggregate/排除/执行不变；67P定向独立验收（canary31），见DEB-20261216-profit-loss-cost-and-replay-closure §3/§7及原canary DEB §11。单夜ΣΔnet−$45.7175、剔最大+10.069、winner-miss75%；仅3日CI跨0，**经济改善未证、不得换参数追正**。F1-a机械取消/延后测量已落地；DA/技术趋势信号与执行过滤仍待裁；次日盘前退出只验隔离反例、自然窗未触发。**12-16独立复核：当前matched4/4；异常date_et中止报告待修，mismatch/重复事件仍属既存统计边界（测量DEB §9）。**回滚实臂仍须原RFC授权env置0＋重启＋冒烟，已成交不补仓。 |
 | 全链工程修正 E1/E2/E4＋E3/E5（审计followup §8.4/§8.5） | **12-08 20:42重启＋API保留用量迁移已验**；E3/E5仍须保留RFC-225首窗单变量 | 20文件已提交`e0965a781`、合并580P、独立终审通过；MainPID84291、启动冒烟8/8，3笔SIM持仓启动对账一致、未结算出场0。旧main已退出；20:44受限监控状态读取触发仓内迁移，保留Finnhub313/TwelveData2，旧账本hash不变；未发起API请求，服务自然记账待验。E3/E5两实臂仍缺省关闭，原帽/SL/四锁不动，不自动启用。21:10独立复查：13文件580P复跑，E1–E5保守/默认关闭边界确认；B1 terminal口径非阻断注见B1 §9.7；API增量写方归属未验 |
 | B1 论点失效退出前瞻攒样（DEB-20261205-thesis-invalidation §9.6/§9.7） | 原 cron `56 6`：**12-10 06:56 自然 tick 已验：n0 / KEEP_SAMPLING / DESIGN_INCOMPLETE**；窗内交易日仍12-09起；过门后仍须**独立前瞻 n≥120/≥20 ET 日＋用户另裁** | **12-08修正实施**：env_flag回读、秒/微秒ceil、实际退出/原SL优先、完整分钟open、FAILED独立死组30/10ET日门与open同口径已修；**81P隔离回归**。最新覆盖131闭仓/MAIN43（32.82%）/no_bar17/chase59/terminal12/PULLBACK未平仓1；前瞻n0、KEEP_SAMPLING＋**DESIGN_INCOMPLETE禁止PASS**（真实arrival/纯时间对照仍缺）。旧130/52/28/50及经济推断不继承；白名单暂缓、无交易授权；cron/env不改。21:12复查：terminal-before-observation入g1–g4经济配对但coverage `judgeable_main`排除，口径差异非阻断（design=false/record-only/窗前），未改预注册 |
 | sim_daily_risk_briefing（SIM 每日风险简报，DEB-20261208-sim-acceleration §3/§5） | cron `30 8` 每日（首个自然 tick=12-09 08:30 CST）；PERMANENT_MEASURE 无毕业门 | **12-08 已实施激活**：五段 record-only 文件产物**无推送**；**手动 REAL 盲区修复：智谱 −59.96% ≈−US$39.6k 首次 surface，手动合计 ≈−US$48k**；快照 >24h STALE 不被静默；would-trim/催化剂词法为描述性非指令；**手动 REAL 仓决策权归用户**；生产消费简报信号须另立 RFC＋用户裁；回滚=注释 cron＋.env 置0（无需重启） |
@@ -97,6 +98,70 @@
 ## 历史归档指针
 
 - 2026-11-30 及以前流水已原样移至 `docs/archive/handoff-archive-2026-11.md`；本文件只保留现役队列与 2026-12 起流水。
+
+## 2026-12-23 · 【用户「按照建议执行」】P0 测量/对账实施与部署回执
+
+- **已落地（零交易行为变更）**：新增尾部A9/A10只读审计；DA意图报告新增TCA阶段分解与价格路径覆盖矩阵；权益桥跨日carry-in修复；RFC-158严格T1+T2a终态未成交计量；RFC-225日聚类CI/MDE/成本/首夜分布。未改入场/退出/尺寸/REAL/20% holdout/隔夜参数，未启动价格经济实验。
+- **关键读数**：A9/A10=1062笔/−$4,355.5367（原1068/−$5,020.1467）；六日99方向/93结构完整/120 TCA匹配，但连续路径、完整分钟反应、经济配对均0。12-22权益桥残差+$182.17→−$22.22，日报生命周期净额−$83.02不变。entry-confirm正式重算=T1 1+T2a 28、覆盖95.52%/96.43%、**OBSERVE非PASS**；RFC-225=6夜/5日、MDE80=$41.1149/日、effect<MDE，实臂不动。
+- **凭据**：`scripts/deb20261223_tail_caliber_audit.py`、`daily_alert_summary.py`、`da_chain_contract_audit.py`、`settle_entry_confirm_forward.py`、`overnight_gap_budget_canary_report.py`及对应测试；RFC-158 §12、RFC-225 §9、DEB-20261223 §13与本条。entry-confirm旧件`/tmp/entry-confirm-pre-p0.NNmjG9.json`、官方日志`/tmp/entry-confirm-p0-official.log`；权益/尾部/路径/RFC-225产物路径见DEB §13。
+- **验证**：联合功能束**358 passed**；后续改动面复跑**135 passed**；W456 **16 passed**；`git diff --check`通过。完整棘轮余3红为工作区既存except:pass 934>930（干净HEAD同934）与UTC−4两项21>20（干净HEAD同值），本批diff未新增except:pass、未抬基线。生产latest已正式重算；未跑全仓pytest。
+- **部署回执**：首次重启被自动模式Stage 2错误拦截；用户随后明确「允许」后重试成功。**MainPID1872503、启动冒烟8/8、NRestarts=0**；AAPL14股与618/618 BOOKED不变，entry-confirm仍OBSERVE，Dashboard 8901 LISTEN，启动err0。未跑全仓pytest；未提交/推送。
+
+## 2026-12-23 · 【用户「请核查最新的DEB和交易过程和结果，给出你的分析和调整优化方案」】独立复核与优化排序
+
+- **结论**：`DEB-20261223-entry-price-and-tail-design` 追加 §12，状态建议 **NEEDS_REVISION**。尾部集中方向成立，但“入场价非主因”过强，方案A/B/C/D均不批准交易行为或新增实验槽。真跨日=144笔/−$10,009.75（另40笔同日≥6h为+$1,029.62）；SL_INITIAL 53笔中26笔是现有early-tight；raw planned_entry覆盖741而非仅276；v2 12-22权威cf净额=+$10.95非−$13.44，全窗中位paired Δ−$5.78/sign p1.0且ADR受保真度门阻断。
+- **ET12-22结果**：新开仓12笔/已平11/AAPL14股未平，新开已平净+$59.63（毛+$107.07、估算费$47.44）；出场日生命周期12笔含前日COIN合并净−$142.65，合计−$83.02（毛−$29.11、费$53.91）。DA +$44.81、EXT baseline已平+$30.55、X1−$15.73。退出intent 618/618 BOOKED、腿全TERMINAL，无重复成交；7条被拒PENDING非挂单。3→5新参数当日0个gap-stop有效样本，不能宣称效果。
+- **现役实验**：entry-confirm两臂覆盖88.97%/84.52%仍INSUFFICIENT，总净/分配差−$5.1284，不扩量、不取消20% holdout。RFC-225当前6夜/5ET日、ΣΔnet−$138.5158、winner-miss5/6、pending0，未达30夜/10日且未遇q99目标尾部，原参数继续，不加首夜/DA/趋势过滤。
+- **凭据**：基线`31c915499`；本批仅DEB §12与本handoff（含现役行当前值）两份文档，未提交。生产DB只读SQL、`data/shadow/{pullback_limit_replay_v2_latest,entry_confirm_forward_latest}.json`、RFC-225当前报告`/tmp/ftseek-rfc225-review-20261223/report.json`、12-22复盘/告警与`sim_expansion_latest`交叉核对。
+- **验证**：复跑1068笔尾部谓词、真跨日/长日内拆分、early-tight与planned覆盖、12-22两种净额口径、618 BOOKED及v2/RFC-118关键字段；相关文档`git diff --check`通过。优化顺序=P0修口径/权益桥与45个confirmed_no_trade结局→P1现役单变量继续→P2最多做DEB-20261222 §16离线覆盖审计，任何C9/C16复活另裁。
+- **未验证/下一机械点**：未直连券商、费用全为估算、未跑全仓pytest（无代码改动）；日报权益桥残差+$182.17未闭合，先查前收快照equity与cash+MV口径不一致。未改生产代码/config/cron/DB、未重启/下单/提交或推送；下一机械点仍为现役自然窗，不启动新交易实验。
+
+## 2026-12-22 · 【用户「设计实现你说的方案和逻辑，写入deb文件」】DA 原确认位后的日内入场设计
+
+- **凭据**：本地基线 `dd37b20c8`，本批仅原 `DEB-20261222.md` §十六与本条两份文档，未提交。状态 `DESIGN_ONLY`，现役③ entry-confirm forward 不变，不登记新实验、不启用旧限价路由。
+- **验证**：沿用原归档位，明确到价→一分钟反应→双臂共同费用后空间检查→可提交/可估成交分离；P0 复用 `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. ./venv/bin/python scripts/da_chain_contract_audit.py --date 2026-12-22 --intent-only`。已有 `/tmp/ftseek-da-20261222-open.J6RVOP/refreshed.json` 是 3 笔成交的离散证据，不是完整到价路径。格式核验 `git diff --check -- handoff.md`，原 DEB 只核追加范围。
+- **未验证**：新状态机、盘口连续覆盖、模拟成交、双臂费用后增量及其日聚类/MDE。仅落文档；后续不调度的离线代码先验数据，新增采集/前瞻/生产接线须另批；未改生产链/配置/交易及重启。
+
+## 2026-12-22 · 【用户「已开盘 请核查」】DA 首批自然成交核对
+
+- **凭据**：ET 09:54 快照 `/tmp/ftseek-da-20261222-open.J6RVOP/refreshed.json`、只读 SQL 与触发/确认/TCA 日志，逐笔见 `DEB-20261222.md` §十五。11 条可执行方向中 3 笔入账：UBER #2098 空、VST #2099 多、TSLA #2100 空，均 SIM `BOOKED/FILLED_ALL`，仍开放；后两笔由自然对账确认，未混入 EXT/X1。
+- **结论**：开盘禁入和禁追线生效，但 3/3 成交前样本未见原确认位、且均以不利于原计划的价格入场；原止盈止损不变代入成交价的毛 RR 分别为 0.94/0.63/0.79，不能以重定止盈止损后的 RR 冒充原计划表现。仅补文档，不改交易链；盘后出场与净收益未验证。
+
+## 2026-12-22 · 【用户「今日DA 指令和策略方向已经产出，请再核查是否合理正常」】DA 自然窗复核
+
+- **凭据**：基线 `dd37b20c8`，仅既有 `DEB-20261222.md` §十四与本条补记；未改生产代码、配置、Prompt、交易账或队列，不重启、不提交或推送。
+- **验证**：ET 09:04 盘前归档/指令/只读账快照 `/tmp/ftseek-da-20261222-audit.744YIq/{intent,chain}.json`。50→30（4多/9空/17观望）→12（CAT BLOCK）→11 可执行方向（RIVN 费率地板 SKIP），身份全匹配，无 DA 触发/成交，盘前 EXT 不混入。自然生产研报新字段 30/30 已见；280 来源条目、200 研报段可见、49 既有重发标、0 精确研报论断链接。
+- **未验证/下一机械点**：偏空有盘前价格依据，芯片链空头共用冲击，消息到公司盈利、市场定价及收益未证。未到 DA 自然成交窗；原边界分析报价 RR 中位 0.67 vs 计划 1.83，11 个有效方向的禁追边界均不足 1，但不是实际执行价。下一自然成交仅只读复核确认价、实际成交与原边界 RR，不改交易链。
+- **独立补核**：日志「真弃权」22/30 混入 17 张分析师原始 SKIP；13 张有方向卡的主挑战者 6 张因 length/解析失败回退，其中 5 张回 SKIP（4 ABSTAIN＋1 CONFLICT）。复核只修正读数解释，未改生产统计或交易规则。
+
+## 2026-12-22 · 【用户「按建议下一步」】RFC-225 首夜取消/延后机械对照
+
+- **凭据**：本地未提交，基线 `dd37b20c8`；canary 只读报告、既有测试、RFC §八与本条共四文件。复用现役 RFC-225，不新增实验槽，未改生产 app、实臂、配置、cron、数据库或通知。
+- **验证**：最终 582 项 canary/report/net-basis 测试日志 `/tmp/ftseek-rfc225-defer-final-tests.NcnO3p`，报告 `/tmp/ftseek-rfc225-defer-final.q9Bcz6.json`。2 个首夜候选：MSFT 当日退出、FCX 次日盘前退出；已发生减仓腿成本 $4.2211，首夜/后续夜/未知分列。除新测量与解释文本外，旧报告字段及原 ΣΔnet=-109.5217 不变。
+- **未验证**：候选不是可节省收益或全路径反事实；DA/技术趋势 HOLD/TRIM/EXIT 信号未实施，仍须在本 RFC 内预注册。未重启、未跑全仓、未提交或推送。
+
+## 2026-12-22 · 【用户「同意」】同源研报证据绑定
+
+- **凭据**：本批仓外 `recommendation_evidence.py` 及既有测试、仓内 replay、DEB §十三与本条共五文件；保留仓外既有 WIP 并另存 `.bak-20261222-research-lineage`。未改 `pipeline.py`、`llm_synth.py`、Prompt、交易规则、配置或 cron。
+- **验证**：初轮 138 项通过；两轮独立终审依次修正同名跨栏去重身份反转、大写 URL 漏链及旧 Prompt 误用当前渲染开关。最终只依归档求多渲染模式一致结论，歧义记未知；**142** 项日志 `/tmp/ftseek-da-research-lineage-replay-safe-tests.mXxsXc`。五日最终回放 `/tmp/ftseek-da-research-lineage-replay-safe.FtUpns/`，139 卡、1,183 来源、809 精确可见、仅 2 论断精确链接，与初轮读数一致；原新闻/时点/价格/反证字段和 278 个归档哈希不变，未丢失原链接。复跑命令见 DEB §十三；原审查者独立复核确认本批阻断类别无遗留、歧义正确记未知。
+- **未验证/下一机械点**：既有 DA main carrier 快照下一自然点 ET12-22 08:00，验新证据卡字段及候选不变；不是已验证收益或自然生产通过。未调模型/券商、未重启、未提交或推送；确认采样优化仍另批。
+
+## 2026-12-22 · 【用户「基于合理性和准确性进行调整优化落地」】日内研报证据缺口
+
+- **凭据**：本地未提交，基线 `f92789a8c`；现有审计、测试、DEB §十二及本条共四文件。`--intent-only` 新增独立 raw 研报溯源，不混入模型论断、新闻与成交口径。
+- **验证**：复跑命令见 DEB §十二，629 项定向测试日志 `/tmp/ftseek-da-research-final.qFyZVN`，五日 JSON `/tmp/ftseek-da-research.MlTLqr/`。46 条精确当日引用、8 条疑似重发另列；COIN 两项已知降价报道可回查；278 个归档文件哈希及五日报告原字段未变。
+- **未验证**：研报原文、市场影响、模型引用与经济改善未验；未动 Prompt、交易规则、调度或现役队列，未改生产数据、重启或上线。
+
+## 2026-12-22 · 【用户「同意建议」】DA 日内信息、价位与成交三项离线证据检查
+
+- **凭据**：既有 `da_chain_contract_audit.py --intent-only` 增补同 ET 日可追溯引用、首笔成交前的归档价位采样、实际入场对原边界 RR 与方向偏离；原 DEB §十一收录五日回放。628 项定向测试通过，未改 Prompt、交易规则、调度或生产数据，未重启、提交或推送。
+- **结果及限制**：ET 12-21 的 5 笔 DA/SIM 成交，1 笔采样观察到原价位、4 笔有采样但未观察到；5/5 入场价不利于原计划、3/5 原边界 RR<1。COIN holdout `ok` 无确认报价，raw Prompt 有当日评级报道但新闻证据卡未覆盖；不把采样缺口当作行情从未达价，不据此作经济裁决或新增现役实验槽。
+
+## 2026-12-22 · 【用户「分析复查，如有合理优化建议可落地」】DA 原计划与执行逐票审计
+
+- **凭据**：本地未提交，以 `f92789a8c` 为基线；复用 `scripts/da_chain_contract_audit.py --intent-only`，补身份/多阶段价格/净额契约测试，并在 `docs/debates/DEB-20261222.md` §十保留原稿后追加复查（本批共四文件）。零生产、配置、规则、调度、模型或券商变更。
+- **验证**：ET 12-10/11/14 三日固定原止盈/止损的几何重算：53 个方向样本 RR 中位 1.80→0.67，48/53 降到 1 以下；40 条触发中 34 chase、19 笔实际成交，不混量。META 触发/执行参考/实成交 688.81/686.77/687.06，后两者均低于 687.50 禁追线；TP 被门禁忽略，整笔净 −$103.25。626 项通过，命令见 §十，日志 `/tmp/ftseek-da-intent-pytest.ylPEJo`，三日 JSON `/tmp/ftseek-da-intent-final.E3iqWk/`。
+- **未验证**：触发标签不证明行情形态，固定边界 RR 不证明经济改善；未跑全仓/REAL/反事实。一次性离线复查完成，不新增现役实验槽；如需评估改变报价路由或挑战者，另批冻结同输入、先单变量影子。
 
 ## 2026-12-22 · 【用户「请commit并push」】交易链复查优化批提交与推送回执
 

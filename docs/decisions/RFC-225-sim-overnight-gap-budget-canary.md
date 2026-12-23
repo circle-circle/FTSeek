@@ -78,3 +78,21 @@ PYTHONPATH=. ./venv/bin/python scripts/startup_smoke_check.py --wait 90
 - 契约：`tests/playbook/test_overnight_gap_budget_canary.py`；相邻回归含 B4、exit lifecycle、exit recovery、多腿费用。
 - 实臂结算：`scripts/overnight_gap_budget_canary_report.py` + `tests/playbook/test_overnight_gap_budget_canary_report.py`；无回补/费用缺失/多空方向/数量恒等/稳健性聚合均有契约。
 - 激活前真实敞口只读快照：`/tmp/rfc225_b4_preactivation_report.json`（21 AMZN→10、13 GOOG→7、1 ASML 不变；以实际收盘前报价重算，不把该快照当成交数）。
+
+## 8. 首夜取消/延后机械对照（2026-12-22，用户「按建议下一步」）
+
+**范围**：复用现有只读 canary 报告，汇总既有两类时间证据：减仓当日已退出的 `REVIEW_CANCEL`，以及次日开盘前已退出的 `REVIEW_DEFER_TO_PREMARKET`。分别列出事件数、已知/未知成本数、实际减仓腿费用、方向性滑点和二者合计；缺值不补零，成本可为正或负。候选不等于节省，未重算取消减仓后的仓位、退出路径和最终净额，`economic_verdict_eligible=false`。
+
+**验收**：原 `events/aggregate/trade_outcomes/measurement_coverage` 不变；多空方向、未知费用及混合候选有契约测试。只改报告、测试和本文档/handoff，不改实臂、生产 app、配置、cron、数据库或通知，无需重启。DA/技术趋势过滤本批不实施：目前没有冻结的减仓同时点证据与预注册阈值，不能用事后结果反推规则；后续如需 HOLD/TRIM/EXIT 信号，另在本 RFC 内预注册，不新增平行实验槽。
+
+**首夜标记**：按带时区的 `entry_time` ET 日期与减仓 `date_et` 是否相同区分首夜、后续夜和未知；后续夜不冒充首夜，naive/缺时刻保持未知。汇总只统计上述两类原因，不把其他排除原因混入候选。
+
+**首轮只读结果**：8 次事件中有 **2 个首夜候选**：MSFT #2007 当日退出，减仓腿费用+滑点 **$1.8630**；FCX #2065 次日盘前退出，对应 **$2.3581**，合计 **$4.2211**。这只是已经发生的减仓腿成本，不是可避免收益。原 5 个可结算隔夜样本的 `ΣΔnet=-109.5217`、winner-miss=4/5 及所有旧报告字段（除时间戳和解释文本）逐字段不变。基线 `/tmp/ftseek-rfc225-baseline.iXwuzo.json`，最终 `/tmp/ftseek-rfc225-defer-final.q9Bcz6.json`。最终 canary/report/net-basis 束 **582 通过**，日志 `/tmp/ftseek-rfc225-defer-final-tests.NcnO3p`；未跑全仓测试、未修改实臂或调度、未提交或推送。
+
+## 9. 日聚类/功效只读增强（2026-12-23，用户「按照建议执行」）
+
+仅增强 `scripts/overnight_gap_budget_canary_report.py` 与契约测试：新增按减仓 ET 日等权的 `delta_net` 日合计、Student-t CI80/CI95、MDE80（仓内 2.8016×SE 口径）、不完整日排除、剔最大两个绝对贡献夜、减仓费用/滑点合计及全事件首夜/后续夜/未知分布。旧 `events` 与旧 `aggregate` 字段原义不变，不自动生成 PASS/FAIL，不改实臂、cron、数据库或配置。
+
+当前 `/tmp/ftseek-rfc225-p0.48slWJ/report.json`：6 position-nights / 5 ET 日、ΣΔnet=−$138.5158、winner-miss=5/6、pending=0；日均 −$27.7032、95%CI [−$68.4489,+$13.0425]、MDE80=$41.1149/日、effect_abs_gt_mde80=false；剔 top2 后 −$18.9251。实际费用 $12.5208 + 滑点 $4.3850 = $16.9058。样本仍不足且未遇 q99 目标尾部，不能判失败或加过滤。
+
+验证：RFC-225 canary+report **71 passed**；旧聚合关键字段与 events 逐项比对不变。

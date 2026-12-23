@@ -10,11 +10,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sqlite3
+import statistics
+from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Sequence
 from zoneinfo import ZoneInfo
+
+from scipy.stats import t as student_t
 
 from app.playbook.overnight_gap_budget import load_kline
 from app.utils.holiday_calendar import US_HOLIDAYS, get_holiday_calendar
@@ -119,9 +124,16 @@ def aggregate(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     known = [r for r in rows if r.get("delta_net") is not None]
     total = sum(r["delta_net"] for r in known)
     ex_max = None
+    ex_top2 = None
     if known:
-        top = max(known, key=lambda r: abs(r["delta_net"]))
-        ex_max = total - top["delta_net"]
+        contributions = sorted((r["delta_net"] for r in known), key=abs, reverse=True)
+        ex_max = total - contributions[0]
+        ex_top2 = total - sum(contributions[:2])
+    complete = [r for r in rows if r.get("delta_net") is not None
+                and r.get("exit_fee_est") is not None
+                and r.get("trim_slippage_usd") is not None]
+    fees = [r["exit_fee_est"] for r in complete]
+    slippage = [r["trim_slippage_usd"] for r in complete]
     return {
         "events": len(rows), "settled": len(known),
         "sum_delta_gross": round(sum(r["delta_gross"] for r in known), 4),
@@ -130,6 +142,104 @@ def aggregate(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         "winner_miss_rate": (sum(r["winner_miss"] is True for r in known) / len(known)
                              if known else None),
         "sum_delta_net_ex_max_abs_event": (round(ex_max, 4) if ex_max is not None else None),
+        "sum_delta_net_ex_top2_abs_events": (round(ex_top2, 4) if ex_top2 is not None else None),
+        "sum_trim_exit_fee_est": round(sum(fees), 4) if fees else None,
+        "sum_trim_slippage_usd": round(sum(slippage), 4) if slippage else None,
+        "sum_trim_total_cost_usd": (round(sum(fees) + sum(slippage), 4)
+                                    if complete else None),
+        "trim_cost_known_n": len(complete),
+        "trim_cost_unknown_n": len(rows) - len(complete),
+    }
+
+
+def day_clustered_delta_net(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """按减仓 ET 日等权汇总 delta_net；不完整日不制造 pseudo-precision。
+
+    USD/日字段与 delta_net 同量纲，t 无量纲。CI80/CI95 使用 Student-t；
+    MDE80 沿用仓内双侧 5% + 80% power 的正态近似 2.8016×SE。
+    本函数只描述测量精度，不生成经济 PASS/FAIL。
+    """
+    by_day: Dict[str, list[Dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        by_day[str(row.get("date_et") or "")].append(row)
+    daily_totals = []
+    excluded_incomplete_days = 0
+    for day, day_rows in sorted(by_day.items()):
+        if not day or any(r.get("delta_net") is None for r in day_rows):
+            excluded_incomplete_days += 1
+            continue
+        daily_totals.append({"date_et": day, "delta_net": round(sum(
+            float(r["delta_net"]) for r in day_rows), 4)})
+    values = [r["delta_net"] for r in daily_totals]
+    out: Dict[str, Any] = {
+        "n_days": len(values),
+        "daily_totals": daily_totals,
+        "excluded_incomplete_days": excluded_incomplete_days,
+        "mean_delta_net_usd_per_day": None,
+        "sd_usd_per_day": None,
+        "se_usd_per_day": None,
+        "t": None,
+        "ci80": None,
+        "ci95": None,
+        "mde80_usd_per_day": None,
+        "effect_abs_gt_mde80": None,
+        "descriptive_only": True,
+        "unit": "delta_net USD per ET trim date; t dimensionless",
+    }
+    if not values:
+        return out
+    mean = statistics.fmean(values)
+    out["mean_delta_net_usd_per_day"] = round(mean, 4)
+    if len(values) < 2:
+        return out
+    sd = statistics.stdev(values)
+    se = sd / math.sqrt(len(values))
+    out["sd_usd_per_day"] = round(sd, 4)
+    out["se_usd_per_day"] = round(se, 4)
+    if se > 0:
+        out["t"] = round(mean / se, 4)
+    mde = 2.8016 * se
+    out["mde80_usd_per_day"] = round(mde, 4)
+    out["effect_abs_gt_mde80"] = abs(mean) > mde
+    for level, key in ((0.80, "ci80"), (0.95, "ci95")):
+        critical = float(student_t.ppf((1.0 + level) / 2.0, len(values) - 1))
+        out[key] = [round(mean - critical * se, 4), round(mean + critical * se, 4)]
+    return out
+
+
+def defer_cancel_measurement(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    groups = {}
+    for reason, action in (
+        ("same_day_exit_no_overnight_exposure", "REVIEW_CANCEL"),
+        ("next_day_premarket_exit_before_open", "REVIEW_DEFER_TO_PREMARKET"),
+    ):
+        selected = [r for r in rows if r.get("reason") == reason]
+
+        def known_sum(key):
+            values = [r[key] for r in selected if r.get(key) is not None]
+            return round(sum(values), 4) if values else None
+
+        groups[reason] = {
+            "candidate_action": action,
+            "events": len(selected),
+            "first_night_events": sum(r.get("first_night") is True for r in selected),
+            "later_night_events": sum(r.get("first_night") is False for r in selected),
+            "night_unknown_n": sum(r.get("first_night") is None for r in selected),
+            "known_cost_n": sum(r.get("trim_total_cost_usd") is not None for r in selected),
+            "unknown_cost_n": sum(r.get("trim_total_cost_usd") is None for r in selected),
+            "observed_trim_slippage_usd": known_sum("trim_slippage_usd"),
+            "observed_trim_fee_usd": known_sum("trim_fee_est"),
+            "observed_trim_total_cost_usd": known_sum("trim_total_cost_usd"),
+        }
+    return {
+        "economic_verdict_eligible": False,
+        "candidate_events": sum(group["events"] for group in groups.values()),
+        "first_night_candidate_events": sum(group["first_night_events"] for group in groups.values()),
+        "by_reason": groups,
+        "interpretation": (
+            "当日退出者复核取消、次日开盘前退出者复核延后；仅是机械候选，不证明可节省成本，"
+            "未重算取消减仓后的仓位、退出路径与最终净额。缺费用或滑点保持未知。"
+        ),
     }
 
 
@@ -139,7 +249,7 @@ def run(db_path: Path, kline_path: Path) -> Dict[str, Any]:
     try:
         conn.execute("PRAGMA query_only=ON")
         trades = conn.execute(
-            "SELECT id,symbol,direction,metadata_json,exit_reason,exit_time,realized_pnl,pnl_net "
+            "SELECT id,symbol,direction,metadata_json,exit_reason,exit_time,realized_pnl,pnl_net,entry_time "
             "FROM trade_records WHERE source_type='PLAYBOOK_SIM'").fetchall()
     finally:
         conn.close()
@@ -148,6 +258,7 @@ def run(db_path: Path, kline_path: Path) -> Dict[str, Any]:
     pending = []
     excluded = []
     trade_outcomes = []
+    first_night_by_event = {}
     for trade in trades:
         try:
             meta = json.loads(trade["metadata_json"] or "{}")
@@ -177,6 +288,9 @@ def run(db_path: Path, kline_path: Path) -> Dict[str, Any]:
         exit_day, exit_clock = _exit_date_and_clock(trade["exit_time"])
         for event in events:
             day = str(event.get("date_et") or "")
+            entry_day, entry_clock = _exit_date_and_clock(trade["entry_time"])
+            first_night_by_event[(trade["id"], day)] = (
+                entry_day == day if entry_clock is not None and day else None)
             if exit_day and day and exit_day == day:
                 # F1-a 前置测量 (DEB-20261209 §20 → DEB-20261208 §10.10): 冗余减仓腿
                 # FULL 代价描述。费用与 settle_event 同源 fee_breakdown.exit.total；滑点
@@ -251,6 +365,11 @@ def run(db_path: Path, kline_path: Path) -> Dict[str, Any]:
         "mode": "read_only_no_reentry",
         "events": rows, "pending": pending,
         "intraday_exit_excluded": excluded, "aggregate": aggregate(rows),
+        "day_clustered_delta_net": day_clustered_delta_net(rows),
+        "defer_cancel_measurement": defer_cancel_measurement([
+            dict(r, first_night=first_night_by_event.get((r["trade_id"], r["date_et"])))
+            for r in excluded
+        ]),
         "trade_outcomes": trade_outcomes,
         "measurement_coverage": {
             "position_nights": len({(r["trade_id"], r["date_et"]) for r in rows}),
@@ -260,6 +379,10 @@ def run(db_path: Path, kline_path: Path) -> Dict[str, Any]:
             "next_session_mismatch": sum(r["next_session_match"] is False for r in rows),
             "calendar_unknown": sum(r["next_session_match"] is None for r in rows),
             "calendar_basis": "ssot_read_only_cache_or_offline_holidays",
+            "event_nights_observed": len(first_night_by_event),
+            "first_night_events": sum(v is True for v in first_night_by_event.values()),
+            "later_night_events": sum(v is False for v in first_night_by_event.values()),
+            "night_unknown_n": sum(v is None for v in first_night_by_event.values()),
         },
         "interpretation_guard": (
             "单夜反事实：实际 remaining vs 当晚不减少；无次日回补。成本仅真实减仓退出腿费用+滑点。"
@@ -269,6 +392,9 @@ def run(db_path: Path, kline_path: Path) -> Dict[str, Any]:
             "这不是全持有路径的因果证明；trade_outcomes 每交易仅列一次，且仅 "
             "partial_reductions_combined=True 才把原账本 pnl_net 当整笔最终净额，"
             "其余已平/未平仓最终净额均为未知；不得再加减仓事件净额，也不得与单夜反事实相加。"
+            "defer_cancel_measurement 只描述取消/延后候选的已发生减仓腿成本，不是可避免收益或全路径反事实。"
+            "day_clustered_delta_net 只描述按日聚合的测量精度；不完整日单列排除，不自动生成经济 verdict。"
+            "measurement_coverage 的首夜/后续夜分布覆盖所有已观察事件（含排除与pending），不是只统计候选。"
         ),
     }
 

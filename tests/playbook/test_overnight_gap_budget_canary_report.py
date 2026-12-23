@@ -60,6 +60,53 @@ def test_aggregate_ex_max_and_unknown_excluded():
     assert out["sum_delta_net"] == -8  # 34 - 42
     assert out["winner_miss_n"] == 1
     assert out["sum_delta_net_ex_max_abs_event"] == 34  # 剔 |−42| 最大绝对贡献
+    assert out["sum_delta_net_ex_top2_abs_events"] == 0
+    assert out["sum_trim_exit_fee_est"] == 4
+    assert out["sum_trim_slippage_usd"] == 4
+    assert out["sum_trim_total_cost_usd"] == 8
+    assert out["trim_cost_known_n"] == 2 and out["trim_cost_unknown_n"] == 1
+
+
+def test_day_cluster_uses_complete_et_days_and_reports_power():
+    rows = [
+        {"date_et": "2026-12-08", "delta_net": 10.0},
+        {"date_et": "2026-12-08", "delta_net": -2.0},
+        {"date_et": "2026-12-09", "delta_net": -4.0},
+        {"date_et": "2026-12-10", "delta_net": 2.0},
+        {"date_et": "2026-12-11", "delta_net": None},
+    ]
+    out = report.day_clustered_delta_net(rows)
+    assert out["n_days"] == 3 and out["excluded_incomplete_days"] == 1
+    assert out["daily_totals"] == [
+        {"date_et": "2026-12-08", "delta_net": 8.0},
+        {"date_et": "2026-12-09", "delta_net": -4.0},
+        {"date_et": "2026-12-10", "delta_net": 2.0},
+    ]
+    assert out["mean_delta_net_usd_per_day"] == 2.0
+    assert out["sd_usd_per_day"] == 6.0
+    se = 6.0 / (3 ** 0.5)
+    assert out["se_usd_per_day"] == pytest.approx(se, abs=1e-4)
+    assert out["t"] == pytest.approx(2.0 / se, abs=1e-4)
+    assert out["mde80_usd_per_day"] == pytest.approx(2.8016 * se, abs=1e-4)
+    assert out["effect_abs_gt_mde80"] is False
+    critical80 = report.student_t.ppf(0.90, 2)
+    critical95 = report.student_t.ppf(0.975, 2)
+    assert out["ci80"] == pytest.approx([2.0 - critical80 * se, 2.0 + critical80 * se], abs=1e-4)
+    assert out["ci95"] == pytest.approx([2.0 - critical95 * se, 2.0 + critical95 * se], abs=1e-4)
+    assert out["descriptive_only"] is True
+
+
+def test_day_cluster_zero_variance_and_insufficient_days_stay_explicit():
+    out = report.day_clustered_delta_net([
+        {"date_et": "d1", "delta_net": 5.0}, {"date_et": "d2", "delta_net": 5.0}])
+    assert out["t"] is None and out["mde80_usd_per_day"] == 0
+    assert out["effect_abs_gt_mde80"] is True
+    assert out["ci80"] == [5.0, 5.0] and out["ci95"] == [5.0, 5.0]
+    one = report.day_clustered_delta_net([{"date_et": "d1", "delta_net": -2.0}])
+    assert one["n_days"] == 1 and one["mean_delta_net_usd_per_day"] == -2.0
+    assert one["ci80"] is None and one["mde80_usd_per_day"] is None
+    unknown = report.day_clustered_delta_net([{"date_et": "d1", "delta_net": None}])
+    assert unknown["n_days"] == 0 and unknown["excluded_incomplete_days"] == 1
 
 
 # ── F1-b（2026-12-10 修尺子）：run() 当日即平排除口径 ──────────────────────────
@@ -77,15 +124,16 @@ def _meta(date_et="2026-12-09"):
     return json.dumps({"overnight_gap_budget_canary": {"events": [_canary_event(date_et)]}})
 
 
-def _setup(tmp_path, trades, symbols):
+def _setup(tmp_path, trades, symbols, entry_time="2026-12-09T10:00:00-05:00"):
     db = tmp_path / "t.db"
     con = sqlite3.connect(db)
     con.execute(
         "CREATE TABLE trade_records (id INTEGER, symbol TEXT, direction TEXT, "
         "metadata_json TEXT, exit_reason TEXT, exit_time TEXT, realized_pnl REAL, "
-        "pnl_net REAL, source_type TEXT)")
+        "pnl_net REAL, source_type TEXT, entry_time TEXT)")
     for t in trades:
-        con.execute("INSERT INTO trade_records VALUES (?,?,?,?,?,?,?,?,?)", t)
+        con.execute("INSERT INTO trade_records VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (*t, entry_time))
     con.commit()
     con.close()
     kl = tmp_path / "k.json"
@@ -94,6 +142,31 @@ def _setup(tmp_path, trades, symbols):
 
 
 _NEXT_BAR = {"US.MSFT": {"bars": [{"time": "2026-12-10T09:30:00", "open": 90.0}]}}
+
+
+def test_defer_cancel_measurement_groups_candidates_and_preserves_unknown():
+    out = report.defer_cancel_measurement([
+        {"reason": "same_day_exit_no_overnight_exposure", "first_night": True,
+         "trim_slippage_usd": -0.13, "trim_fee_est": 1.993, "trim_total_cost_usd": 1.863},
+        {"reason": "next_day_premarket_exit_before_open", "first_night": False,
+         "trim_slippage_usd": 0.23, "trim_fee_est": 2.1281, "trim_total_cost_usd": 2.3581},
+        {"reason": "same_day_exit_no_overnight_exposure", "first_night": None,
+         "trim_slippage_usd": None, "trim_fee_est": None, "trim_total_cost_usd": None},
+    ])
+    assert out["economic_verdict_eligible"] is False and out["candidate_events"] == 3
+    assert out["first_night_candidate_events"] == 1
+    same_day = out["by_reason"]["same_day_exit_no_overnight_exposure"]
+    assert same_day["candidate_action"] == "REVIEW_CANCEL"
+    assert same_day["events"] == 2 and same_day["known_cost_n"] == 1 and same_day["unknown_cost_n"] == 1
+    assert same_day["first_night_events"] == 1 and same_day["night_unknown_n"] == 1
+    assert same_day["observed_trim_total_cost_usd"] == 1.863
+    premarket = out["by_reason"]["next_day_premarket_exit_before_open"]
+    assert premarket["candidate_action"] == "REVIEW_DEFER_TO_PREMARKET"
+    assert premarket["later_night_events"] == 1
+    assert premarket["observed_trim_slippage_usd"] == 0.23
+    assert premarket["observed_trim_fee_usd"] == 2.1281
+    assert premarket["observed_trim_total_cost_usd"] == 2.3581
+    assert report.defer_cancel_measurement([{"reason": "unrelated exclusion"}])["candidate_events"] == 0
 
 
 def test_same_day_exit_excluded_even_if_next_bar_exists(tmp_path):
@@ -113,6 +186,25 @@ def test_same_day_exit_excluded_even_if_next_bar_exists(tmp_path):
     # F1-a FULL 代价 (DEB-20261208 §10.10): SHORT 回补 fill99<ref100 ⇒ 滑点(99-100)*4=-4;
     # total=滑点+费用=-4+2=-2 (与 settle_event cost 同口径)。
     assert ex["trim_slippage_usd"] == -4.0 and ex["trim_total_cost_usd"] == -2.0
+    measurement = out["defer_cancel_measurement"]["by_reason"][ex["reason"]]
+    assert measurement["candidate_action"] == "REVIEW_CANCEL"
+    assert measurement["first_night_events"] == 1
+    assert measurement["observed_trim_total_cost_usd"] == -2.0
+    coverage = out["measurement_coverage"]
+    assert coverage["event_nights_observed"] == 1
+    assert coverage["first_night_events"] == 1
+    assert coverage["later_night_events"] == 0 and coverage["night_unknown_n"] == 0
+    assert out["day_clustered_delta_net"]["n_days"] == 0
+
+
+def test_defer_cancel_measurement_distinguishes_later_night(tmp_path):
+    trades = [(2007, "US.MSFT", "SHORT", _meta(), "PRE_CLOSE_EXIT",
+               "2026-12-09T15:52:38-05:00", 70.14, 66.0, "PLAYBOOK_SIM")]
+    db, kl = _setup(tmp_path, trades, _NEXT_BAR, entry_time="2026-12-08T10:00:00-05:00")
+    measurement = report.run(db, kl)["defer_cancel_measurement"]
+    assert measurement["first_night_candidate_events"] == 0
+    group = measurement["by_reason"]["same_day_exit_no_overnight_exposure"]
+    assert group["later_night_events"] == 1 and group["night_unknown_n"] == 0
 
 
 def test_next_day_premarket_exit_is_excluded_with_precise_time(tmp_path):

@@ -416,7 +416,9 @@ def get_us_trade_summary(trade_date: str) -> Dict:
 #   日报值是"机器人当日已了结净额", 富途 App 是"账户全口径" — 后者含未平仓仓的当日
 #   市值变动, 且富途模拟盘的 pl_val/today_pl_val 是**毛额** (NTES 富途 6.24 == 我方毛利,
 #   我方净额 1.84)。两数本就不该相等, 但差异必须每晚摊开而不是等人问。
-# 桥接恒等式: 权益变动 C ≈ 已了结毛利 G + 未平仓当日市值变动 U
+# 桥接恒等式: 权益变动 C ≈ 当日权益归属毛额 G + 未平仓当日市值变动 U
+#   G 对当日开平=生命周期 realized_pnl；对跨日全平=生命周期毛额−昨收前 carry-in。
+#   realized_net 仍保留出场日生命周期净额，两种口径并列、不得互相替换。
 #   残差 R = C − (G + U) 的成分 = 富途实际费用 vs 我方 fees_est 模型 + 成交价 vs 撮合价
 #   + U 按**调用时刻**读 (盘后重跑几小时后再跑, 券商侧已是盘后共价 → R 会真变大;
 #   调度窗口恰在 16:00 ET, 该项≈0)。R 只在超容差时标 ⚠️ (观测, 不触发任何风控)。
@@ -549,12 +551,71 @@ def _fetch_broker_open_mv_change():
             pass
 
 
+def _daily_equity_gross(row: Dict, trade_date: str) -> tuple[float, float]:
+    """返回 (当日权益归属毛额, 昨收前累计 carry-in)，单位均为 USD。
+
+    跨日全平仓的 realized_pnl 是整个生命周期毛额，不能全记到退出日。
+    carry-in = 此前减仓毛额 + 昨收剩余仓浮动毛额；prev_close 只接受退出时
+    已落账的 metadata.exit_gap.prev_close，缺失即 fail-closed，不拿入场价冒充。
+    """
+    realized = float(row["realized_pnl"])
+    entry_day = str(row.get("entry_time") or "")[:10]
+    if not entry_day or entry_day == trade_date:
+        return realized, 0.0
+    if entry_day > trade_date:
+        raise ValueError(f"跨日时间倒挂 (trade_id={row.get('id')}, entry={entry_day}, exit={trade_date})")
+    try:
+        meta = json.loads(row.get("metadata_json") or "{}")
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"跨日持仓 metadata 不可读 (trade_id={row.get('id')})") from exc
+    if not isinstance(meta, dict):
+        raise ValueError(f"跨日持仓 metadata 非对象 (trade_id={row.get('id')})")
+    prev_close = (meta.get("exit_gap") or {}).get("prev_close")
+    try:
+        prev_close = float(prev_close)
+        quantity = float(row.get("quantity"))
+        entry_price = float(row.get("entry_price"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"跨日持仓缺昨收结转基准 (trade_id={row.get('id')})") from exc
+    if (not all(math.isfinite(v) for v in (prev_close, quantity, entry_price))
+            or min(prev_close, quantity, entry_price) <= 0):
+        raise ValueError(f"跨日持仓缺昨收结转基准 (trade_id={row.get('id')})")
+    direction = str(row.get("direction") or "").upper()
+    if direction not in ("LONG", "SHORT", "BUY", "SELL_SHORT"):
+        raise ValueError(f"跨日持仓方向未知 (trade_id={row.get('id')})")
+    sign = 1.0 if direction in ("LONG", "BUY") else -1.0
+    events = ((meta.get("overnight_gap_budget_canary") or {}).get("events") or [])
+    prior_gross = 0.0
+    prior_trim_qty = 0.0
+    for event in events:
+        day = str(event.get("date_et") or "")
+        if not day:
+            raise ValueError(f"跨日减仓事件缺 date_et (trade_id={row.get('id')})")
+        if day >= trade_date:
+            continue
+        try:
+            gross = float(event["gross_pnl"])
+            trim_qty = float(event["qty"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"跨日减仓事件数量/毛额缺失 (trade_id={row.get('id')})") from exc
+        if not math.isfinite(gross) or not math.isfinite(trim_qty) or trim_qty <= 0:
+            raise ValueError(f"跨日减仓事件数量/毛额非法 (trade_id={row.get('id')})")
+        prior_gross += gross
+        prior_trim_qty += trim_qty
+    remaining_qty = quantity - prior_trim_qty
+    if remaining_qty <= 0:
+        raise ValueError(f"跨日减仓数量恒等异常 (trade_id={row.get('id')})")
+    carry_in = prior_gross + sign * remaining_qty * (prev_close - entry_price)
+    return realized - carry_in, carry_in
+
+
 def get_us_equity_reconciliation(trade_date: str, db_path: Path = None, broker_fetch=None,
                                  session_date: str = None) -> Dict:
     """桥接当日: 权益变动 vs (已了结毛利 + 未平仓当日波动). 观测用, 失败即声明不可判."""
     out = {"verdict": "not_judgeable", "reason": None, "trade_date": trade_date,
            "realized_net": None, "realized_gross": None, "fees": None, "net_unknown": 0,
            "partial_reductions": 0, "partial_realized_gross": 0.0,
+           "carry_in_pnl": 0.0, "gross_basis": "exit_day_lifecycle_legacy",
            "equity_change": None, "open_mv_change": None,
            "residual": None, "within_tolerance": None}
     # 会话守卫: 券商 today_pl_val 只描述"当前会话"的当日波动, 无法回填历史日 —— 拿今天的
@@ -575,7 +636,8 @@ def get_us_equity_reconciliation(trade_date: str, db_path: Path = None, broker_f
         from app.review.net_basis import resolve_net_pnl, summarize_open_partial_reductions
 
         closed = [dict(row) for row in conn.execute(
-            "SELECT realized_pnl,pnl_net,fees_est FROM trade_records "
+            "SELECT id,symbol,direction,quantity,entry_time,entry_price,"
+            "realized_pnl,pnl_net,fees_est,metadata_json FROM trade_records "
             "WHERE substr(exit_time, 1, 10) = ? AND exit_price > 0",
             (trade_date,),
         ).fetchall()]
@@ -588,8 +650,12 @@ def get_us_equity_reconciliation(trade_date: str, db_path: Path = None, broker_f
         gross_missing = sum(row.get("realized_pnl") is None for row in closed)
         # 权益桥的 U=券商 today_pl_val 已包含原仓当日变动（含已减部分），
         # 因此 G 只加全平毛额；部分减仓仅进日报净额分账，不能再加进桥接 G。
-        gross = math.fsum(float(row["realized_pnl"]) for row in closed
-                          if row.get("realized_pnl") is not None)
+        # G 是当日权益归属毛额，不改 realized_net 的出场日生命周期口径。
+        # 跨日仓先扣昨收前 carry-in；缺 prev_close/减仓数量恒等时 fail-closed。
+        gross_parts = [_daily_equity_gross(row, trade_date) for row in closed
+                       if row.get("realized_pnl") is not None]
+        gross = math.fsum(part[0] for part in gross_parts)
+        carry_in = math.fsum(part[1] for part in gross_parts)
         fees = math.fsum(float(row["fees_est"]) for row in closed
                          if row.get("fees_est") is not None) + partial["fees"]
         net = math.fsum(value for value in nets if value is not None) + partial["net"]
@@ -597,6 +663,9 @@ def get_us_equity_reconciliation(trade_date: str, db_path: Path = None, broker_f
                        + partial["net_unknown_n"] + partial["metadata_errors"])
         out.update(realized_net=round(net, 2), realized_gross=round(gross, 2),
                    fees=round(fees, 2), net_unknown=net_unknown,
+                   carry_in_pnl=round(carry_in, 6),
+                   gross_basis=("daily_equity_attribution_with_carry_in" if carry_in
+                                else "same_day_lifecycle"),
                    partial_reductions=partial["event_n"],
                    partial_realized_gross=round(partial["gross"], 2))
         if gross_missing:
@@ -671,13 +740,18 @@ def _format_equity_recon_line(r: Dict) -> str:
     unknown = r.get("net_unknown") or 0
     if unknown:
         net_text = f"已实现可核净额 ${r['realized_net']:+.2f} | 净额待核 {unknown}"
+    elif abs(r.get("carry_in_pnl") or 0) > 1e-9:
+        net_text = (f"出场日生命周期净额 ${r['realized_net']:+.2f} | 估算费 ${r['fees']:.2f}"
+                    "（与权益归属毛额不同口径）")
     elif r.get("partial_reductions"):
         net_text = f"含减仓已实现可核净额 ${r['realized_net']:+.2f}"
     else:
         net_text = f"日报净额 ${r['realized_net']:+.2f} = 毛利 − 费用 ${r['fees']:.2f}"
+    carry_text = (f" | 已扣跨日结转 ${r['carry_in_pnl']:+.2f}"
+                  if abs(r.get("carry_in_pnl") or 0) > 1e-9 else "")
     return (f"- **权益对账** (观测, 不进判据): 账户权益 ${r['equity_change']:+.2f} ≈ "
-            f"已了结毛利 ${r['realized_gross']:+.2f} + 未平仓当日 ${r['open_mv_change']:+.2f}"
-            f" | 残差 ${r['residual']:+.2f}{flag} ({net_text})")
+            f"权益归属毛额 ${r['realized_gross']:+.2f} + 未平仓当日 ${r['open_mv_change']:+.2f}"
+            f" | 残差 ${r['residual']:+.2f}{flag}{carry_text} ({net_text})")
 
 
 # ================== 告警防抖器状态 ==================

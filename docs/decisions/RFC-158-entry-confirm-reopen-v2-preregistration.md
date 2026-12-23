@@ -341,3 +341,43 @@
 - 自行重算（jsonl＋DB mode=ro，不调结算器函数）与生产 `data/shadow/entry_confirm_forward_latest.json`（mtime 13:29，未被复核覆盖）逐字一致：treatment assigned=180/resolved=161/cov=0.8944、holdout 55/49/0.8909；`unresolved_reasons`=treatment{confirmed_no_trade:17,open_trade:2}/holdout{confirmed_no_trade:6}/total{23,2}；identity_conflict=0；verdict=INSUFFICIENT（cov<95%、paired_days=16≥10、n 门满足）。
 - 补丁仅在 `current_cohort.tail_objective` 下新增 `unresolved_reasons`，assigned/resolved 分母/净值/阈值/交易行为不变 ⇒ **合理有效**。`tests/test_entry_confirm_gate.py` 85 passed。
 - 次要：L337「443 passed/3 存量红」与 RFC-224 §5 同缺可复跑命令/文件清单，无法按字面独立复现（两离线夹具红已证存量）。详见 RFC-224 §6.4。
+
+## 12. 2026-12-23 终态未成交证据化记 0（计量附录；判据不变）
+
+### 12.1 授权、范围与对 §11 的说明
+
+- 2026-12-23 用户明确「按照建议执行」，授权本次 **P0 测量修复**：把**证据可机检证成的终态未成交**按本附录记实际净额 0，以提升 `confirmed_no_trade` 的结局覆盖率。
+- 本附录只修 **resolution 契约与计量实现**，不改变：
+  - §10.2/§10.3 的样本门（treatment n≥60、holdout n≥20、配对日≥10、两臂覆盖率≥95%）与 PASS/OBSERVE/FAIL 判别式；
+  - `RFC158_TAIL_MIN_COVERAGE=0.95` 等既有常量；
+  - 20% holdout 分流（SHA1 不变）、生产入场/下单/仓位/退出行为、`entry_confirm_gate` 与配置；
+  - 现有 `ABANDONED` 的处理（treatment 全 ABANDONED 仍记 abandoned 净 0，不混入本附录）。
+- **对 §11 的追溯说明（必须一并披露）**：§11 曾写「旧样本不洗白，不为提高覆盖率而改判据」。本次追溯应用于旧 45 条 `confirmed_no_trade` **已获本次用户『按照建议执行』的明确授权**，且证据规则先于实现/重算写入本附录、按机制定义而非按结果挑 tier；不属于事后放宽阈值。旧 45 条中只有 **29 条**（T1 1 条 + T2a 28 条）满足本附录证据规则，**T2b 11-20 的 14 条与 T2c 12-02/03 的 2 条保持 unresolved**，不为凑覆盖率纳入。
+- 本附录规则对 treatment 与 holdout **对称适用**；不得只给 treatment 记 0。
+
+### 12.2 证据等级与时间边界（预注册，先于实现）
+
+一条 `treatment CONFIRMED` 或 `holdout` 的 assignment（`still_triggers is True`、无 closed/open trade 联接），只有满足以下全部条件才可按 **net=0** resolved 为 `terminal_no_trade`：
+
+1. **时间边界（ET 日）**：`instruction.date < 结算 ET 日`（严格早于结算当日 ET 日期；结算日以 `America/New_York` 日期计算，不使用宿主时区/naive now）。同日或未来日期的指令不适用。结构依据：`auto_execute` 仅按 `get_instructions_by_date(today)` 选取当日指令，跨日后旧日期不再被正常执行路径选中。
+2. **无成交/无记账冲突**：`trade_records` 中不存在该 `decision_id` 的任意行（含任意 `source_type`、含未平仓）；`entry_booking_outbox` 无该 instruction 行；指令 `execution_price/time`、`exit_price/time/reason` 为空且 `outcome` 不在 `win/loss/holding`。若后续出现任何成交记录，closed/open trade 检查优先于本分支，ground truth 自动覆盖。
+3. **`execution_attempt` 证据等级（只接受 T1 或 T2a）**：
+   - **T1 券商零成交终态**：`execution_state='PENDING'`、`executed=0`、`execution_attempt>=1`、`broker_order_id` 为空、`broker_order_status` 归一化后属于零成交终态集合（`DEFINITIVE_REJECT/FAILED/CANCELLED_ALL/CANCELLED/DELETED/DISABLED/REJECTED/EXPIRED/SUBMIT_FAILED`），且 `metadata_json.entry_fill.observed_qty=0`（若 `dealt_qty` 非空也必须为 0）。
+   - **T2a 从未认领/从未到达券商 + 同日正常盘后截止佐证**：`execution_state='PENDING'`、`executed=0`、`execution_attempt=0`、`broker_order_id/broker_env/broker_order_status` 全空；并且 `trigger_miss_telemetry.jsonl` 存在该 `inst_id`、同一 `date` 的 `after_cutoff` 行，且该 `(inst_id, date)` 的所有 `after_cutoff` 时间戳（按 ET 解析）都落在同日 `[14:00, 20:00)` ET（正常盘后截止窗）。缺 `after_cutoff` 或存在 `>=20:00` ET 的 `after_cutoff` 行（包括 11-20 日级早停与 12-02/03 日级延后收尾）均不满足 T2a。
+   - **T2b（11-20）与 T2c（12-02/03）**：分别因日级无 `after_cutoff` / 存在 23:5x ET `after_cutoff` 保持 unresolved，本次不纳入；即使其 `execution_attempt=0`、无成交，也不为凑 95% 门而放宽时间边界。
+4. **禁止作证项**：`skip_reason`、`outcome='missed'`、`metadata_json.terminal_block_reason*`、`updated_at`、`pnl` 等事后标签/回填字段不得单独作为终态未成交证据；`skip_reason` 在 `executed=0` 时会被生成回写覆盖，`updated_at` 滞后交易日 6~31 天并被反复 touch。它们只可作诊断展示，且与状态机/账本冲突时以账本为准。
+5. **未知仍不补 0**：不满足 T1/T2a 的任何 `confirmed_no_trade` 保持 unresolved（`unresolved_reasons.confirmed_no_trade`），不进入 resolved 分母。
+
+### 12.3 对旧 45 条的预期应用与披露
+
+- 按上述最严 T1+T2a 规则，旧 45 条（treatment 32 / holdout 13）中 **29 条证成**（T1 1 条：inst 5661；T2a 28 条），其余 16 条保持 unresolved（T2b 14 条均 11-20；T2c 2 条：inst 5840 / 5850）。
+- 只读模拟该 29 条记 0 后：treatment/holdout 覆盖率约 **95.52%/96.43%**（达到 ≥95% 门），配对日约 28，总净额/分配差约 −4.86、SL 负担下降约 +0.13，日聚类 80%CI 仍跨 0；verdict 只能为 **`OBSERVE`**，不会成为 `PASS`。即使未来放宽到全部 45 条，判决也仍为 `OBSERVE`。不得以「覆盖率过门」宣称门有效或改参数。
+- 生产 `data/shadow/entry_confirm_forward_latest.json` 的重算/覆盖须在实现并验证后由用户发起的正式结算执行；本批实现/测试只在临时目录产出报告，不覆盖生产产物。
+
+### 12.4 实现、独立复核与正式结算回执（2026-12-23）
+
+- 实现仅限 `scripts/settle_entry_confirm_forward.py`、测试和 registry 说明；`entry_confirm_gate.py`、生产配置、holdout 分配与交易行为未改。默认不传 proof 时 `tail_objective` 保持旧语义。
+- 独立复核补三处边界：after_cutoff 证明绑定 `(inst_id,date)` 而非只绑定 inst_id；非 ISO 日期不得进入证明；`TIMEOUT` 从确定零成交终态集合移除。closed/open trade 始终优先，T2b/T2c 不补 0。
+- 临时复算 `/tmp/ftseek-entry-confirm-p0.5IwODb/latest.json` 后，正式运行 `scripts/settle_entry_confirm_forward.py` 刷新生产 latest；旧件备份 `/tmp/entry-confirm-pre-p0.NNmjG9.json`，官方日志 `/tmp/entry-confirm-p0-official.log`。
+- 正式结果：treatment resolved 277/290、coverage 0.9552；holdout resolved 81/84、coverage 0.9643；T1=1、T2a=28，T2b/T2c=16 未补 0；paired_days=28，sample_gate.ok=true，verdict=**OBSERVE**。总净差 −4.8562，SL 负担下降 0.1339，日聚类 CI 均跨 0，非 PASS。
+- 验证：本批联合功能束 358 passed；entry-confirm 相邻束 195 passed、naive-now 11 passed；W456 16 passed。except:pass 与 UTC−4 存量红未抬基线；未跑全仓 pytest。

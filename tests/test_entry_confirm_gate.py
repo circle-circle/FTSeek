@@ -1581,6 +1581,21 @@ def test_rfc158_tail_objective_is_preregistered_before_current_samples():
         assert needle in text
 
 
+def test_rfc158_terminal_no_trade_appendix_pins_evidence_scope_and_outcome():
+    """RFC-158 §12 计量附录: 追溯授权/只接受 T1+T2a/29 条/只 OBSERVE 不 PASS."""
+    rfc = (Path(__file__).resolve().parents[1] / "docs" / "decisions"
+           / "RFC-158-entry-confirm-reopen-v2-preregistration.md")
+    text = rfc.read_text(encoding="utf-8")
+    sec12 = text.split("## 12.", 1)[1]
+    for needle in (
+            "按照建议执行", "旧 45 条", "29 条", "T1 1 条", "T2a 28 条",
+            "T2b", "T2c", "保持 unresolved", "skip_reason",
+            "`execution_attempt=0`", "`execution_state='PENDING'`",
+            "`instruction.date < 结算 ET 日`", "OBSERVE", "不会成为 `PASS`",
+            "不改变", "20% holdout", "对称适用"):
+        assert needle in sec12, f"§12 缺 {needle}"
+
+
 def test_tail_objective_never_turns_unresolved_trades_into_zero():
     from scripts import settle_entry_confirm_forward as st
 
@@ -1632,6 +1647,7 @@ def test_main_uses_tail_objective_instead_of_legacy_winner_and_opp_gates(tmp_pat
     monkeypatch.setattr(st, "load_fills", lambda _: {})
     monkeypatch.setattr(st, "load_trade_by_decision",
                         lambda ids: {did: joined[did] for did in ids if did in joined})
+    monkeypatch.setattr(st, "load_terminal_no_trade_proofs", lambda *a, **k: {})
 
     assert st.main() == 0
     report = json.loads(out.read_text(encoding="utf-8"))

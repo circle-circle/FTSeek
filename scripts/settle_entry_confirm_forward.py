@@ -40,11 +40,14 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 FWD = ROOT / "data" / "shadow" / "entry_confirm_forward.jsonl"
 OUT = ROOT / "data" / "shadow" / "entry_confirm_forward_latest.json"
 DB = ROOT / "data" / "ftseek_us.db"
+TELEMETRY = ROOT / "data" / "trigger_miss_telemetry.jsonl"
+_ET = ZoneInfo("America/New_York")
 
 # ── RFC-153 FADE_SHORT 开盘快跌禁追门 进度读数 (只印不判) ──
 #   窗口自门生效首日 (2026-10-21 ET) 起; 人群 = FADE_SHORT ∧ 开盘 0–window 分钟。
@@ -141,6 +144,19 @@ RESEARCH_ARM_GATE_MODE = "research_momentum"
 EXCLUDE_RESEARCH_ARM_SQL = (
     "COALESCE(json_extract(metadata_json, '$.gate_mode'), '') != 'research_momentum'"
 )
+
+# ── RFC-158 §12 终态未成交证据化记 0 (2026-12-23 用户裁「按照建议执行」) ──────
+# 只修 resolution 计量; 不改 §10 阈值/holdout/生产入场。只接受 T1/T2a:
+#   T1 = 券商零成交终态; T2a = attempt=0/PENDING/executed=0/broker 三空/无 trade
+#        无 outbox/严格早于结算 ET 日 + 同日正常 [14:00,20:00) ET after_cutoff 佐证。
+#   T2b(11-20 无 after_cutoff)/T2c(12-02/03 after_cutoff 延至 23:5x ET) 保持 unresolved。
+# skip_reason/outcome 等事后标签不得单独作证; 未知仍不补 0。
+ZERO_FILL_TERMINAL_BROKER_STATUSES = frozenset({
+    "DEFINITIVE_REJECT", "FAILED", "CANCELLED_ALL", "CANCELLED", "DELETED",
+    "DISABLED", "REJECTED", "EXPIRED", "SUBMIT_FAILED",
+})
+TERMINAL_NO_TRADE_AFTER_CUTOFF_START = "14:00"
+TERMINAL_NO_TRADE_AFTER_CUTOFF_END = "20:00"
 
 
 def winner_floor(clean: bool = False) -> float:
@@ -476,6 +492,252 @@ def load_trade_existence_by_decision(decision_ids):
     return out
 
 
+def _settlement_as_of_et_date():
+    """结算 ET 日期 (RFC-158 §12 时间边界; aware datetime, 不用宿主墙钟)."""
+    return datetime.datetime.now(_ET).date()
+
+
+def _as_float(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _empty_broker_value(value) -> bool:
+    return value is None or str(value).strip() == ""
+
+
+def _normal_after_cutoff_insts(inst_dates, telemetry_path=None):
+    """返回满足同日正常 [14:00,20:00) ET after_cutoff 的 (inst_id, date) 集合.
+
+    RFC-158 §12 T2a: 缺 after_cutoff (11-20 日级早停) 或存在 >=20:00 ET 的
+    after_cutoff (12-02/03 日级延后收尾) 均不满足; 坏时间戳/坏行留痕但不作证。
+    """
+    wanted = {(int(iid), str(day)) for iid, day in (inst_dates or ()) if iid is not None}
+    if not wanted:
+        return set()
+    path = Path(telemetry_path) if telemetry_path is not None else TELEMETRY
+    if not path.exists():
+        return set()
+    grouped = defaultdict(list)
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except (json.JSONDecodeError, ValueError, TypeError) as exc:
+                print(f"[settle_entry_confirm_forward] telemetry 坏行跳过: "
+                      f"{type(exc).__name__}: {line[:120]}", file=sys.stderr)
+                continue
+            if rec.get("reason") != "after_cutoff":
+                continue
+            key = (rec.get("inst_id"), str(rec.get("date") or ""))
+            if key not in wanted:
+                continue
+            try:
+                key = (int(key[0]), key[1])
+            except (TypeError, ValueError):
+                print(f"[settle_entry_confirm_forward] telemetry inst_id 非整数跳过: "
+                      f"{rec.get('inst_id')!r}", file=sys.stderr)
+                continue
+            grouped[key].append(rec.get("ts"))
+    ok = set()
+    for key in wanted:
+        raw_ts = grouped.get(key) or []
+        if not raw_ts:
+            continue
+        normal = True
+        for raw in raw_ts:
+            if raw is None or str(raw).strip() == "":
+                normal = False
+                break
+            try:
+                dt = datetime.datetime.fromisoformat(str(raw))
+            except (TypeError, ValueError):
+                normal = False
+                break
+            if dt.tzinfo is None:
+                normal = False
+                break
+            dt = dt.astimezone(_ET)
+            hhmm = dt.strftime("%H:%M")
+            if (dt.date().isoformat() != key[1]
+                    or not (TERMINAL_NO_TRADE_AFTER_CUTOFF_START <= hhmm
+                            < TERMINAL_NO_TRADE_AFTER_CUTOFF_END)):
+                normal = False
+                break
+        if normal:
+            ok.add(key)
+    return ok
+
+
+def load_terminal_no_trade_proofs(rows, closed_ids=None, existing_ids=None,
+                                  as_of_et_date=None, telemetry_path=None):
+    """RFC-158 §12: 返回可证终态未成交的 {decision_id: proof}; 只接受 T1/T2a.
+
+    只读 playbook_instructions + trade_records + entry_booking_outbox + telemetry。
+    未满足者不返回 (保持 unresolved, 不补 0)。skip_reason/outcome 不作证据; 未知不猜。
+    """
+    closed = {str(d) for d in (closed_ids or ()) if d}
+    existing = {str(d) for d in (existing_ids or ()) if d}
+    if as_of_et_date is None:
+        as_of_date = _settlement_as_of_et_date()
+    elif isinstance(as_of_et_date, datetime.datetime):
+        as_of_date = as_of_et_date.date()
+    elif isinstance(as_of_et_date, datetime.date):
+        as_of_date = as_of_et_date
+    else:
+        try:
+            as_of_date = datetime.date.fromisoformat(str(as_of_et_date))
+        except (TypeError, ValueError):
+            print(f"[settle_entry_confirm_forward] as_of_et_date 非法: {as_of_et_date!r}",
+                  file=sys.stderr)
+            return {}
+    candidates = defaultdict(list)
+    for row in rows or []:
+        if row.get("status") != "ok" or row.get("arm") not in ("treatment", "holdout"):
+            continue
+        if row.get("still_triggers") is not True:
+            continue
+        did = str(row.get("decision_id") or "")
+        date_s = str(row.get("date") or "")
+        try:
+            instruction_day = datetime.date.fromisoformat(date_s)
+        except (TypeError, ValueError) as exc:
+            print(f"[settle_entry_confirm_forward] 指令日期非法跳过 {date_s!r}: "
+                  f"{type(exc).__name__}", file=sys.stderr)
+            continue
+        if not did or instruction_day >= as_of_date:
+            continue
+        if did in closed or did in existing:
+            continue
+        candidates[did].append(row)
+    if not candidates:
+        return {}
+
+    con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    try:
+        tables = {r[0] for r in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if "playbook_instructions" not in tables or "trade_records" not in tables:
+            print("[settle_entry_confirm_forward] terminal-no-trade: 缺必要表 (instructions/trade_records), 不产生证明",
+                  file=sys.stderr)
+            return {}
+        dids = sorted(candidates)
+        trade_dids = set()
+        for i in range(0, len(dids), 500):
+            chunk = dids[i:i + 500]
+            q = ",".join("?" for _ in chunk)
+            for r in con.execute(
+                    f"SELECT DISTINCT decision_id FROM trade_records WHERE decision_id IN ({q})",
+                    chunk):
+                if r[0] is not None:
+                    trade_dids.add(str(r[0]))
+        inst_by_did = defaultdict(list)
+        cols = ("id, date, symbol, decision_id, execution_state, execution_attempt, "
+                "executed, broker_order_id, broker_env, broker_order_status, metadata_json, "
+                "outcome, execution_price, execution_time, exit_price, exit_time, exit_reason")
+        for i in range(0, len(dids), 500):
+            chunk = dids[i:i + 500]
+            q = ",".join("?" for _ in chunk)
+            for r in con.execute(
+                    f"SELECT {cols} FROM playbook_instructions WHERE decision_id IN ({q})",
+                    chunk):
+                inst_by_did[str(r["decision_id"])].append(dict(r))
+        inst_ids = sorted({
+            int(r["id"]) for vals in inst_by_did.values() for r in vals
+            if r.get("id") is not None
+        })
+        outbox_ids = set()
+        if "entry_booking_outbox" in tables and inst_ids:
+            for i in range(0, len(inst_ids), 500):
+                chunk = inst_ids[i:i + 500]
+                q = ",".join("?" for _ in chunk)
+                for r in con.execute(
+                        f"SELECT DISTINCT instruction_id FROM entry_booking_outbox "
+                        f"WHERE instruction_id IN ({q})", chunk):
+                    if r[0] is not None:
+                        outbox_ids.add(int(r[0]))
+    finally:
+        con.close()
+
+    proofs = {}
+    t2a_by_did = {}
+    for did in sorted(candidates):
+        if did in trade_dids:
+            continue
+        forward_rows = candidates[did]
+        matches = inst_by_did.get(did) or []
+        if len(matches) != 1:
+            continue
+        inst = matches[0]
+        inst_id = int(inst["id"])
+        date_s = str(forward_rows[0].get("date") or "")
+        if any(str(r.get("date") or "") != date_s for r in forward_rows):
+            continue
+        if str(inst.get("date") or "") != date_s:
+            continue
+        if any(r.get("inst_id") not in (None, "")
+               and str(r.get("inst_id")) != str(inst_id) for r in forward_rows):
+            continue
+        if any(r.get("symbol") and str(r.get("symbol")) != str(inst.get("symbol") or "")
+               for r in forward_rows):
+            continue
+        if inst_id in outbox_ids:
+            continue
+        if int(inst.get("executed") or 0) != 0:
+            continue
+        if str(inst.get("execution_state") or "") != "PENDING":
+            continue
+        if inst.get("execution_price") is not None or inst.get("execution_time") is not None:
+            continue
+        if any(inst.get(k) is not None for k in ("exit_price", "exit_time", "exit_reason")):
+            continue
+        if str(inst.get("outcome") or "").lower() in ("win", "loss", "holding"):
+            continue
+        try:
+            meta = json.loads(inst.get("metadata_json") or "{}")
+        except (TypeError, ValueError) as exc:
+            print(f"[settle_entry_confirm_forward] inst#{inst_id} metadata_json 坏行: "
+                  f"{type(exc).__name__}", file=sys.stderr)
+            meta = {}
+        if not isinstance(meta, dict):
+            meta = {}
+        attempt = int(inst.get("execution_attempt") or 0)
+        broker_status = str(inst.get("broker_order_status") or "").upper().strip().rsplit(".", 1)[-1]
+        broker_empty = all(_empty_broker_value(inst.get(k)) for k in (
+            "broker_order_id", "broker_env", "broker_order_status"))
+        if (attempt >= 1 and _empty_broker_value(inst.get("broker_order_id"))
+                and broker_status in ZERO_FILL_TERMINAL_BROKER_STATUSES):
+            entry_fill = meta.get("entry_fill")
+            if isinstance(entry_fill, dict):
+                observed = _as_float(entry_fill.get("observed_qty"))
+                dealt = _as_float(entry_fill.get("dealt_qty"))
+                if observed == 0.0 and (dealt is None or dealt == 0.0):
+                    proofs[did] = {
+                        "tier": "T1", "cause": "broker_zero_fill_terminal",
+                        "inst_id": inst_id, "date": date_s,
+                        "broker_order_status": broker_status,
+                    }
+                    continue
+        if attempt == 0 and broker_empty:
+            t2a_by_did[did] = (inst_id, date_s)
+
+    normal_insts = _normal_after_cutoff_insts(set(t2a_by_did.values()),
+                                              telemetry_path=telemetry_path)
+    for did, (inst_id, date_s) in sorted(t2a_by_did.items()):
+        if (inst_id, date_s) in normal_insts:
+            proofs[did] = {
+                "tier": "T2a", "cause": "never_claimed_normal_after_cutoff",
+                "inst_id": inst_id, "date": date_s,
+            }
+    return proofs
+
+
 def _tail_arm_stats(assigned, resolved, unresolved_n):
     nets = [float(r["net"]) for r in resolved]
     sl = [r for r in resolved if (r.get("exit_reason") or "") == "SL_INITIAL"]
@@ -490,6 +752,8 @@ def _tail_arm_stats(assigned, resolved, unresolved_n):
         "resolution_coverage": round(n / len(assigned), 4) if assigned else None,
         "closed_trade_n": sum(r.get("resolved_from") == "closed_trade" for r in resolved),
         "abandoned_n": sum(r.get("resolved_from") == "abandoned" for r in resolved),
+        "terminal_no_trade_n": sum(
+            r.get("resolved_from") == "terminal_no_trade" for r in resolved),
         "net_sum": round(sum(nets), 4),
         "net_per_resolved_assignment": round(statistics.mean(nets), 4) if nets else None,
         "sl_initial_n": len(sl),
@@ -535,16 +799,17 @@ def _assignment_key(row):
     return ("row", id(row), arm)
 
 
-def _resolve_assignment(group, arm, joined, actual_trade_ids):
+def _resolve_assignment(group, arm, joined, actual_trade_ids, terminal_no_trade=None):
     """把一个 assignment 的终态行组解析为单一结局（或 unresolved）+ 完整性旗标。
 
-    优先级（DEB-20261128 §14.6/§15）：
+    优先级（DEB-20261128 §14.6/§15 + RFC-158 §12）：
       1. 实际已平成交 ground truth ⇒ closed_trade（即使终态行含 ABANDONED）；
       2. 仅有未平仓实际成交 ⇒ unresolved（不得先记弃单净 0）；
       3. still_triggers 非 bool ⇒ unresolved + invalid 哨兵（未知不归零）；
-      4. 无成交 + 全 ABANDONED（treatment）⇒ abandoned 净 0；
-      5. 无成交 + 全 CONFIRMED/holdout / 终态冲突 ⇒ unresolved；
-      6. 同键多 decision_id / 多成交命中 ⇒ identity 冲突哨兵 + unresolved。
+      4. 全 CONFIRMED/holdout + RFC-158 §12 T1/T2a 终态未成交证明 ⇒ terminal_no_trade 净 0；
+      5. 无成交 + 全 ABANDONED（treatment）⇒ abandoned 净 0；
+      6. 无成交 + 全 CONFIRMED/holdout / 终态冲突 ⇒ unresolved；
+      7. 同键多 decision_id / 多成交命中 ⇒ identity 冲突哨兵 + unresolved。
     """
     flags = {"duplicate": len(group) > 1,
              "extra_rows": max(0, len(group) - 1),
@@ -581,6 +846,13 @@ def _resolve_assignment(group, arm, joined, actual_trade_ids):
     if flags["terminal_state_invalid"]:
         flags["conflict_unresolved"] = conflict
         return None, flags
+    if (arm in ("treatment", "holdout") and states == {True}
+            and len(dids) == 1 and terminal_no_trade):
+        proof = terminal_no_trade.get(dids[0])
+        if proof and proof.get("tier") in ("T1", "T2a"):
+            return ({"date": date, "net": 0.0, "exit_reason": None,
+                     "resolved_from": "terminal_no_trade",
+                     "proof_tier": proof.get("tier")}, flags)
     if arm == "treatment" and states == {False}:
         return ({"date": date, "net": 0.0, "exit_reason": None,
                  "resolved_from": "abandoned"}, flags)
@@ -588,12 +860,14 @@ def _resolve_assignment(group, arm, joined, actual_trade_ids):
     return None, flags
 
 
-def tail_objective(rows, joined, actual_trade_ids=None):
+def tail_objective(rows, joined, actual_trade_ids=None, terminal_no_trade=None):
     """Compare resolved assignments — 按 (inst_id,arm) 折叠唯一 assignment。
 
     actual_trade_ids = 任意实际 PLAYBOOK_SIM 成交（含 open）的 decision_id 集合；
     None 时回退 joined 键集，保持旧直接调用语义。closed PnL 优先，open trade/非法
     still_triggers 均 unresolved；终态冲突未核清不入 resolved 分母。
+    terminal_no_trade = RFC-158 §12 的 {decision_id: proof} 映射 (T1/T2a); 默认空 ⇒
+    旧语义逐字不变 (无证明的 confirmed_no_trade 仍 unresolved, 不补 0)。
 
     RFC-158 §10.2 预注册口径 = resolved assignment, 非 jsonl 行数。gate 跨线程
     stale-snapshot 孤儿重建竞态 (DEB-20261128 §14.5) 会写重复/冲突终态行 ⇒ 逐行计会
@@ -602,9 +876,11 @@ def tail_objective(rows, joined, actual_trade_ids=None):
     """
     if actual_trade_ids is None:
         actual_trade_ids = set(joined)
+    terminal_no_trade = terminal_no_trade or {}
     arms = {}
     integrity = {}
     unresolved_by_arm = {}
+    terminal_no_trade_tiers = {}
     resolved_by_arm_day = {"treatment": defaultdict(list), "holdout": defaultdict(list)}
     for arm in ("treatment", "holdout"):
         groups = {}
@@ -620,7 +896,8 @@ def tail_objective(rows, joined, actual_trade_ids=None):
                     "terminal_conflict_unresolved_n": 0, "identity_conflict_n": 0,
                     "open_trade_unresolved_n": 0, "terminal_state_invalid_n": 0}
         for group in assigned:
-            item, flags = _resolve_assignment(group, arm, joined, actual_trade_ids)
+            item, flags = _resolve_assignment(
+                group, arm, joined, actual_trade_ids, terminal_no_trade)
             counters["duplicate_assignment_n"] += int(flags["duplicate"])
             counters["duplicate_extra_rows_n"] += flags["extra_rows"]
             counters["terminal_conflict_n"] += int(flags["terminal_conflict"])
@@ -651,6 +928,9 @@ def tail_objective(rows, joined, actual_trade_ids=None):
             resolved.append(item)
             resolved_by_arm_day[arm][item["date"]].append(item)
         arms[arm] = _tail_arm_stats(assigned, resolved, unresolved_n)
+        terminal_no_trade_tiers[arm] = dict(sorted(Counter(
+            r.get("proof_tier") or "UNKNOWN" for r in resolved
+            if r.get("resolved_from") == "terminal_no_trade").items()))
         integrity[arm] = counters
         unresolved_by_arm[arm] = dict(sorted(unresolved_reasons.items()))
 
@@ -761,11 +1041,26 @@ def tail_objective(rows, joined, actual_trade_ids=None):
                 + Counter(unresolved_by_arm["holdout"])
             ).items())),
         },
+        "terminal_no_trade_evidence": {
+            "treatment": terminal_no_trade_tiers.get("treatment", {}),
+            "holdout": terminal_no_trade_tiers.get("holdout", {}),
+            "total": dict(sorted((
+                Counter(terminal_no_trade_tiers.get("treatment", {}))
+                + Counter(terminal_no_trade_tiers.get("holdout", {}))
+            ).items())),
+            "rule": ("RFC-158 §12: only T1 broker zero-fill terminal or T2a "
+                     "attempt=0/PENDING/executed=0/empty broker/no trade/no outbox/"
+                     "strictly-prior settlement ET date + same-day normal "
+                     "[14:00,20:00) ET after_cutoff; T2b/T2c/label-only/unknown stay "
+                     "unresolved; skip_reason/outcome never proof"),
+        },
         "resolution_contract": (
             "resolved assignment (not jsonl rows): dedup by (inst_id,arm); closed PLAYBOOK_SIM "
             "trade by decision_id takes ground-truth priority; any open trade or non-bool "
             "still_triggers = unresolved; treatment all-abandoned with no actual trade = 0 "
-            "realized PnL; confirmed/holdout without closed trade = unresolved; terminal-state "
+            "realized PnL; confirmed/holdout without closed trade = unresolved unless "
+            "RFC-158 §12 T1/T2a terminal-no-trade proof (net 0, resolved_from "
+            "terminal_no_trade); T2b/T2c/label-only/unknown never zero; terminal-state "
             "conflict without closed trade = unresolved + sentinel (never zero, never in "
             "resolved denominator); unresolved rows never converted to zero"),
         "diagnostics_only": ["win_rate", "M1_avoidance", "M2_opp_cost", "M3_direction_gap",
@@ -1064,7 +1359,12 @@ def main():
     # 防止「全 ABANDONED + open trade」在平仓前被错记净 0；不改 RFC-153 loader。
     tail_actual_trade_ids = load_trade_existence_by_decision(
         [r.get("decision_id") for r in tail_rows])
-    tail = tail_objective(tail_rows, tail_joined, tail_actual_trade_ids)
+    # RFC-158 §12: 只接受 T1+T2a 终态未成交证明; T2b/T2c/标签行/未知仍 unresolved。
+    tail_terminal_no_trade = load_terminal_no_trade_proofs(
+        tail_rows, closed_ids=set(tail_joined), existing_ids=tail_actual_trade_ids,
+        as_of_et_date=_settlement_as_of_et_date())
+    tail = tail_objective(tail_rows, tail_joined, tail_actual_trade_ids,
+                          terminal_no_trade=tail_terminal_no_trade)
 
     _m1 = a_t.get("avoidance_rate") is not None and a_t["avoidance_rate"] >= MIN_AVOID
     _m2 = (a_t.get("opp_cost_mean_pct") is not None

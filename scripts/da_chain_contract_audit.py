@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import logging
 import sys
 import json
 import re
@@ -38,6 +39,10 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CKPT_ROOT = ROOT / "data" / "da_checkpoint"
 DEFAULT_DB = ROOT / "data" / "ftseek_us.db"
 DEFAULT_MEMORY_DB = ROOT / "data" / "strategy_memory.db"
+DEFAULT_TRIGGER_LOG = ROOT / "data" / "shadow" / "pullback_limit_shadow.jsonl"
+DEFAULT_CONFIRM_LOG = ROOT / "data" / "shadow" / "entry_confirm_forward.jsonl"
+DEFAULT_TCA_LOG = ROOT / "data" / "shadow" / "execution_tca.jsonl"
+ET = ZoneInfo("America/New_York")
 CURRENT_ERA_START = "2026-07-01"
 
 VALID_DIRS = ("BUY", "SELL_SHORT", "SKIP")
@@ -75,7 +80,7 @@ def compute_rr(direction: Any, entry: Any, sl: Any, tp: Any) -> Optional[float]:
     """方向感知 RR; 几何无效/缺价返回 None. BUY=(tp-entry)/(entry-sl), SHORT=(entry-tp)/(sl-entry)."""
     d = _norm_dir(direction)
     e, s, t = _f(entry), _f(sl), _f(tp)
-    if d not in ("BUY", "SELL_SHORT") or None in (e, s, t):
+    if d not in ("BUY", "SELL_SHORT") or any(v is None or v <= 0 for v in (e, s, t)):
         return None
     if d == "BUY":
         risk, reward = e - s, t - e
@@ -468,7 +473,90 @@ def _read_json(path: Path) -> Optional[Dict[str, Any]]:
         return None
 
 
-def audit_checkpoints(ckpt_dir: Path, trade_date: str) -> Dict[str, Any]:
+_RESEARCH_REPOST = " (与上一交易日同向同价位评级重复, 疑似同一行动重发)"
+
+
+def _archive_time(value):
+    at = _aware_time(value)
+    if at is not None:
+        return at
+    seconds = _epoch_seconds(value)
+    try:
+        return datetime.fromtimestamp(seconds, timezone.utc) if seconds is not None else None
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _raw_research_evidence(raw, symbol, trade_date):
+    collected = raw.get("collected") or {}
+    prompt = raw.get("user_prompt") or ""
+    result = {"status": "unknown_archive_identity", "same_day_references": [],
+              "possible_reposts": [], "exclusions": {}}
+    if (raw.get("symbol"), collected.get("symbol"), raw.get("trade_date")) != (symbol, symbol, trade_date):
+        return result
+    cutoff = _archive_time(collected.get("_timestamp"))
+    saved = _aware_time(raw.get("saved_at"))
+    if cutoff is None or saved is None or cutoff > saved or cutoff.astimezone(ET).date().isoformat() != trade_date:
+        return {**result, "status": "unknown_collection_clock"}
+    sections = re.findall(r"^## 研报 \(共[^\n]*\)\n(.*?)(?=^## |\Z)",
+                          prompt.replace("\r\n", "\n"), re.M | re.S) if isinstance(prompt, str) else []
+    if len(sections) != 1:
+        return {**result, "status": "research_section_missing_or_ambiguous"}
+    items = collected.get("research")
+    if not isinstance(items, list):
+        return {**result, "status": "research_source_unavailable"}
+
+    candidates = defaultdict(dict)
+    exclusions = Counter()
+    for item in items:
+        if not isinstance(item, dict):
+            exclusions["invalid_source_row"] += 1
+            continue
+        published = _archive_time(item.get("publish_time") or item.get("time"))
+        title, url = item.get("title"), item.get("url")
+        source_id = item.get("news_id") or item.get("id")
+        if published is None:
+            exclusions["unknown_publication_time"] += 1
+            continue
+        local = published.astimezone(ET)
+        if local.date().isoformat() != trade_date:
+            exclusions["prior_et_day"] += 1
+            continue
+        label = local.strftime("%m-%d %H:%MET")
+        key = f"  [{label}] {title}"
+        identity = _dedupe_key(item)
+        ref = {"source": "FUTU_RESEARCH", "source_id": source_id, "url": url,
+               "title": title, "published_at": published.isoformat()}
+        candidates[key][(identity, url, ref["published_at"])] = (published, ref)
+
+    visible = set(sections[0].splitlines())
+    resolved = defaultdict(list)
+    for line, matches in candidates.items():
+        plain, marked = line in visible, line + _RESEARCH_REPOST in visible
+        if len(matches) != 1 or (plain and marked):
+            exclusions["ambiguous_rendered_reference"] += 1
+            continue
+        (identity, _, _), (published, ref) = next(iter(matches.items()))
+        if published > cutoff:
+            exclusions["after_collection_start"] += 1
+        elif not ref["title"] or not (ref["source_id"] or ref["url"]):
+            exclusions["incomplete_provenance"] += 1
+        elif not plain and not marked:
+            exclusions["not_rendered_exactly"] += 1
+        else:
+            resolved[identity].append((marked, ref))
+    for matches in resolved.values():
+        if len(matches) != 1:
+            exclusions["conflicting_source_identity"] += len(matches)
+            continue
+        marked, ref = matches[0]
+        result["possible_reposts" if marked else "same_day_references"].append(ref)
+    return {**result, "status": "checked", "collection_started_at": cutoff.isoformat(),
+            "raw_prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+            "exclusions": dict(exclusions)}
+
+
+def audit_checkpoints(ckpt_dir: Path, trade_date: str, *, include_raw_research: bool = False) -> Dict[str, Any]:
     raw_files = sorted(ckpt_dir.glob("*.raw.json"))
     analysis_files = sorted(p for p in ckpt_dir.glob("*.json") if not p.name.endswith(".raw.json"))
 
@@ -476,8 +564,12 @@ def audit_checkpoints(ckpt_dir: Path, trade_date: str) -> Dict[str, Any]:
     sources: Dict[str, Dict[str, Any]] = {}
     visibility: Dict[str, Dict[str, Any]] = {}
     raw_context: Dict[str, Dict[str, Any]] = {}
+    raw_research = {}
     for raw_path in raw_files:
         raw = _read_json(raw_path) or {}
+        if include_raw_research:
+            archive_symbol = raw_path.name.removesuffix(".raw.json")
+            raw_research[archive_symbol] = _raw_research_evidence(raw, archive_symbol, trade_date)
         collected = raw.get("collected") or {}
         symbol = str(raw.get("symbol") or raw_path.name.replace(".raw.json", ""))
         snap = collected.get("snapshot") or {}
@@ -505,9 +597,13 @@ def audit_checkpoints(ckpt_dir: Path, trade_date: str) -> Dict[str, Any]:
         llm = obj.get("_llm_output") or {}
         debate = llm.get("_debate") or {}
         if llm:
+            snapshot = obj.get("snapshot") or {}
             analyses[symbol] = {
                 "decision_id": obj.get("_ic_decision_id") or llm.get("_decision_id"),
                 "direction": llm.get("direction"),
+                "analysis_price": _f(snapshot.get("effective_price")) or _f(snapshot.get("price")),
+                "analysis_started_epoch": obj.get("timestamp"),
+                "recommendation_evidence": obj.get("recommendation_evidence"),
                 "score": llm.get("score"),
                 "plan": llm.get("execution_plan") or {},
                 "gate": obj.get("_signal_gate") or {},
@@ -564,6 +660,7 @@ def audit_checkpoints(ckpt_dir: Path, trade_date: str) -> Dict[str, Any]:
         "debate_states": dict(state_counts),
         "partial_agreed_true": partial_true,
         "analyses": analyses,
+        **({"raw_research": raw_research} if include_raw_research else {}),
     }
 
 
@@ -571,7 +668,7 @@ def _db_ro(path: Path) -> Optional[sqlite3.Connection]:
     if not path.exists():
         return None
     try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
         conn.row_factory = sqlite3.Row
         return conn
     except sqlite3.Error:
@@ -582,6 +679,8 @@ def stage_audit(
     analyses: Dict[str, Dict[str, Any]],
     db_path: Path,
     trade_date: str,
+    *,
+    strict_intent: bool = False,
 ) -> Dict[str, Any]:
     from app.playbook.instruction_attribution import (
         count_sources, resolve_trade_instruction_ids,
@@ -591,9 +690,10 @@ def stage_audit(
     if conn is None:
         return {"status": "db_missing_or_unreadable", "db": str(db_path)}
     try:
+        inst_clock = ", created_at" if strict_intent else ""
         inst_rows = [dict(r) for r in conn.execute(
             "SELECT id, date, symbol, direction, entry_price, stop_loss, take_profit, "
-            "risk_reward, decision_id, execution_state, execution_price, model_used, skip_reason "
+            f"risk_reward, decision_id, execution_state, execution_price, model_used, skip_reason{inst_clock} "
             "FROM playbook_instructions WHERE date=? AND decision_id LIKE 'DA-%' ORDER BY id",
             (trade_date,),
         )]
@@ -604,16 +704,20 @@ def stage_audit(
         by_id = {r["id"]: r for r in inst_rows}
 
         trade_rows = []
+        scope = " AND source_type='PLAYBOOK_SIM'" if strict_intent else ""
+        fill_clock = ", entry_time" if strict_intent else ""
         for r in conn.execute(
             "SELECT id, trade_date, symbol, direction, entry_price, quantity, "
             "realized_pnl, pnl_net, fees_est, fees_source, exit_time, exit_price, exit_reason, "
-            "metadata_json, decision_id FROM trade_records WHERE trade_date=? ORDER BY id",
+            f"metadata_json, decision_id{fill_clock} FROM trade_records WHERE trade_date=?{scope} ORDER BY id",
             (trade_date,),
         ):
             row = dict(r)
             try:
                 row["_meta"] = json.loads(row.get("metadata_json") or "{}")
             except (TypeError, ValueError):
+                row["_meta"] = {}
+            if not isinstance(row["_meta"], dict):
                 row["_meta"] = {}
             trade_rows.append(row)
     finally:
@@ -623,9 +727,18 @@ def stage_audit(
     resolved = resolve_trade_instruction_ids(trade_rows, inst_rows, attribution_sources)
     by_inst: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
     da_sources = []
+    identity_conflicts = 0
     for tr, iid, source in zip(trade_rows, resolved, attribution_sources):
         tr["_attribution_source"] = source
         linked = isinstance(iid, int) and iid in by_id
+        if strict_intent and linked:
+            inst = by_id[iid]
+            if (source == "metadata_stale" or tr["symbol"] != inst["symbol"]
+                    or _norm_dir(tr["direction"]) != _norm_dir(inst["direction"])
+                    or (tr["decision_id"] and tr["decision_id"] != inst["decision_id"])
+                    or tr["_meta"].get("experiment_arm") == "EXT_X1"):
+                identity_conflicts += 1
+                continue
         if linked:
             by_inst[iid].append(tr)
         if linked or str(tr.get("decision_id") or "").startswith("DA-"):
@@ -644,6 +757,7 @@ def stage_audit(
             "tp_rr_at_execution": _f(tp_gate.get("rr_at_execution")),
             "qty": _f(tr.get("quantity")),
             "attribution_source": tr.get("_attribution_source"),
+            **({"entry_time": tr["entry_time"], "exit_time": tr["exit_time"]} if strict_intent else {}),
         }
 
     def outcome_view(fills):
@@ -654,11 +768,26 @@ def stage_audit(
             values = [_f(tr.get(key)) for tr in fills]
             return round(sum(values), 6) if values and all(v is not None for v in values) else None
 
+        net = complete_sum("pnl_net")
+        if strict_intent:
+            from app.review.net_basis import resolve_net_pnl
+
+            values = []
+            for tr in closed:
+                meta = tr["_meta"]
+                canary = meta.get("overnight_gap_budget_canary")
+                exit_telemetry = meta.get("exit_telemetry")
+                combined = (isinstance(exit_telemetry, dict)
+                            and exit_telemetry.get("partial_reductions_combined") is True)
+                uncombined = isinstance(canary, dict) and canary.get("events") and not combined
+                values.append(None if uncombined else resolve_net_pnl(tr))
+            net = (round(sum(values), 6) if values and len(closed) == len(fills)
+                   and all(v is not None for v in values) else None)
         return {
             "fill_count": len(fills), "closed_count": len(closed),
             "open_count": len(fills) - len(closed),
             "realized_pnl": complete_sum("realized_pnl"),
-            "pnl_net": complete_sum("pnl_net"), "fees_est": complete_sum("fees_est"),
+            "pnl_net": net, "fees_est": complete_sum("fees_est"),
             "fees_sources": sorted({str(tr.get("fees_source") or "unknown") for tr in fills}),
             "exit_reasons": sorted({str(tr.get("exit_reason")) for tr in closed}),
             "attribution_sources": sorted({tr.get("_attribution_source") for tr in fills}),
@@ -678,7 +807,7 @@ def stage_audit(
             inst, match = decision_matches[0], "decision_id"
         elif len(decision_matches) > 1:
             match = "ambiguous"
-        else:
+        elif not strict_intent:
             candidates = [r for r in inst_rows if r["symbol"] == symbol]
             candidate_insts = candidates
             if len(candidates) == 1:
@@ -723,10 +852,14 @@ def stage_audit(
                 "tp": _f(inst.get("take_profit")), "rr_db": _f(inst.get("risk_reward")),
                 "state": inst.get("execution_state"), "direction": inst.get("direction"),
                 "skip_reason": inst.get("skip_reason"),
+                **({"created_at": inst["created_at"]} if strict_intent else {}),
             }
             sub["rr"] = compute_rr(inst.get("direction"), sub["entry"], sub["sl"], sub["tp"])
             row["submitted"] = sub
             trades = by_inst.get(int(inst["id"]), [])
+            if strict_intent and _norm_dir(inst["direction"]) != row["analyst_direction"]:
+                identity_conflicts += len(trades)
+                trades = []
             row["fills"] = [fill_view(tr) for tr in trades]
             if trades:
                 row["filled"] = row["fills"][0]
@@ -736,7 +869,7 @@ def stage_audit(
                     if f_entry and sub.get("entry"):
                         fill["entry_gap_pct"] = round((sub["entry"] - f_entry) / f_entry * 100.0, 4)
                 row["entry_gap_pct"] = row["fills"][0].get("entry_gap_pct")
-        elif match == "ambiguous":
+        elif match == "ambiguous" and not strict_intent:
             trade_groups = [(candidate, by_inst.get(int(candidate["id"]), []))
                             for candidate in candidate_insts]
             trade_groups = [(candidate, trades) for candidate, trades in trade_groups if trades]
@@ -787,7 +920,379 @@ def stage_audit(
         "plan_vs_filled_rr_mismatch_gt_0_05": len(rr_mismatch),
         "db_rr_vs_geometry_mismatch_gt_0_05": len(db_rr_mismatch),
         "tp_swallowed": sum(bool(fill.get("tp_swallowed")) for fill in fills),
+        **({"identity_conflicts_excluded": identity_conflicts} if strict_intent else {}),
         "rows": rows,
+    }
+
+
+def _aware_time(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        ts = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return ts if ts.tzinfo is not None else None
+
+
+def _intraday_news(analysis, trade_date):
+    card = analysis.get("recommendation_evidence") or {}
+    events = card.get("event_references") or {}
+    lineage = card.get("claim_lineage") or {}
+    # Raw archives can be overwritten separately; only use the co-archived analysis clock.
+    epoch = _f(analysis.get("analysis_started_epoch"))
+    try:
+        cutoff = datetime.fromtimestamp(epoch, timezone.utc) if epoch and epoch > 0 else None
+        if cutoff and cutoff.astimezone(ET).date().isoformat() != trade_date:
+            cutoff = None
+    except (ValueError, OSError, OverflowError):
+        cutoff = None
+    counts = Counter()
+    stories = defaultdict(list)
+    recent_ids = set()
+    for ref in events.get("references") or []:
+        published = ref.get("published") or {}
+        at = _aware_time(published.get("utc")) if published.get("status") == "PARSED" else None
+        if events.get("visibility_basis") != "OBSERVED_USER_PROMPT" or ref.get("prompt_visible") is not True:
+            counts["not_observed_in_prompt"] += 1
+        elif at is None or cutoff is None:
+            counts["unknown_time"] += 1
+        elif at > cutoff:
+            counts["after_archive_cutoff"] += 1
+        elif at.astimezone(ET).date().isoformat() != trade_date:
+            counts["prior_et_day"] += 1
+        elif not all(ref.get(k) for k in ("evidence_id", "story_id", "source", "title")):
+            counts["incomplete_provenance"] += 1
+        else:
+            recent_ids.add(ref["evidence_id"])
+            stories[ref["story_id"]].append({k: ref.get(k) for k in (
+                "evidence_id", "source", "publisher", "title", "url")} | {"published_at": at.isoformat()})
+    claims = [{k: c.get(k) for k in ("claim_id", "section", "thesis", "link_status", "evidence_ids")}
+              | {"same_day_evidence_ids": (sorted(recent_ids.intersection(c.get("evidence_ids") or []))
+                                          if c.get("link_status") == "EXACT_SOURCE_MATCH" else [])}
+              for c in lineage.get("claims") or []]
+    return {"archive_status": events.get("status", "missing"),
+            "visibility_basis": events.get("visibility_basis"),
+            "analysis_started_at": cutoff.isoformat() if cutoff else None,
+            "same_day_prompt_stories": [{"story_id": key, "references": refs}
+                                        for key, refs in stories.items()],
+            "excluded_references": dict(counts), "claim_link_basis": lineage.get("matching"),
+            "claims": claims}
+
+
+def _sampled_confirmation(row, condition, trade_date):
+    level = _f(condition.get("price_level"))
+    side = condition.get("side")
+    ttl = _f(condition.get("ttl_min"))
+    created = _aware_time((row["submitted"] or {}).get("created_at"))
+    fill_times = [_aware_time(f["entry_time"]) for f in row["fills"]]
+    first_fill = min(fill_times) if fill_times and all(fill_times) else None
+    status, exclusions, samples = "no_structured_level", Counter(), []
+    if level is not None and level > 0 and side in ("above", "below"):
+        status = "unknown_window" if (created is None or ttl is None or ttl <= 0
+                                     or (fill_times and (first_fill is None or first_fill <= created))) else "unknown_no_sample"
+        if status == "unknown_no_sample":
+            for source, quotes in (("trigger", row["triggers"]), ("entry_confirm", row["runtime_confirmations"])):
+                for sample in quotes:
+                    at, quote = _aware_time(sample["at"]), sample["quote"]
+                    if at is None or quote is None or quote <= 0:
+                        exclusions["missing_quote_or_clock"] += 1
+                    elif (at.astimezone(ET).date().isoformat() != trade_date or at < created
+                          or (at - created).total_seconds() / 60 > ttl):
+                        exclusions["outside_instruction_ttl_window"] += 1
+                    elif first_fill is not None and at >= first_fill:
+                        exclusions["at_or_after_first_fill"] += 1
+                    else:
+                        meets = quote >= level if side == "above" else quote <= level
+                        samples.append({"source": source, "at": sample["at"], "quote": quote,
+                                        "level_observed": meets})
+            if samples:
+                status = ("level_observed_in_samples" if any(s["level_observed"] for s in samples)
+                          else "level_not_observed_in_samples")
+    return {"status": status, "level": level, "side": side, "ttl_min": ttl,
+            "window_start": created.isoformat() if created else None,
+            "first_fill_at": first_fill.isoformat() if first_fill else None,
+            "samples": samples, "excluded_samples": dict(exclusions)}
+
+
+def _load_intent_events(log, event_type, matched, trade_date):
+    counts = {"unmatched": 0, "malformed_lines": 0}
+    paths = Counter()
+    with log.open(encoding="utf-8") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                counts["malformed_lines"] += 1
+                continue
+            if not isinstance(event, dict):
+                counts["malformed_lines"] += 1
+                continue
+            if event.get("type") != event_type or event.get("date") != trade_date:
+                continue
+            if not (type(event.get("inst_id")) is int
+                    and isinstance(event.get("decision_id"), str)
+                    and isinstance(event.get("symbol"), str)):
+                counts["malformed_lines"] += 1
+                continue
+            row = matched.get((event["inst_id"], event["decision_id"], event["symbol"]))
+            path = str(event.get("entry_path") or "unknown")
+            if event_type == "trigger":
+                paths[path] += 1
+            event_direction = _norm_dir(event.get("direction"))
+            if row is None or (event_direction and event_direction != row["analyst_direction"]) or (
+                not event_direction and _norm_dir(row["submitted"]["direction"]) == "SKIP"
+            ):
+                counts["unmatched"] += 1
+                continue
+            if event_type == "trigger":
+                row["triggers"].append({"at": event.get("ts"), "path": path,
+                                        "quote": _f(event.get("trigger_price"))})
+            else:
+                row["runtime_confirmations"].append({"at": event.get("ts"), "arm": event.get("arm"),
+                    "status": event.get("status"), "still_triggers": event.get("still_triggers"),
+                    "quote": _f(event.get("px_at_confirm"))})
+    if event_type == "trigger":
+        counts["path_counts_in_source"] = dict(paths)
+    return counts
+
+
+def _adverse_bps(direction: Any, start: Any, end: Any) -> Optional[float]:
+    """方向性不利偏移 bps；LONG 涨/SHORT 跌为正，缺价或非正价返回 None。"""
+    a, b = _f(start), _f(end)
+    if a is None or b is None or a <= 0 or b <= 0:
+        return None
+    normalized = _norm_dir(direction)
+    if normalized not in ("BUY", "SELL_SHORT"):
+        return None
+    sign = 1.0 if normalized == "BUY" else -1.0
+    return round(sign * (b / a - 1.0) * 10000.0, 6)
+
+
+def _load_tca_events(log: Path, matched, trade_date: str):
+    """挂接离散执行 TCA；只证明执行时点，不冒充连续可成交路径。"""
+    counts = {"status": "available", "unmatched": 0, "malformed_lines": 0,
+              "matched_events": 0, "valid_discrete_bid_ask_events": 0}
+    with log.open(encoding="utf-8") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                counts["malformed_lines"] += 1
+                continue
+            if not isinstance(event, dict) or event.get("schema") != "execution_tca_v1":
+                counts["malformed_lines"] += 1
+                continue
+            if event.get("date") != trade_date:
+                continue
+            if not (type(event.get("inst_id")) is int
+                    and isinstance(event.get("decision_id"), str)
+                    and isinstance(event.get("symbol"), str)):
+                counts["malformed_lines"] += 1
+                continue
+            row = matched.get((event["inst_id"], event["decision_id"], event["symbol"]))
+            event_direction = _norm_dir(event.get("direction"))
+            if row is None or (event_direction and event_direction != row["analyst_direction"]):
+                counts["unmatched"] += 1
+                continue
+            bid, ask, mid = (_f(event.get(k)) for k in ("bid", "ask", "mid"))
+            valid_book = (bid is not None and ask is not None and bid > 0
+                          and ask >= bid and event.get("book_is_proxy") is not True
+                          and _aware_time(event.get("ts_et")) is not None)
+            planned = _f(event.get("planned_entry")) or (row.get("plan") or {}).get("entry")
+            effective = _f(event.get("execution_entry")) or _f(event.get("db_entry_price"))
+            fill = _f(event.get("fill_price"))
+            row["execution_tca"].append({
+                "at": event.get("ts_et"), "planned_entry": planned,
+                "db_entry_price": _f(event.get("db_entry_price")),
+                "effective_entry": effective, "bid": bid, "ask": ask, "mid": mid,
+                "fill_price": fill, "valid_discrete_bid_ask": valid_book,
+                "planned_to_effective_bps": _adverse_bps(event_direction, planned, effective),
+                "effective_to_fill_bps": _adverse_bps(event_direction, effective, fill),
+                "mid_to_fill_bps": _adverse_bps(event_direction, mid, fill),
+                "planned_to_fill_bps": _adverse_bps(event_direction, planned, fill),
+                "quote_age_ms": _f(event.get("quote_age_ms")),
+                "spread_bps": _f(event.get("spread_bps")),
+                "executed": event.get("executed"), "success": event.get("success"),
+            })
+            counts["matched_events"] += 1
+            counts["valid_discrete_bid_ask_events"] += int(valid_book)
+    return counts
+
+
+def plan_path_coverage(rows) -> Dict[str, Any]:
+    """DEB-20261222 §16 的 P0 覆盖矩阵，不做经济回放或模拟成交。"""
+    matrix = []
+    reason_counts = Counter()
+    for row in rows:
+        direction = row.get("analyst_direction")
+        archetype = str(row.get("archived_entry_archetype") or "").upper()
+        plan = row.get("plan") or {}
+        sampled = row.get("sampled_plan_confirmation") or {}
+        level, stop, target = _f(sampled.get("level")), _f(plan.get("sl")), _f(plan.get("tp"))
+        cap, ttl = _f(row.get("archived_chase_cap")), _f(sampled.get("ttl_min"))
+        reasons = []
+        expected = ("PULLBACK_LIMIT", "below") if direction == "BUY" else ("FADE_SHORT", "above")
+        if direction not in ("BUY", "SELL_SHORT") or archetype != expected[0]:
+            reasons.append("archetype_direction_out_of_scope")
+        if sampled.get("side") != expected[1]:
+            reasons.append("confirmation_side_missing_or_mismatch")
+        if None in (level, stop, target) or min(level or 0, stop or 0, target or 0) <= 0:
+            reasons.append("incomplete_plan_geometry")
+        elif direction == "BUY" and not stop < level < target:
+            reasons.append("invalid_plan_geometry")
+        elif direction == "SELL_SHORT" and not target < level < stop:
+            reasons.append("invalid_plan_geometry")
+        if cap is None or cap <= 0:
+            reasons.append("missing_chase_cap")
+        elif direction == "BUY" and level is not None and level > cap:
+            reasons.append("level_cap_conflict")
+        elif direction == "SELL_SHORT" and level is not None and level < cap:
+            reasons.append("level_cap_conflict")
+        if ttl is None or ttl <= 0 or not sampled.get("window_start"):
+            reasons.append("unknown_original_ttl_window")
+        eligible = not reasons
+        reasons.extend(["continuous_executable_path_unproven", "complete_minute_reaction_unproven"])
+        for reason in reasons:
+            reason_counts[reason] += 1
+        matrix.append({
+            "instruction_id": row.get("instruction_id"), "decision_id": row.get("decision_id"),
+            "symbol": row.get("symbol"), "direction": direction, "archetype": archetype or None,
+            "structure_eligible": eligible,
+            "structure_exclusions": reasons[:-2],
+            "sampled_touch_status": sampled.get("status"),
+            "discrete_trigger_n": len(row.get("triggers") or []),
+            "discrete_confirmation_n": len(row.get("runtime_confirmations") or []),
+            "discrete_tca_n": len(row.get("execution_tca") or []),
+            "valid_discrete_tca_book_n": sum(bool(t["valid_discrete_bid_ask"])
+                                             for t in row.get("execution_tca") or []),
+            "continuous_executable_path": "UNKNOWN_NOT_PROVEN_FROM_FROZEN_INPUTS",
+            "complete_minute_reaction": "UNKNOWN_NOT_PROVEN_FROM_FROZEN_INPUTS",
+            "paired_outcome": "UNKNOWN_PATH",
+            "would_submit": None, "would_fill": None,
+            "economic_evaluable": False,
+        })
+    return {
+        "schema": "da_plan_path_coverage/v1",
+        "economic_verdict_eligible": False,
+        "instructions": len(matrix),
+        "structure_eligible_n": sum(r["structure_eligible"] for r in matrix),
+        "continuous_executable_path_n": 0,
+        "complete_minute_reaction_n": 0,
+        "economic_evaluable_pairs": 0,
+        "unknown_path_n": len(matrix),
+        "reason_counts": dict(sorted(reason_counts.items())),
+        "rows": matrix,
+        "note": "离散 trigger/confirm/TCA 只作阶段证据；缺连续盘口或完整分钟反应时，未知不补0、不生成A/B配对。",
+    }
+
+
+def intent_report(base, stages, trigger_log: Path, trade_date: str, *,
+                  confirm_log: Path = DEFAULT_CONFIRM_LOG, tca_log: Optional[Path] = None):
+    from statistics import median
+
+    rows = stages.get("rows", [])
+    matched = {(r["instruction_id"], r["decision_id"], r["symbol"]): r
+               for r in rows if r["match"] == "decision_id"
+               and r["analyst_direction"] in ("BUY", "SELL_SHORT")
+               and _norm_dir(r["submitted"]["direction"]) in (r["analyst_direction"], "SKIP")}
+    for row in rows:
+        row["triggers"] = []
+        row["runtime_confirmations"] = []
+        row["execution_tca"] = []
+    trigger_counts = _load_intent_events(trigger_log, "trigger", matched, trade_date)
+    if tca_log is None:
+        tca_counts = {"status": "not_requested"}
+    else:
+        try:
+            tca_counts = _load_tca_events(tca_log, matched, trade_date)
+        except FileNotFoundError:
+            tca_counts = {"status": "missing_log"}
+    try:
+        confirm_counts = {"status": "available", **_load_intent_events(
+            confirm_log, "entry_confirm", matched, trade_date)}
+    except FileNotFoundError:
+        confirm_counts = {"status": "missing_log"}
+    geometry = []
+    for row in rows:
+        analysis = base["analyses"][row["symbol"]]
+        direction = row["analyst_direction"]
+        plan = row["plan"]
+        archived = analysis.get("plan") or {}
+        px = analysis.get("analysis_price")
+        row["analysis_price"] = px
+        row["archived_plan_text"] = archived.get("entry_strategy")
+        row["archived_entry_archetype"] = archived.get("entry_archetype")
+        row["archived_chase_cap"] = _f(archived.get("chase_cap_price"))
+        row["debate"] = base.get("debates", {}).get(row["symbol"])
+        row["intraday_news"] = _intraday_news(analysis, trade_date)
+        condition = archived.get("confirmation")
+        row["sampled_plan_confirmation"] = _sampled_confirmation(
+            row, condition if isinstance(condition, dict) else {}, trade_date)
+        row["analysis_quote_rr_at_original_bounds"] = compute_rr(direction, px, plan["sl"], plan["tp"])
+        for fill in row["fills"]:
+            entry, planned = fill["entry"], plan["entry"]
+            fill_rr = compute_rr(direction, entry, plan["sl"], plan["tp"])
+            fill["rr_at_original_bounds"] = fill_rr
+            fill["rr_change_at_original_bounds"] = (round(fill_rr - plan["rr"], 6)
+                                                    if fill_rr is not None and plan["rr"] is not None else None)
+            fill["adverse_entry_drift_pct_vs_plan"] = (
+                round((entry - planned) / planned * (100 if direction == "BUY" else -100), 6)
+                if entry and entry > 0 and planned and planned > 0 else None)
+        row["instruction_parameters"] = row.pop("submitted")
+        if plan["rr"] is not None and row["analysis_quote_rr_at_original_bounds"] is not None:
+            improvement = (px - plan["entry"]) / px * (1 if direction == "BUY" else -1)
+            geometry.append((plan["rr"], row["analysis_quote_rr_at_original_bounds"], improvement))
+
+    actionable = [r for r in rows if r["analyst_direction"] in ("BUY", "SELL_SHORT")]
+    news = [r["intraday_news"] for r in rows]
+    claims = [c for view in news for c in view["claims"]]
+    fills = [f for r in actionable for f in r["fills"]]
+    path_coverage = plan_path_coverage(actionable)
+    return {
+        "schema": "da_execution_intent/v2", "date": trade_date, "read_only": True,
+        "economic_verdict_eligible": False,
+        "note": "同 ET 日报道不是已验证的新事件；采样价只核对价位，窗口按指令创建时间加归档 TTL，非运行态门；"
+                "指令字段非券商委托证明，固定原边界 RR 仅几何诊断；TCA 是离散执行证据，不是连续盘口。",
+        "units": {"prices": "USD/share", "pnl_net": "USD", "rr": "ratio",
+                  "execution_price_drift": "basis_points_positive_is_adverse",
+                  "median_entry_improvement_pct": "percentage_points_of_analysis_price",
+                  "adverse_entry_drift_pct_vs_plan": "percent_of_planned_entry_positive_is_adverse"},
+        "triggers": trigger_counts,
+        "runtime_confirmation_log": confirm_counts,
+        "execution_tca_log": tca_counts,
+        "plan_path_coverage": path_coverage,
+        "raw_research_evidence": {
+            "basis": "RAW_ARCHIVE_ONLY_NOT_LINKED_TO_DECISION_OR_CLAIMS",
+            "by_symbol": base.get("raw_research", {}),
+        },
+        "intraday_checks": {
+            "cards_with_same_day_prompt_stories": sum(bool(v["same_day_prompt_stories"]) for v in news),
+            "claims": len(claims),
+            "claims_exact_source_match": sum(c["link_status"] == "EXACT_SOURCE_MATCH" for c in claims),
+            "claims_with_same_day_evidence": sum(bool(c["same_day_evidence_ids"]) for c in claims),
+            "sampled_level_actionable_status": dict(Counter(r["sampled_plan_confirmation"]["status"] for r in actionable)),
+            "sampled_level_filled_status": dict(Counter(r["sampled_plan_confirmation"]["status"]
+                                                       for r in actionable if r["fills"])),
+            "ledger_fills": len(fills),
+            "fills_with_adverse_drift": sum((f["adverse_entry_drift_pct_vs_plan"] or 0) > 0 for f in fills),
+            "fills_with_rr_at_original_bounds": sum(f["rr_at_original_bounds"] is not None for f in fills),
+            "fills_with_rr_below_one_at_original_bounds": sum(
+                f["rr_at_original_bounds"] is not None and f["rr_at_original_bounds"] < 1 for f in fills),
+        },
+        "geometry": {
+            "comparable_n": len(geometry),
+            "median_plan_rr": median(g[0] for g in geometry) if geometry else None,
+            "median_analysis_quote_rr": median(g[1] for g in geometry) if geometry else None,
+            "analysis_quote_rr_below_one_n": sum(g[1] < 1 for g in geometry),
+            "planned_price_improvement_n": sum(g[2] > 0 for g in geometry),
+            "median_entry_improvement_pct": median(g[2] for g in geometry) * 100 if geometry else None,
+        },
+        "stages": stages,
     }
 
 
@@ -1167,13 +1672,45 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--memory-db", default=str(DEFAULT_MEMORY_DB))
     ap.add_argument("--json", action="store_true", help="输出完整 JSON")
     ap.add_argument("--out", default=None, help="显式写 JSON 报告路径 (默认不写)")
+    ap.add_argument("--intent-only", action="store_true", help="仅输出严格身份关联的 DA 执行意图 JSON")
+    ap.add_argument("--trigger-log", type=Path, default=DEFAULT_TRIGGER_LOG,
+                    help="--intent-only 使用的入场触发日志")
+    ap.add_argument("--confirm-log", type=Path, default=DEFAULT_CONFIRM_LOG,
+                    help="--intent-only 使用的系统确认日志，缺失时显式标记")
+    ap.add_argument("--tca-log", type=Path, default=DEFAULT_TCA_LOG,
+                    help="--intent-only 使用的离散执行 TCA 日志，缺失时显式标记")
     args = ap.parse_args(argv)
+    if args.intent_only:
+        if args.out:
+            ap.error("--intent-only prints to stdout; redirect it to a local file if needed")
+        try:
+            args.date = date.fromisoformat(args.date).isoformat()
+        except ValueError:
+            logging.exception("DA intent audit invalid --date: %r", args.date)
+            return 2
 
     raw_dir = Path(args.checkpoint_root) / args.date
     if not raw_dir.is_dir():
         print(f"checkpoint dir missing: {raw_dir}")
         return 2
 
+    if args.intent_only:
+        base = audit_checkpoints(raw_dir, args.date, include_raw_research=True)
+        if not base["analyses"]:
+            print(f"no DA analyses in {raw_dir}", file=sys.stderr)
+            return 2
+        try:
+            stages = stage_audit(base["analyses"], Path(args.db), args.date, strict_intent=True)
+            if stages["status"] != "ok":
+                print(stages["status"], file=sys.stderr)
+                return 2
+            report = intent_report(base, stages, args.trigger_log, args.date,
+                                   confirm_log=args.confirm_log, tca_log=args.tca_log)
+        except (OSError, sqlite3.Error) as exc:
+            print(f"DA intent audit unavailable: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
     base = audit_checkpoints(raw_dir, args.date)
     stages = stage_audit(base["analyses"], Path(args.db), args.date)
     memory = memory_audit(Path(args.memory_db), Path(args.db), args.date)

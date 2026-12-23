@@ -89,6 +89,7 @@ def recon_db(tmp_path):
     conn.execute(
         "CREATE TABLE trade_records ("
         "id INTEGER PRIMARY KEY, symbol TEXT, trade_date TEXT, exit_time TEXT, "
+        "direction TEXT, quantity REAL, entry_time TEXT, entry_price REAL, "
         "exit_price REAL, realized_pnl REAL, fees_est REAL, pnl_net REAL, metadata_json TEXT)"
     )
     conn.execute(
@@ -155,6 +156,65 @@ def test_bridge_includes_open_partial_reduction_once(recon_db):
     assert r["realized_net"] == pytest.approx(-455.0)
     assert r["residual"] == pytest.approx(0.0)
     assert r["net_unknown"] == 0
+
+
+def test_multiday_partial_close_uses_carry_in_basis(recon_db):
+    import json
+    _put_trade(recon_db, "US.COIN", f"{SESSION}T12:03:00-04:00", 95.8165,
+               -136.185, 6.4741, -142.6591)
+    metadata = {
+        "exit_gap": {"prev_close": 96.83},
+        "overnight_gap_budget_canary": {"events": [{
+            "date_et": PREV, "qty": 43, "gross_pnl": -143.405, "net_pnl": -147.7361,
+        }]},
+        "exit_telemetry": {"partial_reductions_combined": True},
+    }
+    with sqlite3.connect(str(recon_db)) as conn:
+        conn.execute(
+            "UPDATE trade_records SET direction='SHORT',quantity=62,entry_time=?,"
+            "entry_price=93.62,metadata_json=? WHERE symbol='US.COIN'",
+            (f"{PREV}T09:45:00-04:00", json.dumps(metadata)))
+        # 原合成桥 C=-500；新增 COIN 当日权益归属 +68.21 后，C=-431.79 仍精确闭合。
+        conn.execute("UPDATE capital_state SET current_equity=98568.21 "
+                     "WHERE last_update='2026-08-28T04:00:15.000000'")
+        conn.commit()
+    r = _recon(recon_db)
+    assert r["verdict"] == "ok", r.get("reason")
+    assert r["carry_in_pnl"] == pytest.approx(-204.395)
+    assert r["realized_gross"] == pytest.approx(-231.79)
+    assert r["realized_net"] == pytest.approx(-492.66)  # 生命周期日报净额不被桥口径改写
+    assert r["gross_basis"] == "daily_equity_attribution_with_carry_in"
+    assert r["residual"] == pytest.approx(0.0)
+    line = das._format_equity_recon_line(r)
+    assert "权益归属毛额" in line and "已扣跨日结转" in line
+
+
+def test_multiday_close_without_prev_close_is_not_judgeable(recon_db):
+    _put_trade(recon_db, "US.COIN", f"{SESSION}T12:03:00-04:00", 95.8165,
+               -136.185, 6.4741, -142.6591)
+    with sqlite3.connect(str(recon_db)) as conn:
+        conn.execute(
+            "UPDATE trade_records SET direction='SHORT',quantity=62,entry_time=?,"
+            "entry_price=93.62,metadata_json='{}' WHERE symbol='US.COIN'",
+            (f"{PREV}T09:45:00-04:00",))
+        conn.commit()
+    r = _recon(recon_db)
+    assert r["verdict"] == "not_judgeable"
+    assert "跨日持仓缺昨收结转基准" in r["reason"]
+    assert r["residual"] is None
+
+
+def test_carry_basis_rejects_non_finite_values():
+    row = {
+        "id": 1, "realized_pnl": -10, "entry_time": f"{PREV}T09:45:00-04:00",
+        "entry_price": 100, "quantity": 1, "direction": "LONG",
+        "metadata_json": '{"exit_gap":',
+    }
+    with pytest.raises(ValueError, match="metadata 不可读"):
+        das._daily_equity_gross(row, SESSION)
+    row["metadata_json"] = '{"exit_gap":{"prev_close":1e999}}'
+    with pytest.raises(ValueError, match="昨收结转基准"):
+        das._daily_equity_gross(row, SESSION)
 
 
 def test_bridge_marks_unknown_net_without_using_gross(recon_db):
@@ -246,7 +306,7 @@ def test_missing_capital_state_table_not_judged(tmp_path):
     db = tmp_path / "noflow.db"
     conn = sqlite3.connect(str(db))
     conn.execute("CREATE TABLE trade_records (id INTEGER PRIMARY KEY, symbol TEXT, "
-                 "trade_date TEXT, exit_time TEXT, exit_price REAL, realized_pnl REAL, "
+                 "trade_date TEXT, exit_time TEXT, direction TEXT, quantity REAL, entry_time TEXT, entry_price REAL, exit_price REAL, realized_pnl REAL,"
                  "fees_est REAL, pnl_net REAL, metadata_json TEXT)")
     conn.commit()
     conn.close()
@@ -450,7 +510,7 @@ class TestPrevTradeDateHolidayAware:
         conn = sqlite3.connect(str(db))
         conn.execute(
             "CREATE TABLE trade_records (id INTEGER PRIMARY KEY, symbol TEXT, "
-            "trade_date TEXT, exit_time TEXT, exit_price REAL, realized_pnl REAL, "
+            "trade_date TEXT, exit_time TEXT, direction TEXT, quantity REAL, entry_time TEXT, entry_price REAL, exit_price REAL, realized_pnl REAL,"
             "fees_est REAL, pnl_net REAL, metadata_json TEXT)")
         conn.execute(
             "CREATE TABLE capital_state (id INTEGER PRIMARY KEY, current_equity REAL, "
