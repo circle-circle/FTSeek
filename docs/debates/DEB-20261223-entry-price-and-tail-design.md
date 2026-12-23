@@ -1,6 +1,6 @@
 # DEB-20261223 · 「赢小亏大」尾因诊断与"合理价格入场"再设计（提案待裁）
 
-- 状态: **NEEDS_REVISION（独立复核后）**（2026-12-23，Hermes 起草。**原第0轮为提案待裁、全程只读分析；现以 §12 独立复核及 §13 P0 实施回执为准**）
+- 状态: **P0_EXECUTED / P1–P2 待裁（独立复核 NEEDS_REVISION 已复核回执，见 §14）**（2026-12-23，Hermes 起草。**原第0轮为提案待裁；现以 §12 独立复核、§13 P0 实施回执、§14 复查回执为准**）
 - 数据时点: 2026-12-22 ET 收盘后（`trade_records` 已平仓 & `pnl_net` 非空 & `quantity>0`，
   纪年口径 `trade_date >= '2026-07-01'`，n=1068；last trade 12-22）
 - 关联:
@@ -10,7 +10,7 @@
   - `DEB-20260901` Phase C / `pullback_limit_shadow`（9-21 KILLED，**重启须新预注册**）
   - `DEB-20261222-overnight-gap-stop-3to5.md`（同日：隔夜深亏快平 3→5 已直落）
   - `RFC-225`（隔夜跳空预算减仓 canary）、`RFC-118`（θ 门模拟臂 G1–G6）
-- 一句话结论: **"赢小亏大"不是入场价问题**——亏损尾部集中在过夜（184 笔净 −$8,980）
+- 一句话结论: **"赢小亏大"不是入场价问题**（§12 已收窄为"横截面不解释排序，未证因果为零"）——亏损尾部集中在过夜（184 笔并集净 −$8,980；§12 拆分: 真跨日 144 笔 −$10,009.75，同日≥6h 40 笔 +$1,029.62）
   与入场即逆向的快速止损（`SL_INITIAL` 53 笔、持仓中位 18 分钟、净 −$7,232）；
   「追价」平均成本 $41/笔（276 笔理论 $11.4k）但**与净盈亏相关 r=−0.02**。
   若要沿"合理价格入场"做，唯一合规路径是 PULLBACK_LIMIT-only 计划价限价 + 可达门
@@ -311,3 +311,37 @@ SELECT COUNT(*) n, SUM(pnl_net) net FROM trade_records
 - 完整棘轮其余：except:pass 934>930（干净 HEAD 同 934）、UTC−4 两项 21>20（干净 HEAD 同值），均为工作区既存问题，本批净新增 0、未抬基线；本批新增 W6 已修复并转绿。未跑全仓 pytest。
 - 未改 `entry_confirm_gate.py`、交易配置、订单、仓位、REAL 权限、RFC-225 实臂或 3%→5% 参数；未启动新影子。实现提交 **82e37296a**（16 文件，+2273/−37）已推送 `origin/fix/20261222-chain-review-optimization`，回执见 handoff。
 - **部署回执**：首次重启被自动模式 Stage 2 错误拦截；用户随后明确「允许」后重试成功。**MainPID 1872503、启动冒烟 8/8、NRestarts=0**；AAPL 14 股与 618/618 BOOKED 不变，entry-confirm 仍 OBSERVE，Dashboard 8901 LISTEN，启动错误日志 0。app registry 文案已加载。
+
+---
+
+## 14. 复查回执（Hermes，2026-12-23 15:00 CST，只读复核）
+
+对 §12 独立复核与 §13 P0 实施（commit `82e37296a`、`0d3142e97`）逐条复算，结论：**通过**。
+
+### 14.1 §12 更正项复算（均为只读查询 / 自带脚本复跑）
+
+| §12 更正 | 复算结果 | 判定 |
+|---|---|---|
+| 真跨日 vs 同日≥6h 拆分 | 真跨日 144 / −$10,009.75；同日≥6h 40 / +$1,029.62；并集 184 / −$8,980.13 | 属实 |
+| `SL_INITIAL` 中早紧规则占比 | 53 笔 −$7,231.57；`_tight_sl_killed=true` 26 笔 −$2,993.22 | 属实 |
+| planned 锚覆盖 | tail audit: joined 932 / raw 741 / quality_shadow 276 | 属实 |
+| 大亏 `mfe<0.3%` 基准 | 非大亏 13.4%、全体 17.3%（metadata 口径）、大亏 63~68%（276 子集 19.2% 近似） | 方向属实，原"全体 13%"错误 |
+| v2 12-22 单日 cf_net_sum | `summary.per_day.2026-12-22.cf_net_sum=+10.95`（v1 为 −13.44 = 原引用错件）；全窗 median −5.78 / 158/456 / sign p=1.0 | 属实 |
+| RFC-118 θ=0.25 门 | G4 t=1.53 p=0.13；G5 miskill 0.655；G6 forgone_same_ruler **464.16**；6.3bp/笔 | 属实（非"只欠一门"） |
+| "入场价非主因"措辞 | 接受收窄：横截面 r≈0 不解释盈亏排序，不等于改路径的因果效应为 0 | 接受 |
+
+### 14.2 P0 实施复算
+
+- **变更面**：16 files +2273/−37；唯一 `app/` 改动 `shadow_registry.py` 4 行 `graduation_criteria` 文案（无行为）；`config/`、`entry_confirm_gate.py`、退出/订单/仓位**零改动**；新脚本 `mode=ro` 只读。
+- **尾部审计脚本自跑**：1068 / −$5,020.15；A9+A10 1062 / −$4,355.54；overnight/`sl_initial`/planned 覆盖全对上。
+- **权益桥实调**（`get_us_equity_reconciliation("2026-12-22", session_date="2026-12-22", broker_fetch=(-41.30,…))`）：gross **175.28**、carry-in **−204.395**、residual **−22.22**、within_tolerance=True（旧 +182.17）。
+- **RFC-158 生产件**（10:27 重算）：coverage **95.52%/96.43%**、T1=1 + T2a=28=29、paired_days=28、sample gate ok、verdict **OBSERVE**、总净差 −4.8562、SL 负担降 0.1339、CI 均跨 0 → 未把 INSUFFICIENT 改写为 PASS。
+- **RFC-225 报告自跑**：6 夜/5 日、ΣΔnet −138.5158、95%CI [−68.45, +13.04]、MDE80 41.11、成本 16.9058；未达 ≥30 夜/≥10 日门。
+- **DA 路径覆盖自跑 12-22**：13 指令 / 12 结构完整 / 连续路径 0 / 分钟反应 0 / 经济配对 0。
+- **测试**：6 个改动测试文件 **260 passed**；`tests/test_w456_log_hygiene_ratchet.py` **16 passed**。§13.5 的"联合 358"未整包重跑（既非全仓），未发现失败。
+- **运行态**：systemd active、MainPID **1872503**、NRestarts=0、ActiveEnter **11:11:00 CST**（journal 见 10:09、11:11 两次启动）；12-23 当前日志 ERROR **0**；`open_positions` 仅 `US.AAPL LONG 14 @344.49 / SL 327.27`；`exit_intents 618/618 BOOKED`、`exit_legs 952/952 TERMINAL`。
+
+### 14.3 遗留（未改，待后续）
+
+- `data/reports/daily_alert_summary_2026-12-22.md` 仍为旧权益桥文本 `残差 +$182.17`（未回填；12-23 16:00 ET 起的新报告才走新算法）。**不手动改历史生成物**；是否回填由用户另裁。
+- 其余：无新增错误；本回执不构成对 P1–P2（方案 A/B 卡等）的批准，仍需用户裁决。
