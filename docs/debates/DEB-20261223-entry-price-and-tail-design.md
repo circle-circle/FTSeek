@@ -309,5 +309,5 @@ SELECT COUNT(*) n, SUM(pnl_net) net FROM trade_records
 
 - 联合功能束 **358 passed**（entry-confirm/权益桥/DA/尾部/RFC-225）；RFC-225 单独 71P、DA 43P、权益 78P、尾部 2P 均包含在联合束中。W456 棘轮 **16 passed**。
 - 完整棘轮其余：except:pass 934>930（干净 HEAD 同 934）、UTC−4 两项 21>20（干净 HEAD 同值），均为工作区既存问题，本批净新增 0、未抬基线；本批新增 W6 已修复并转绿。未跑全仓 pytest。
-- 未改 `entry_confirm_gate.py`、交易配置、订单、仓位、REAL 权限、RFC-225 实臂或 3%→5% 参数；未启动新影子、未提交或推送。
+- 未改 `entry_confirm_gate.py`、交易配置、订单、仓位、REAL 权限、RFC-225 实臂或 3%→5% 参数；未启动新影子。实现提交 **82e37296a**（16 文件，+2273/−37）已推送 `origin/fix/20261222-chain-review-optimization`，回执见 handoff。
 - **部署回执**：首次重启被自动模式 Stage 2 错误拦截；用户随后明确「允许」后重试成功。**MainPID 1872503、启动冒烟 8/8、NRestarts=0**；AAPL 14 股与 618/618 BOOKED 不变，entry-confirm 仍 OBSERVE，Dashboard 8901 LISTEN，启动错误日志 0。app registry 文案已加载。

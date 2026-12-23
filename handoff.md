@@ -105,7 +105,7 @@
 - **关键读数**：A9/A10=1062笔/−$4,355.5367（原1068/−$5,020.1467）；六日99方向/93结构完整/120 TCA匹配，但连续路径、完整分钟反应、经济配对均0。12-22权益桥残差+$182.17→−$22.22，日报生命周期净额−$83.02不变。entry-confirm正式重算=T1 1+T2a 28、覆盖95.52%/96.43%、**OBSERVE非PASS**；RFC-225=6夜/5日、MDE80=$41.1149/日、effect<MDE，实臂不动。
 - **凭据**：`scripts/deb20261223_tail_caliber_audit.py`、`daily_alert_summary.py`、`da_chain_contract_audit.py`、`settle_entry_confirm_forward.py`、`overnight_gap_budget_canary_report.py`及对应测试；RFC-158 §12、RFC-225 §9、DEB-20261223 §13与本条。entry-confirm旧件`/tmp/entry-confirm-pre-p0.NNmjG9.json`、官方日志`/tmp/entry-confirm-p0-official.log`；权益/尾部/路径/RFC-225产物路径见DEB §13。
 - **验证**：联合功能束**358 passed**；后续改动面复跑**135 passed**；W456 **16 passed**；`git diff --check`通过。完整棘轮余3红为工作区既存except:pass 934>930（干净HEAD同934）与UTC−4两项21>20（干净HEAD同值），本批diff未新增except:pass、未抬基线。生产latest已正式重算；未跑全仓pytest。
-- **部署回执**：首次重启被自动模式Stage 2错误拦截；用户随后明确「允许」后重试成功。**MainPID1872503、启动冒烟8/8、NRestarts=0**；AAPL14股与618/618 BOOKED不变，entry-confirm仍OBSERVE，Dashboard 8901 LISTEN，启动err0。未跑全仓pytest；未提交/推送。
+- **部署与提交回执**：首次重启被自动模式Stage 2错误拦截；用户随后明确「允许」后重试成功。**MainPID1872503、启动冒烟8/8、NRestarts=0**；AAPL14股与618/618 BOOKED不变，entry-confirm仍OBSERVE，Dashboard 8901 LISTEN，启动err0。实现提交**82e37296a**（16文件，+2273/−37）已推送`origin/fix/20261222-chain-review-optimization`（31c915499..82e37296a）；本回执文档随后单独提交推送。未跑全仓pytest。
 
 ## 2026-12-23 · 【用户「请核查最新的DEB和交易过程和结果，给出你的分析和调整优化方案」】独立复核与优化排序
 
