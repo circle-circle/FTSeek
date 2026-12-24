@@ -344,16 +344,16 @@ def test_successful_run_audits_raw_json_without_leaking_into_latest(
 
 
 @pytest.mark.parametrize("confidence_state", ["missing", "null"])
-def test_invalid_challenger_raw_is_audited_without_publish_or_repay(
+def test_challenger_only_invalid_raw_is_degraded_and_published(
     sandbox, fake_llm, monkeypatch, capsys, confidence_state,
 ):
+    # [RFC-229] 挑战者侧字段错误不再整天零注入: 消毒后发布主分析简报,
+    # 错误降级为 warnings + challenger_degraded, 原始回包仍留档。
     from app.event_stream.market_brief import PROMPT_VERSION
 
     _run(capsys, sandbox, "--execute")
     previous_artifact = _artifact_files(sandbox)[0]
     previous_bytes = previous_artifact.read_bytes()
-    latest_path = sandbox.out / "latest.json"
-    latest_before = latest_path.read_bytes()
     calls = []
     responses = []
 
@@ -381,20 +381,16 @@ def test_invalid_challenger_raw_is_audited_without_publish_or_repay(
         return response
 
     monkeypatch.setattr(shadow, "_resolve_llm_call", lambda: invalid_llm)
-    # New sandbox input creates a new run; the existing successful latest stays put.
     report = _run(capsys, sandbox, "--execute", "--supplemental-limit", "1")
-    assert report["status"] == "ERROR"
-    assert report["reason"] == "brief_validation_failed"
+    assert report["status"] == "OK", report
+    assert report["validation_errors"] == []
+    assert report["warnings"] == ["counter_transmissions[0]:invalid_confidence"]
+    assert report["challenger_degraded"] is True
     assert report["llm_calls"] == len(calls) == 2
-    assert report["validation_errors"] == [
-        "counter_transmissions[0]:invalid_confidence",
-        "oppose_requires_detail_and_evidence",
-    ]
     new_artifacts = [path for path in _artifact_files(sandbox) if path != previous_artifact]
     assert len(new_artifacts) == 1
     failed_path = new_artifacts[0]
-    failed_before = failed_path.read_bytes()
-    artifact = json.loads(failed_before)
+    artifact = json.loads(failed_path.read_text(encoding="utf-8"))
     assert artifact["llm_artifacts"] == {
         "main_raw": responses[0],
         "challenger_raw": responses[1],
@@ -405,19 +401,72 @@ def test_invalid_challenger_raw_is_audited_without_publish_or_repay(
     assert ("confidence" in counter) is (confidence_state == "null")
     if confidence_state == "null":
         assert counter["confidence"] is None
+    # 12-24 形态: 顶层 detail/evidence 缺失, 从 fatal_flaw 继承后通过校验。
     assert "detail" not in raw and "evidence_ids" not in raw
-    assert artifact["brief"]["challenger"]["detail"] == ""
-    assert artifact["brief"]["challenger"]["evidence_ids"] == []
-    assert latest_path.read_bytes() == latest_before
+    assert artifact["brief"]["challenger"]["detail"] == "fixture_grounded_objection"
+    assert artifact["brief"]["challenger"]["evidence_ids"] == ["EV-NVDA-1"]
+    # 不可消费的 counter_transmission 被消毒掉; 主分析照常发布。
+    assert artifact["brief"]["challenger"]["counter_transmissions"] == []
+    assert artifact["brief"]["transmissions"]
+    latest = json.loads((sandbox.out / "latest.json").read_text(encoding="utf-8"))
+    assert latest["brief_id"] == report["brief_id"]
+    assert latest["warnings"] == ["counter_transmissions[0]:invalid_confidence"]
+    assert latest["challenger_degraded"] is True
+    assert previous_artifact.read_bytes() == previous_bytes
 
     repeated = _run(capsys, sandbox, "--execute", "--supplemental-limit", "1")
-    assert repeated["status"] == "ERROR"
-    assert "refusing to overwrite or re-pay" in repeated["error"]
+    assert repeated["status"] == "ALREADY_CURRENT"
     assert len(calls) == 2
-    assert failed_path.read_bytes() == failed_before
-    assert previous_artifact.read_bytes() == previous_bytes
-    assert latest_path.read_bytes() == latest_before
-    assert len(_artifact_files(sandbox)) == 2
+
+
+def test_main_side_invalid_still_fails_closed(sandbox, fake_llm, monkeypatch, capsys):
+    # [RFC-229] 分层边界: 主分析侧接地错误仍整篇 fail-closed (不发布)。
+    def bad_main(system, user, **kwargs):
+        if "挑战者" in system:
+            return {"opposition": "ABSTAIN", "detail": "", "evidence_ids": [],
+                    "fatal_flaw": None, "counter_transmissions": [], "missing_queries": []}
+        return {"transmissions": [{
+            "event_ids": ["invented"], "theme": "x", "sign": "POSITIVE",
+            "horizon": "INTRADAY", "price_in": "UNKNOWN", "invalidation": "n/a",
+            "causal_chain": "n/a", "counter_evidence": "none", "confidence": 0.5,
+            "beneficiary_symbols": [], "loser_symbols": [],
+        }], "unknowns": []}
+
+    monkeypatch.setattr(shadow, "_resolve_llm_call", lambda: bad_main)
+    report = _run(capsys, sandbox, "--execute")
+    assert report["status"] == "ERROR"
+    assert report["reason"] == "brief_validation_failed"
+    assert "transmissions[0]:ungrounded_event:invented" in report["validation_errors"]
+    assert not (sandbox.out / "latest.json").exists()
+
+
+def test_retry_invalid_archives_and_regenerates(sandbox, fake_llm, capsys):
+    # [RFC-229] 默认仍不可变 fail-closed; 显式 --retry-invalid 才归档无效产物后重生成。
+    first = _run(capsys, sandbox, "--execute")
+    assert first["status"] == "OK"
+    artifact = _artifact_files(sandbox)[0]
+    doc = json.loads(artifact.read_text(encoding="utf-8"))
+    doc["brief"]["validation_errors"] = ["synthetic_blocker"]
+    artifact.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    (sandbox.out / "latest.json").unlink()
+    calls_before = len(fake_llm.calls)
+
+    blocked = _run(capsys, sandbox, "--execute")
+    assert blocked["status"] == "ERROR"
+    assert "refusing to overwrite or re-pay" in blocked["error"]
+    assert len(fake_llm.calls) == calls_before
+
+    retried = _run(capsys, sandbox, "--execute", "--retry-invalid")
+    assert retried["status"] == "OK", retried
+    assert len(fake_llm.calls) == calls_before + 2
+    archived = list((sandbox.out / DATE / "invalid").glob("*.invalid.json"))
+    assert len(archived) == 1
+    assert json.loads(archived[0].read_text(encoding="utf-8"))["brief"]["validation_errors"] == [
+        "synthetic_blocker"
+    ]
+    assert _artifact_files(sandbox)[0].exists()
+    latest = json.loads((sandbox.out / "latest.json").read_text(encoding="utf-8"))
+    assert latest["brief_id"] == retried["brief_id"]
 
 
 def test_supplemental_limit_is_capped_at_48(sandbox, fake_llm, capsys):

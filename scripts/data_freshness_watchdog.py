@@ -67,6 +67,12 @@ WATCHLIST = [
     ("data/opportunity_scan_{today}.json",         30, "DA 指令生成 bridge",               True),
     ("data/factor_ic_latest.json",                 50, "因子 IC 回填 (Tue-Sat cron, 周一 gap 49h 为计划内)", True),
     ("data/shadow/llm_universe_scan.jsonl",        30, "UE 宇宙扫描 shadow",               True),
+    # 2026-12-24 [RFC-229]: 共享日内事件简报 (DA_EVENT_CONTEXT_INJECT 注入源) 此前无
+    #   任何新鲜度监控 → 11-24 起 6/22 交易日校验失败整天零注入无人知。cron 每工作日
+    #   06:30 ET 刷新 (host 19:30 CST); watchdog 在 ET 17:25 跑, 成功时 age≈11h,
+    #   失败则保持前一日 age>30h ⇒ 阈值 30h 当日可检出。
+    ("data/shadow/event_intelligence/live/latest.json", 30,
+     "共享事件简报 latest.json (DA EventContext 注入源)", True),
     ("data/shadow/premarket_peer_shadow.jsonl",    30, "盘前 peer shadow",                 True),
     ("data/shadow/exec_gate_audit.jsonl",          30, "执行闸门审计",                     True),
     ("data/shadow/sltp_verify_shadow.jsonl",       30, "止盈止损校验 shadow",             True),

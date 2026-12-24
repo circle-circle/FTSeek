@@ -213,12 +213,16 @@ class EventContextInjection:
         return self.load.injection_hash
 
     def result_fields(self) -> Dict[str, Any]:
+        brief = self.load.brief or {}
         fields = self.load.result_fields()
         fields.update({
             "injected": self.injected,
             "reason": self.reason,
             "event_ids": list(self.event_ids),
             "section_hash": self.section_hash,
+            # [RFC-229] 挑战者侧降级可见性: 简报可带 warnings 发布 (主分析仍有效)。
+            "brief_warnings": list(brief.get("warnings") or []),
+            "challenger_degraded": bool(brief.get("challenger_degraded")),
         })
         return fields
 

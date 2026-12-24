@@ -265,6 +265,21 @@ def test_valid_brief_builds_production_section(tmp_path):
     assert fields["record_only"] is False
 
 
+def test_degraded_challenger_brief_still_injects_and_reports_warnings(tmp_path):
+    # [RFC-229] 挑战者侧降级 (warnings) 不阻断注入, 且元数据可见。
+    doc = _latest_doc(as_of="2026-11-13T13:00:00+00:00")
+    doc["brief"]["warnings"] = ["counter_transmissions[0]:invalid_horizon"]
+    doc["brief"]["challenger_degraded"] = True
+    path = _write_latest(tmp_path, doc)
+    out = injection.build_event_context_injection(
+        COLLECTED, now=NOW, latest_path=path, environ=ENV_ON,
+    )
+    assert out.injected is True
+    fields = out.result_fields()
+    assert fields["brief_warnings"] == ["counter_transmissions[0]:invalid_horizon"]
+    assert fields["challenger_degraded"] is True
+
+
 @requires_llm
 def test_valid_injection_wires_prompt_contracts_and_hash(monkeypatch, tmp_path):
     path = _write_latest(tmp_path, _latest_doc(

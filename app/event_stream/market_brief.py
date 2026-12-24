@@ -324,14 +324,20 @@ def normalize_challenger_payload(value: Any) -> Dict[str, Any]:
         }
     elif fatal:
         normalized_fatal = {"detail": str(fatal), "evidence_ids": []}
+    detail = str(payload.get("detail") or "").strip()
     evidence_ids = _string_list(payload.get("evidence_ids"))
-    if not evidence_ids and normalized_fatal and str(payload.get("detail") or "").strip():
-        # 只继承挑战者已在 fatal_flaw 中给出的同一组证据，不补造 ID；
-        # 后续 validate_challenger 仍会逐 ID 检查其是否属于实际注入 facts。
-        evidence_ids = list(normalized_fatal["evidence_ids"])
+    if normalized_fatal:
+        # [RFC-229] fatal_flaw 是更强的 OPPOSE 形态: 顶层缺 detail / evidence_ids 时
+        # 继承其同名字段 (原实现只在顶层 detail 已存在时才继承 evidence, 恰好在
+        # 缺 detail 的失败形态 12-24 上不生效)。不补造 ID, 后续 validate_challenger
+        # 仍逐 ID 检查其是否属于实际注入 facts。
+        if not detail:
+            detail = normalized_fatal["detail"]
+        if not evidence_ids:
+            evidence_ids = list(normalized_fatal["evidence_ids"])
     return {
         "opposition": str(payload.get("opposition") or "ABSTAIN").upper(),
-        "detail": str(payload.get("detail") or "").strip(),
+        "detail": detail,
         "evidence_ids": evidence_ids,
         "fatal_flaw": normalized_fatal,
         "counter_transmissions": _normalize_transmissions(payload.get("counter_transmissions")),
@@ -401,6 +407,64 @@ def validate_challenger(payload: Dict[str, Any], context: Dict[str, Any]) -> Lis
             if event_id not in valid_ids:
                 errors.append(f"ungrounded_fatal_flaw_event:{event_id}")
     return errors
+
+
+# ── [RFC-229] 挑战者侧降级 (非阻断) ─────────────────────────────────────
+# 病灶 (11-24 起 6/22 交易日整天零注入, 177 张卡): 挑战者输出一个字段形状错误
+# 就让整份共享简报作废 — 即使主分析 transmissions 全有效, 且出错的字段
+# (horizon / 顶层 opposition detail) 根本不被注入消费方读取。
+# 规则: 主分析侧 (transmissions/main_*/事实/时间/接地) 或 LLM 调用失败仍
+# 整篇 fail-closed; 仅挑战者侧错误 → 消毒掉不可接地的挑战者内容, 保留主分析
+# 简报发布, 错误降级为 brief.warnings + challenger_degraded=True。
+_CHALLENGER_ERROR_CODES = frozenset({
+    "invalid_opposition",
+    "oppose_requires_detail_and_evidence",
+    "fatal_flaw_requires_evidence",
+    "challenger_invalid_payload",
+    "challenger_missing_opposition",
+})
+
+
+def _is_challenger_error(error: str) -> bool:
+    text = str(error or "")
+    if text in _CHALLENGER_ERROR_CODES or text.startswith("counter_transmissions["):
+        return True
+    return text.startswith((
+        "ungrounded_challenger_event:",
+        "ungrounded_fatal_flaw_event:",
+        "challenger_call_failed:",
+    ))
+
+
+def _sanitize_challenger_payload(
+    payload: Dict[str, Any], context: Dict[str, Any],
+) -> Dict[str, Any]:
+    """丢弃不能接地的挑战者内容, 使消毒后的 payload 重新通过校验。
+
+    只删不补: 不造 event_id、不改写 detail 文本; 无法接地的 OPPOSE/fatal_flaw
+    降为 ABSTAIN/None (原始挑战者输出仍完整保存在 artifact.llm_artifacts)。
+    """
+    valid_ids = _valid_event_ids(context)
+    kept_transmissions = [
+        item for item in payload["counter_transmissions"]
+        if not validate_transmissions([item], context, prefix="counter_transmissions")
+    ]
+    evidence_ids = [item for item in payload["evidence_ids"] if item in valid_ids]
+    fatal = payload["fatal_flaw"]
+    if fatal:
+        fatal_ids = [item for item in fatal["evidence_ids"] if item in valid_ids]
+        fatal = {"detail": fatal["detail"], "evidence_ids": fatal_ids} if fatal_ids else None
+    opposition = payload["opposition"] if payload["opposition"] in OPPOSITIONS else "ABSTAIN"
+    if opposition == "OPPOSE" and (not payload["detail"] or not evidence_ids):
+        opposition = "ABSTAIN"
+    return {
+        "opposition": opposition,
+        "detail": payload["detail"],
+        "evidence_ids": evidence_ids,
+        "fatal_flaw": fatal,
+        "counter_transmissions": kept_transmissions,
+        "missing_queries": list(payload["missing_queries"]),
+    }
 
 
 def _call_metadata(
@@ -485,6 +549,14 @@ def generate_market_event_brief(
             calls.append(_call_metadata(
                 raw_challenger, role="challenger", model=challenger_model, started=started,
             ))
+    # [RFC-229] 挑战者侧错误不再拖垮整份简报: 仅主分析侧/调用失败阻断发布。
+    warnings: List[str] = []
+    main_errors = [item for item in errors if not _is_challenger_error(item)]
+    challenger_errors = [item for item in errors if _is_challenger_error(item)]
+    if challenger_errors and not main_errors:
+        warnings = sorted(set(challenger_errors))
+        challenger_payload = _sanitize_challenger_payload(challenger_payload, context)
+        errors = []
     unknowns = set(context["unknowns"])
     unknowns.update(main_payload["unknowns"])
     unknowns.update(f"missing_query:{item}" for item in challenger_payload["missing_queries"])
@@ -516,8 +588,10 @@ def generate_market_event_brief(
         "unknowns": sorted(unknowns),
         "selection": context["selection"],
         "source_health": context["source_health"],
-        "degraded": bool(context["degraded"] or errors),
+        "degraded": bool(context["degraded"] or errors or warnings),
         "validation_errors": sorted(set(errors)),
+        "warnings": warnings,
+        "challenger_degraded": bool(warnings),
         "model_calls": calls,
         "llm_calls": len(calls),
         "prompt_version": PROMPT_VERSION,

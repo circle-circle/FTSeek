@@ -278,5 +278,54 @@ def test_string_fatal_flaw_is_preserved_as_unresolved_error():
     brief, _ = generate_market_event_brief(
         build_brief_context(make_snapshot()), llm_call=fake_call,
     )
-    assert brief["arbitration_required"] is True
-    assert "fatal_flaw_requires_evidence" in brief["validation_errors"]
+    # [RFC-229] 挑战者侧错误不再阻断整篇: 不可接地的 fatal_flaw 被消毒为 None,
+    # 原错误保留在 warnings 供审计 (原始输出仍在 llm_artifacts)。
+    assert brief["arbitration_required"] is False
+    assert brief["fatal_flaw"] is None
+    assert brief["warnings"] == ["fatal_flaw_requires_evidence"]
+    assert brief["validation_errors"] == []
+    assert brief["challenger_degraded"] is True
+
+
+def test_challenger_oppose_inherits_missing_detail_and_evidence_from_fatal_flaw():
+    # [RFC-229] 12-24 失败形态: 顶层 detail/evidence 缺失, 内容全写在 fatal_flaw 内。
+    context = build_brief_context(make_snapshot())
+    payload = normalize_challenger_payload({
+        "opposition": "OPPOSE",
+        "fatal_flaw": {"detail": "core premise unconfirmed", "evidence_ids": ["event-1"]},
+        "counter_transmissions": [],
+        "missing_queries": [],
+    })
+    assert payload["detail"] == "core premise unconfirmed"
+    assert payload["evidence_ids"] == ["event-1"]
+    assert validate_challenger(payload, context) == []
+
+
+def test_challenger_only_error_degrades_without_blocking_main_brief():
+    # [RFC-229] 12-23 失败形态: 挑战者 counter_transmission horizon=SWING。
+    challenger = {
+        "opposition": "ABSTAIN", "detail": "", "evidence_ids": [], "fatal_flaw": None,
+        "counter_transmissions": [{
+            "event_ids": ["event-1"], "theme": "swing counter", "sign": "MIXED",
+            "horizon": "SWING", "price_in": "UNKNOWN", "invalidation": "n/a",
+            "causal_chain": "n/a", "counter_evidence": "no known counter-evidence",
+            "confidence": 0.3, "beneficiary_symbols": [], "loser_symbols": [],
+        }],
+        "missing_queries": ["sector prices"],
+    }
+    responses = [valid_main(), challenger]
+
+    def fake_call(system, user, **kwargs):
+        return responses.pop(0)
+
+    brief, artifacts = generate_market_event_brief(
+        build_brief_context(make_snapshot()), llm_call=fake_call,
+    )
+    assert brief["validation_errors"] == []
+    assert brief["warnings"] == ["counter_transmissions[0]:invalid_horizon"]
+    assert brief["challenger_degraded"] is True
+    assert brief["transmissions"][0]["event_ids"] == ["event-1"]
+    assert brief["challenger"]["counter_transmissions"] == []
+    assert brief["degraded"] is True
+    # 原始挑战者输出仍完整留档, 消毒只发生在 brief 视图。
+    assert artifacts["challenger_raw"]["counter_transmissions"][0]["horizon"] == "SWING"

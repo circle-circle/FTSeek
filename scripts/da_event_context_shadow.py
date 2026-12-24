@@ -536,6 +536,8 @@ def _latest_document(
         "supplemental_status": supplemental.get("status"),
         "supplemental_merged_fact_count": supplemental.get("merged_fact_count"),
         "degraded": brief.get("degraded"),
+        "warnings": list(brief.get("warnings") or []),
+        "challenger_degraded": bool(brief.get("challenger_degraded")),
         "brief": brief,
         "writer": "scripts/da_event_context_shadow.py",
         "record_only": True,
@@ -557,6 +559,8 @@ def _summary(doc: Dict[str, Any], *, status: str) -> Dict[str, Any]:
         "fact_count": doc.get("fact_count"),
         "transmission_count": doc.get("transmission_count"),
         "validation_errors": doc.get("validation_errors") or [],
+        "warnings": doc.get("warnings") or [],
+        "challenger_degraded": bool(doc.get("challenger_degraded")),
         "llm_calls": doc.get("llm_calls"),
         "degraded": doc.get("degraded"),
         "check_count": doc.get("check_count"),
@@ -568,6 +572,19 @@ def _summary(doc: Dict[str, Any], *, status: str) -> Dict[str, Any]:
         "excluded_checkpoints": doc.get("excluded_checkpoints") or [],
         "record_only": True,
     }
+
+
+def _archive_invalid_artifact(artifact_path: Path, *, input_hash: str) -> Path:
+    """[RFC-229] 把校验失败的不可变产物移入 <date>/invalid/ 保留审计后再重生成。
+
+    只改路径不改内容; 同名冲突用 UTC 时间戳区分。
+    """
+    invalid_dir = artifact_path.parent / "invalid"
+    invalid_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    target = invalid_dir / f"{input_hash[:16]}-{stamp}.invalid.json"
+    artifact_path.replace(target)
+    return target
 
 
 # ---------------------------------------------------------------------------
@@ -715,16 +732,21 @@ def _run(args: argparse.Namespace) -> Dict[str, Any]:
             )
         errors = validate_brief_record(artifact.get("brief"), date_et=date_et)
         if errors:
-            raise ValueError(
-                "existing run artifact is invalid; refusing to overwrite or re-pay: "
-                f"{errors[:8]}"
+            # [RFC-229] 默认仍不可变 fail-closed (不重付); 显式 --retry-invalid 才
+            # 把无效产物归档到 <date>/invalid/ 后重新生成 (人工恢复入口, 每次最多 2 次 LLM)。
+            if not (args.retry_invalid and args.execute):
+                raise ValueError(
+                    "existing run artifact is invalid; refusing to overwrite or re-pay: "
+                    f"{errors[:8]}"
+                )
+            archived_invalid = _archive_invalid_artifact(artifact_path, input_hash=input_hash)
+        else:
+            doc = _latest_document(
+                artifact, artifact_path=artifact_path,
+                status="ALREADY_CURRENT", checked_at=now, check_count=1,
             )
-        doc = _latest_document(
-            artifact, artifact_path=artifact_path,
-            status="ALREADY_CURRENT", checked_at=now, check_count=1,
-        )
-        atomic_write_json(latest_path, doc)
-        return _summary(doc, status="ALREADY_CURRENT")
+            atomic_write_json(latest_path, doc)
+            return _summary(doc, status="ALREADY_CURRENT")
 
     # 3) 零付费 dry-run：只预览，不落任何文件。
     if not args.execute:
@@ -840,6 +862,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="影子产物目录 (latest.json + <date>/<input_hash>.json)")
     parser.add_argument("--execute", action="store_true",
                         help="真实付费 LLM 调用；缺省为 dry-run (零 LLM/零落盘)")
+    parser.add_argument("--retry-invalid", action="store_true",
+                        help="[RFC-229] 与 --execute 同用时, 若同日同哈希的既有产物校验失败, "
+                             "归档到 <date>/invalid/ 后重新生成 (默认仍 fail-closed 不重付)")
     parser.add_argument("--allow-no-checkpoint", action="store_true",
                         help="Pre-DA 兜底: 当日无 raw checkpoint 时仍用 EventStore 生成 "
                              "(supplemental 关闭, 绝不用前一日 raw)")
