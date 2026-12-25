@@ -237,7 +237,7 @@ venv/bin/python scripts/deb20261210_da_research_age_shadow.py --from 2026-12-10 
 
 ### 7.4 提交、重启与推送回执（2026-12-25 12:34 CST）
 
-- **主仓提交**：`84f9fcfed`（分支`fix/20261225-source-quality-observability`），只含本轮自有源码、测试、两份DEB及handoff；其他Agent WIP未纳入。
+- **主仓提交**：`b2096d47d`（分支`fix/20261225-source-quality-observability`），只含本轮自有源码、测试、两份DEB及handoff；其他Agent WIP未纳入。
 - **仓外DA Skill本地提交**：`afceb6f`（分支`feat/da-pricing-plan-contract-20261217`）。该仓库未配置remote，无法执行远程push。
 - **主仓push**：`git push -u origin fix/20261225-source-quality-observability`被Auto Mode Stage 2分类器拦截，未重试、未换路径绕过；分支仍待放行后推送。
 - **重启前**：CAT/AVGO/PDD三仓未平；`exit_intents=633 BOOKED`、`exit_legs=972 TERMINAL`。其他Agent在途文件时间均早于当时运行进程，未新增夹带其未提交改动。
