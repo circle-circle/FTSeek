@@ -253,6 +253,35 @@ def test_hub_critical_broadcasts_all():
     hub.stop()
 
 
+def test_hub_target_channels_do_not_fallback_to_unrequested_channel():
+    ch1 = MockChannel(name="dingtalk", priority=1, will_succeed=False)
+    ch2 = MockChannel(name="feishu", priority=2, will_succeed=True)
+    hub = _make_hub([ch1, ch2], send_retries=0)
+    msg = PushMessage(title="daily", body="same-version", level=Level.NORMAL)
+
+    assert hub.push(msg, sync=True, target_channels=("dingtalk",)) is False
+    assert len(ch1.sent) == 1
+    assert ch2.sent == [], "指定钉钉失败时不得偷投飞书，否则分通道回执会说谎"
+
+    assert hub.push(msg, sync=True, target_channels=("feishu",)) is True
+    assert len(ch1.sent) == 1
+    assert len(ch2.sent) == 1
+    hub.stop()
+
+
+def test_hub_target_channels_can_broadcast_only_requested_subset():
+    ch1 = MockChannel(name="dingtalk", priority=1)
+    ch2 = MockChannel(name="feishu", priority=2)
+    ch3 = MockChannel(name="other", priority=3)
+    hub = _make_hub([ch1, ch2, ch3], send_retries=0)
+
+    assert hub.push(critical_alert("daily", "v1"), sync=True,
+                    target_channels=("feishu", "other")) is True
+    assert ch1.sent == []
+    assert len(ch2.sent) == 1 and len(ch3.sent) == 1
+    hub.stop()
+
+
 # ─── Aggregator 直接测 ───
 def test_aggregator_summary_includes_pnl():
     flushed = []

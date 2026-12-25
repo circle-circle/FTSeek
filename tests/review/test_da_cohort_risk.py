@@ -42,14 +42,23 @@ def test_da_cohort_risk_separates_realized_net_and_open_mtm(tmp_path, monkeypatc
     assert out["open_trade_count"].value == 2
     assert out["open_gross_mtm"].value == 15.0
     assert out["open_mtm_complete"].value is True
+    assert out["positions"][0]["initial_stop"] is None
     assert out["positions"][0]["effective_stop"] == 95.0
-    assert out["positions"][1]["effective_stop"] == 55.0
+    assert out["positions"][0]["effective_stop_source"] == "observed"
+    assert out["positions"][1]["initial_stop"] == 55.0
+    assert out["positions"][1]["effective_stop"] is None
+    assert out["positions"][1]["effective_stop_source"] == "missing"
 
     monkeypatch.setattr(bundle_builder, "_DAILY_KLINE_CACHE", cache)
     full_md, _ = render_md(build(connection, "2026-11-09"))
     assert "新 DA cohort 常规收盘风险（非 A9）" in full_md
     assert "毛 MTM +$15.00" in full_md
     assert "US.LONG" in full_md
+    assert "初始止损" in full_md and "动态有效止损" in full_md
+    assert "55.0 | N/A" in full_md
+    header = next(line for line in full_md.splitlines() if line.startswith("| 标的 | 方向"))
+    delimiter = full_md.splitlines()[full_md.splitlines().index(header) + 1]
+    assert header.count("|") == delimiter.count("|") == 9
 
 
 def test_da_cohort_risk_keeps_total_unknown_when_exact_close_is_missing(tmp_path):
@@ -89,3 +98,35 @@ def test_da_cohort_risk_uses_early_close_and_timestamped_daily_bars(tmp_path, mo
     full_md, _ = render_md(build(connection, "2026-11-27"))
     assert "13:00 ET 前已平仓" in full_md
     assert "16:00 ET 前已平仓" not in full_md
+
+
+def test_unknown_net_is_na_everywhere_not_zero(tmp_path, monkeypatch):
+    connection = _create_db()
+    _insert(connection, "US.TSLA", "LONG", "DA-TSLA",
+            "2026-11-09T10:45:43-05:00", None, {})
+    connection.execute(
+        "update trade_records set realized_pnl=12.88,fees_est=NULL where symbol='US.TSLA'")
+    cache = _cache(tmp_path)
+    monkeypatch.setattr(bundle_builder, "_DAILY_KLINE_CACHE", cache)
+
+    bundle = build(connection, "2026-11-09")
+    regular = bundle.sections["slices"]["regular"]
+    assert regular["closed_n"].value == 1
+    assert regular["n"].value == 0
+    assert regular["unknown_n"].value == 1
+    assert regular["net"].value is None
+    assert regular["win_rate"].value is None
+    assert bundle.headline["net_pnl"].value is None
+    assert bundle.headline["win_rate"].value is None
+    research = bundle.sections["research_arm"]
+    assert research["core_net_pnl"].value is None
+    assert research["core_win_rate"].value is None
+    assert research["research_net_pnl"].value == 0.0
+    assert research["research_win_rate"].value == 0.0
+
+    full_md, _ = render_md(bundle)
+    assert "| 盘中 | 1 | 0 | 1 | N/A | +$12.88 | N/A | 0 |" in full_md
+    assert "其余（DA+严格臂）：1 笔 / 净 N/A / 胜率 N/A" in full_md
+    assert "| 盘中 | 1 | 0 | 1 | +$0.00" not in full_md
+    assert "其余（DA+严格臂）：1 笔 / 净 +$0.00 / 胜率 0.0%" not in full_md
+    assert "研究臂：0 笔 / 净 +$0.00 / 胜率 0.0%" in full_md

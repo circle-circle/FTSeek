@@ -82,7 +82,10 @@ def _result_metrics(rows: Iterable[Mapping[str, Any]], report_date: str) -> Dict
     measurable_rows = [row for row in ordered_rows if row.get("net") is not None]
     measurable_n = len(measurable_rows)
     unknown_n = sample_n - measurable_n
-    net = round(math.fsum(float(row["net"]) for row in measurable_rows), 2)
+    net = (
+        round(math.fsum(float(row["net"]) for row in measurable_rows), 2)
+        if measurable_n or sample_n == 0 else None
+    )
     gross = round(math.fsum(float(row.get("gross") or 0.0) for row in ordered_rows), 2)
     fees = round(math.fsum(float(row.get("fees_est") or 0.0) for row in ordered_rows), 2)
     wins = sum(1 for row in measurable_rows if float(row["net"]) > 0)
@@ -91,7 +94,10 @@ def _result_metrics(rows: Iterable[Mapping[str, Any]], report_date: str) -> Dict
         for row in measurable_rows
         if row.get("mfe_pct") is not None and float(row.get("mfe_pct") or 0.0) <= 0
     )
-    win_rate = round(wins / measurable_n, 6) if measurable_n else 0.0
+    win_rate = (
+        round(wins / measurable_n, 6) if measurable_n
+        else (0.0 if sample_n == 0 else None)
+    )
     fee_to_gross = round(fees / abs(gross), 6) if gross else 0.0
 
     return {
@@ -132,7 +138,8 @@ def build_slices(
         )
         stage_n = int(values["n"])
         wins = int(values["wins"])
-        win_rate = round(wins / stage_n, 6) if stage_n else 0.0
+        win_rate = round(wins / stage_n, 6) if stage_n else None
+        net = round(float(values["net"]), 2) if stage_n else None
         slices[stage] = {
             "closed_n": _metric(
                 "closed_n", int(values["closed_n"]), int(values["closed_n"]), "count", evidence
@@ -141,7 +148,7 @@ def build_slices(
             "unknown_n": _metric(
                 "unknown_n", int(values["unknown_n"]), int(values["closed_n"]), "count", evidence
             ),
-            "net": _metric("net", round(float(values["net"]), 2), stage_n, "usd", evidence),
+            "net": _metric("net", net, stage_n, "usd", evidence),
             "gross": _metric(
                 "gross",
                 round(math.fsum(float(row.get("gross") or 0.0) for row in stage_rows), 2),
@@ -503,7 +510,7 @@ def build_da_cohort_risk(
             missing_symbols.append(symbol)
         observed_stop = metadata.get("_effective_sl_observed")
         initial_stop = metadata.get("stop_loss")
-        effective_stop = observed_stop if isinstance(observed_stop, (int, float)) else initial_stop
+        dynamic_stop = observed_stop if isinstance(observed_stop, (int, float)) else None
         position_rows.append({
             "symbol": symbol,
             "direction": row.get("direction"),
@@ -512,9 +519,10 @@ def build_da_cohort_risk(
             "close_price": close,
             "quantity": quantity or None,
             "gross_mtm": gross_mtm,
-            "effective_stop": effective_stop,
+            "initial_stop": initial_stop,
+            "effective_stop": dynamic_stop,
             "effective_stop_source": (
-                "observed" if isinstance(observed_stop, (int, float)) else "initial"
+                "observed" if dynamic_stop is not None else "missing"
             ),
         })
     open_complete = not missing_symbols
@@ -619,9 +627,10 @@ def build_research_arm_split(
     )
 
     def _sum(rows_, key):
-        return round(math.fsum(
-            float(row[key]) for row in rows_ if row.get(key) is not None
-        ), 2)
+        values = [float(row[key]) for row in rows_ if row.get(key) is not None]
+        if not values:
+            return 0.0 if not rows_ else None
+        return round(math.fsum(values), 2)
 
     def _measurable(rows_):
         return [row for row in rows_ if row.get("net") is not None]
@@ -631,7 +640,9 @@ def build_research_arm_split(
 
     def _rate(rows_):
         measurable = _measurable(rows_)
-        return round(_wins(measurable) / len(measurable), 6) if measurable else 0.0
+        if measurable:
+            return round(_wins(measurable) / len(measurable), 6)
+        return 0.0 if not rows_ else None
 
     source_text = ", ".join(
         f"{source} {count}" for source, count in sorted(sources.items())

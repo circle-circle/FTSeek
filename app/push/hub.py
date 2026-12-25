@@ -119,7 +119,8 @@ class PushHub:
             f"async={async_mode} workers={async_workers} send_retries={self._send_retries}"
         )
 
-    def push(self, msg: PushMessage, sync: bool = False) -> bool:
+    def push(self, msg: PushMessage, sync: bool = False,
+             target_channels=None) -> bool:
         """主入口. 返回 True = 已处理 (送达或聚合), False = 全部失败.
 
         - dedup: 60s 内同 key 跳过
@@ -127,6 +128,8 @@ class PushHub:
         - 立即: 其他级别 → 按 channel 优先级发送
         - sync=True: 绕过异步与去重/聚合, 同步立即送达并返回真实结果
           (用于关键必达推送, 如盘前指令; 调用方据此决定是否重试)
+        - target_channels: 可选通道名集合，只向这些通道投递；用于按通道记录
+          回执的报告，禁止失败时悄悄改投未请求的通道。缺省保持原路由。
         """
         if is_test_symbol((msg.payload or {}).get("symbol")):
             logger.warning(
@@ -154,10 +157,11 @@ class PushHub:
 
             # R2: 异步 fire-and-forget (主线 0 阻塞), 同步模式仅测试用
             if self._async_mode and self._executor is not None and not sync:
-                self._async_send(msg, dedup_key)
+                self._async_send(msg, dedup_key, target_channels=target_channels)
                 return True
             # DEB-20260903 #110: 同步路径发送成功后才确认占窗 (sync 模式本不走 dedup)
-            return self._send_and_mark(msg, dedup_key if not sync else None)
+            return self._send_and_mark(
+                msg, dedup_key if not sync else None, target_channels=target_channels)
         except Exception as e:
             logger.warning(f"[PushHub·push] 异常: {e}")
             with self._lock:
@@ -220,37 +224,40 @@ class PushHub:
     # ─────────────────────────────────────────────────────────────
     # 内部
     # ─────────────────────────────────────────────────────────────
-    def _async_send(self, msg: PushMessage, dedup_key=None):
+    def _async_send(self, msg: PushMessage, dedup_key=None, target_channels=None):
         """R2 (2026-05-16): 异步提交 send 到线程池, 主线不阻塞"""
         try:
-            self._executor.submit(self._send_and_mark, msg, dedup_key)
+            self._executor.submit(self._send_and_mark, msg, dedup_key, target_channels)
         except Exception as e:
             # executor 关闭后 submit 异常 — 降级同步
             logger.debug(f"[PushHub·async] submit 失败, 降级同步: {e}")
             try:
-                self._send_and_mark(msg, dedup_key)
+                self._send_and_mark(msg, dedup_key, target_channels)
             except Exception:
                 logger.warning("sync fallback send failed", exc_info=True)
 
-    def _send_and_mark(self, msg: PushMessage, dedup_key=None) -> bool:
+    def _send_and_mark(self, msg: PushMessage, dedup_key=None, target_channels=None) -> bool:
         """发送并在成功后确认 dedup 占窗 (DEB-20260903 #110).
 
         失败时不 mark, 使同 key 重试不会被误判为重复.
         """
-        ok = self._immediate_send(msg)
+        ok = self._immediate_send(msg, target_channels=target_channels)
         if ok and dedup_key:
             self._dedup.mark_sent(dedup_key)
         return ok
 
-    def _immediate_send(self, msg: PushMessage) -> bool:
+    def _immediate_send(self, msg: PushMessage, target_channels=None) -> bool:
         """按优先级遍历 channels, 任一成功即停; 全失败时 flag 文件兜底"""
         sent_count = 0
+        requested = set(target_channels) if target_channels is not None else None
         # CRITICAL 走全通道 (主+备同推); 交易类 (成交/平仓) 按 2026-09-18 用户裁决同样全通道
         #   (消除"成交在飞书、平仓在钉钉"的平台盲区); 其余走主 channel 优先.
         broadcast_all = msg.level == Level.CRITICAL or (
             self._broadcast_trade_events
             and msg.category in (Category.TRADE_ENTRY, Category.TRADE_EXIT))
         for ch in self.channels:
+            if requested is not None and ch.name not in requested:
+                continue
             try:
                 if not ch.is_available():
                     continue

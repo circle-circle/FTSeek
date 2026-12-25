@@ -2,6 +2,7 @@ import json
 
 from app.playbook.price_ledger import (
     build_price_ledger,
+    calculate_net_risk_metrics,
     calculate_risk_amount,
     calculate_risk_reward,
 )
@@ -97,3 +98,26 @@ def test_skipped_da_row_infers_direction_from_price_geometry():
 
     assert ledger["planned_risk_reward"] == 2.4
     assert ledger["effective_risk_reward"] == 1.5
+
+
+def test_net_risk_metrics_include_fees_and_realized_r_for_both_directions():
+    for direction, stop, target in (("BUY", 95, 110), ("SELL_SHORT", 105, 90)):
+        metrics = calculate_net_risk_metrics(direction, 100, stop, target, 10, 5, 20)
+        assert metrics["status"] == "OK"
+        assert metrics["planned_net_risk_usd"] == 55
+        assert metrics["planned_net_reward_usd"] == 95
+        assert metrics["planned_net_rr"] == round(95 / 55, 6)
+        assert metrics["realized_r"] == round(20 / 55, 6)
+        assert metrics["units"] == {"risk_reward": "USD", "ratios": "dimensionless"}
+
+
+def test_net_risk_metrics_missing_data_stays_explicit():
+    missing_fees = calculate_net_risk_metrics("BUY", 100, 95, 110, 10, None, 20)
+    assert missing_fees["status"] == "FEES_MISSING_ASSUMED_ZERO"
+    assert missing_fees["planned_net_risk_usd"] == 50
+    invalid = calculate_net_risk_metrics("BUY", 100, 105, 110, 10, 5, 20)
+    assert invalid["status"] == "INVALID_GEOMETRY"
+    assert invalid["planned_net_rr"] is None
+    assert invalid["realized_r"] is None
+    negative_fees = calculate_net_risk_metrics("BUY", 100, 95, 110, 10, -1, 20)
+    assert negative_fees["status"] == "INVALID_FEES"

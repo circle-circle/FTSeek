@@ -31,9 +31,9 @@ def _dict(value: Any) -> Dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def calculate_risk_reward(direction: Any, entry_price: Any, stop_loss: Any,
-                          take_profit: Any) -> Optional[float]:
-    """Return reward/risk only when the three prices have valid directional geometry."""
+def _directional_legs(direction: Any, entry_price: Any, stop_loss: Any,
+                      take_profit: Any) -> Optional[tuple[float, float]]:
+    """Return (risk_per_share, reward_per_share) for valid directional geometry."""
     entry = _positive(entry_price)
     stop = _positive(stop_loss)
     target = _positive(take_profit)
@@ -41,16 +41,19 @@ def calculate_risk_reward(direction: Any, entry_price: Any, stop_loss: Any,
         return None
     normalized = str(direction or "").upper()
     if normalized in {"BUY", "LONG"}:
-        risk = entry - stop
-        reward = target - entry
+        legs = (entry - stop, target - entry)
     elif normalized in {"SELL_SHORT", "SHORT"}:
-        risk = stop - entry
-        reward = entry - target
+        legs = (stop - entry, entry - target)
     else:
         return None
-    if risk <= 0 or reward <= 0:
-        return None
-    return round(reward / risk, 4)
+    return legs if legs[0] > 0 and legs[1] > 0 else None
+
+
+def calculate_risk_reward(direction: Any, entry_price: Any, stop_loss: Any,
+                          take_profit: Any) -> Optional[float]:
+    """Return reward/risk only when the three prices have valid directional geometry."""
+    legs = _directional_legs(direction, entry_price, stop_loss, take_profit)
+    return round(legs[1] / legs[0], 4) if legs else None
 
 
 def calculate_risk_amount(entry_price: Any, stop_loss: Any,
@@ -62,6 +65,42 @@ def calculate_risk_amount(entry_price: Any, stop_loss: Any,
     if entry is None or stop is None or qty is None:
         return None
     return round(abs(entry - stop) * qty, 2)
+
+
+def calculate_net_risk_metrics(
+    direction: Any, entry_price: Any, stop_loss: Any, take_profit: Any,
+    quantity: Any, fees_est: Any, pnl_net: Any = None,
+) -> Dict[str, Any]:
+    """费用后净风险/收益空间与已实现R；缺数显式，不填0冒充有效值。
+
+    单位：risk/reward/pnl 均为USD；planned_net_rr与realized_r为无量纲比值。
+    净风险 = |entry-SL|×qty + fees；净收益空间 = |TP-entry|×qty - fees。
+    """
+    qty = _positive(quantity)
+    legs = _directional_legs(direction, entry_price, stop_loss, take_profit)
+    fees = _number(fees_est)
+    if qty is None or legs is None or (fees is not None and fees < 0):
+        return {
+            "status": "INVALID_GEOMETRY" if legs is None else "INVALID_FEES",
+            "planned_net_risk_usd": None,
+            "planned_net_reward_usd": None,
+            "planned_net_rr": None,
+            "realized_r": None,
+        }
+    gross_risk = legs[0] * qty
+    gross_reward = legs[1] * qty
+    fee_amount = fees if fees is not None else 0.0
+    net_risk = gross_risk + fee_amount
+    net_reward = gross_reward - fee_amount
+    realized = _number(pnl_net)
+    return {
+        "status": "OK" if fees is not None else "FEES_MISSING_ASSUMED_ZERO",
+        "planned_net_risk_usd": round(net_risk, 6),
+        "planned_net_reward_usd": round(net_reward, 6),
+        "planned_net_rr": round(net_reward / net_risk, 6) if net_risk > 0 else None,
+        "realized_r": round(realized / net_risk, 6) if realized is not None and net_risk > 0 else None,
+        "units": {"risk_reward": "USD", "ratios": "dimensionless"},
+    }
 
 
 def _geometry_direction(entry_price: Any, stop_loss: Any,

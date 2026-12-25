@@ -38,7 +38,8 @@ import argparse
 import gzip
 import json
 import sqlite3
-import requests
+import fcntl
+import time
 from pathlib import Path
 from datetime import datetime, timedelta
 from collections import defaultdict
@@ -948,74 +949,35 @@ def build_summary_report(
 
 # ================== 推送 ==================
 
-def push_to_dingtalk(title: str, content: str) -> bool:
-    """推送到钉钉"""
+def _push_to_channel(channel: str, title: str, content: str) -> bool:
+    """经 Push Hub 向指定通道同步投递，失败不得改投另一通道。"""
     try:
-        webhook = os.getenv("DINGTALK_WEBHOOK_URL_US", "") or os.getenv("DINGTALK_WEBHOOK", "")
-        secret = os.getenv("DINGTALK_SECRET_US", "") or os.getenv("DINGTALK_SECRET", "")
-        if not webhook:
-            print("[汇总报告] 钉钉 webhook 未配置")
-            return False
+        from app.push import get_push_hub, PushMessage, Level, Category
+        from app.push.reporting import report_content_sha256
 
-        from app.observability.dingtalk_alert import DingTalkAlerter
-        alerter = DingTalkAlerter(webhook, secret)
-        return alerter.send_alert("INFO", title, content)
+        fingerprint = report_content_sha256(f"{title}\n{content}")
+        message = PushMessage(
+            title=title,
+            body=content,
+            level=Level.NORMAL,
+            category=Category.REVIEW_DAILY,
+            dedup_key=f"daily_alert:{channel}:{fingerprint[:16]}",
+        )
+        return bool(get_push_hub().push(
+            message, sync=True, target_channels=(channel,)))
     except Exception as e:
-        print(f"[汇总报告] 钉钉推送失败: {e}")
+        print(f"[汇总报告] {channel} 推送异常: {type(e).__name__}: {e}")
         return False
+
+
+def push_to_dingtalk(title: str, content: str) -> bool:
+    """推送到钉钉（保留原调用入口，内部统一走 Hub）。"""
+    return _push_to_channel("dingtalk", title, content)
 
 
 def push_to_feishu(title: str, content: str) -> bool:
-    """推送到飞书 (使用 Webhook 方式, 支持 Markdown)"""
-    try:
-        webhook_url = os.getenv("FEISHU_WEBHOOK_URL_US", "")
-        secret = os.getenv("FEISHU_APP_SECRET", "")
-        if not webhook_url:
-            # 回退到 API 方式
-            app_id = os.getenv("FEISHU_APP_ID", "")
-            app_secret = os.getenv("FEISHU_APP_SECRET", "")
-            if not app_id or not app_secret:
-                print("[汇总报告] 飞书配置未加载")
-                return False
-            from app.observability.feishu_alert import FeishuAlerter
-            alerter = FeishuAlerter(app_id, app_secret)
-            return alerter.send_alert("INFO", title, content)
-
-        # Webhook 方式: 构建 Markdown 消息
-        import hashlib
-        import base64
-        import time
-        import hmac as hmac_mod
-        from urllib.parse import quote_plus
-
-        payload = {
-            "msg_type": "interactive",
-            "card": {
-                "header": {
-                    "title": {"tag": "plain_text", "content": title},
-                    "template": "blue"
-                },
-                "elements": [
-                    {
-                        "tag": "markdown",
-                        "content": content
-                    }
-                ]
-            }
-        }
-
-        response = requests.post(webhook_url, json=payload, timeout=10)
-        result = response.json()
-
-        if result.get("code") == 0 or result.get("StatusCode") == 0:
-            print(f"✅ 飞书推送成功：{title}")
-            return True
-        else:
-            print(f"❌ 飞书推送失败：{result}")
-            return False
-    except Exception as e:
-        print(f"[汇总报告] 飞书推送失败: {e}")
-        return False
+    """推送到飞书（保留原调用入口，内部统一走 Hub）。"""
+    return _push_to_channel("feishu", title, content)
 
 
 # ================== 主流程 ==================
@@ -1038,6 +1000,121 @@ def push_report(title: str, content: str, *, dingtalk: bool = True,
     return dt_ok, fs_ok
 
 
+def _delivery_succeeded(value) -> bool:
+    """stale/conflict 都不是本次送达成功，不能打印假绿或返回 0。"""
+    return value is True or value == "already"
+
+
+def _delivery_status_label(value) -> str:
+    if value == "already":
+        return "already"
+    if value in ("stale", "conflict"):
+        return f"⏭️ {value}"
+    return "✅" if _delivery_succeeded(value) else "❌"
+
+
+def _push_report_versioned(title: str, content: str, *, report_date: str,
+                           state_path: Path, dingtalk: bool = True,
+                           feishu: bool = True, snapshot_seq: int = 0,
+                           on_latest=None):
+    """按业务内容版本投递；旧快照不得覆盖新快照，订正关系按通道判定。"""
+    from app.push.reporting import report_content_sha256, versioned_report_text
+    from app.utils.atomic_write import atomic_write_json
+
+    content_sha256 = report_content_sha256(f"{title}\n{content}")
+    snapshot_seq = int(snapshot_seq or time.time_ns())
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = state_path.with_suffix(".lock")
+    with lock_path.open("a+", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            try:
+                state = json.loads(state_path.read_text(encoding="utf-8")) \
+                    if state_path.exists() else {}
+            except (OSError, ValueError):
+                state = {}
+            previous_sha256 = state.get("content_sha256")
+            previous_seq = int(state.get("snapshot_seq") or 0)
+            if previous_seq and snapshot_seq < previous_seq:
+                return "stale", "stale", content_sha256
+            if previous_seq and snapshot_seq == previous_seq and previous_sha256 != content_sha256:
+                return "conflict", "conflict", content_sha256
+
+            # 最近尝试版本与每通道最后成功版本必须分开：失败不能抹掉用户最后看到的内容。
+            previous_delivery = state.get("delivery") or {}
+            last_delivered = dict(state.get("last_delivered") or {})
+            if not last_delivered and previous_sha256:
+                for channel, row in previous_delivery.items():
+                    if (row or {}).get("status") == "sent":
+                        last_delivered[channel] = {
+                            "content_sha256": previous_sha256,
+                            "snapshot_seq": previous_seq,
+                            "pushed_at": row.get("pushed_at"),
+                        }
+            if on_latest is not None:
+                on_latest()
+            delivery = previous_delivery if previous_sha256 == content_sha256 else {}
+            seen_before = dict(last_delivered)
+            results = {}
+            for channel, enabled, sender in (
+                ("dingtalk", dingtalk, push_to_dingtalk),
+                ("feishu", feishu, push_to_feishu),
+            ):
+                if not enabled:
+                    results[channel] = False
+                    continue
+                seen = last_delivered.get(channel) or {}
+                if seen.get("content_sha256") == content_sha256:
+                    results[channel] = "already"
+                    delivery[channel] = {
+                        "status": "sent",
+                        "content_sha256": content_sha256,
+                        "pushed_at": seen.get("pushed_at"),
+                        "last_error": None,
+                        "supersedes_sha256": None,
+                    }
+                    continue
+                channel_supersedes = seen.get("content_sha256") or None
+                versioned_title, versioned_content = versioned_report_text(
+                    title, content, content_sha256, channel_supersedes)
+                ok = bool(sender(versioned_title, versioned_content))
+                results[channel] = ok
+                delivery[channel] = {
+                    "status": "sent" if ok else "failed",
+                    "content_sha256": content_sha256,
+                    "pushed_at": now_et().isoformat(timespec="seconds") if ok else None,
+                    "last_error": None if ok else "channel returned false",
+                    "supersedes_sha256": channel_supersedes,
+                }
+                if ok:
+                    last_delivered[channel] = {
+                        "content_sha256": content_sha256,
+                        "snapshot_seq": snapshot_seq,
+                        "pushed_at": delivery[channel]["pushed_at"],
+                    }
+            superseding = [row for row in seen_before.values()
+                           if row.get("content_sha256") != content_sha256]
+            superseded_by = max(superseding, key=lambda row: int(row.get("snapshot_seq") or 0)) \
+                if superseding else None
+            sent_times = [r.get("pushed_at") for r in last_delivered.values()
+                          if r.get("pushed_at")]
+            atomic_write_json(state_path, {
+                "schema_version": "report_delivery/2",
+                "report_date": report_date,
+                "category": "REVIEW_DAILY",
+                "content_sha256": content_sha256,
+                "snapshot_seq": snapshot_seq,
+                "supersedes_sha256": (
+                    superseded_by.get("content_sha256") if superseded_by else None),
+                "delivery": delivery,
+                "last_delivered": last_delivered,
+                "pushed_at": max(sent_times) if sent_times else None,
+            })
+            return results["dingtalk"], results["feishu"], content_sha256
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
 def main(push_dingtalk: bool = True, push_feishu: bool = True):
     """每日告警汇总报告主入口
 
@@ -1056,6 +1133,7 @@ def main(push_dingtalk: bool = True, push_feishu: bool = True):
     """
 
     # ── 时区统一: ET 交易日期为主, CST 为辅 ──
+    snapshot_seq = time.time_ns()
     cst_now = now_cst()
     cst_date = cst_now.strftime("%Y-%m-%d")  # CST 日历日期 (仅用于文件名)
 
@@ -1101,27 +1179,41 @@ def main(push_dingtalk: bool = True, push_feishu: bool = True):
                                   us_equity_recon=us_equity_recon,
                                   log_coverage=us_cover)
 
-    # 4. 推送 (钉钉 + 飞书; 可逐通道关闭)
-    title = f"📊 FTSeek 每日告警汇总 — {report_date}"
+    # 4. 先保存证据，再按内容版本推送。文件存在不代表已送达，回执独立记录。
+    from app.push.reporting import report_content_sha256
+    from app.utils.atomic_write import atomic_write_text
 
-    dt_ok, fs_ok = push_report(
-        title, report, dingtalk=push_dingtalk, feishu=push_feishu)
-    if push_dingtalk:
-        print(f"  钉钉推送: {'✅' if dt_ok else '❌'}")
-    if push_feishu:
-        print(f"  飞书推送: {'✅' if fs_ok else '❌'}")
-    if not push_dingtalk and not push_feishu:
-        print("  [skip-push] 已关闭脚本内推送 (由调用方交付)")
-
-    # 5. 保存到本地
     output_dir = US_ROOT / "data" / "reports"
     output_dir.mkdir(parents=True, exist_ok=True)
     report_path = output_dir / f"daily_alert_summary_{report_date}.md"
-    with open(str(report_path), "w") as f:
-        f.write(report)
-    print(f"  本地保存: {report_path}")
+    title = f"📊 FTSeek 每日告警汇总 — {report_date}"
+    content_sha256 = report_content_sha256(f"{title}\n{report}")
+    versioned_path = output_dir / (
+        f"daily_alert_summary_{report_date}_{content_sha256[:12]}.md")
+    atomic_write_text(versioned_path, report)
+    print(f"  本地版本证据: {versioned_path}")
+    print(f"  内容版本: {content_sha256[:12]}")
 
-    return dt_ok or fs_ok
+    dt_ok = fs_ok = False
+    if push_dingtalk or push_feishu:
+        dt_ok, fs_ok, _ = _push_report_versioned(
+            title, report,
+            report_date=report_date,
+            state_path=output_dir / f"daily_alert_summary_{report_date}.push.json",
+            dingtalk=push_dingtalk,
+            feishu=push_feishu,
+            snapshot_seq=snapshot_seq,
+            on_latest=lambda: atomic_write_text(report_path, report),
+        )
+    else:
+        atomic_write_text(report_path, report)
+        print("  [skip-push] 已关闭脚本内推送 (由调用方交付)")
+    if push_dingtalk:
+        print(f"  钉钉推送: {_delivery_status_label(dt_ok)}")
+    if push_feishu:
+        print(f"  飞书推送: {_delivery_status_label(fs_ok)}")
+
+    return _delivery_succeeded(dt_ok) or _delivery_succeeded(fs_ok)
 
 
 if __name__ == "__main__":

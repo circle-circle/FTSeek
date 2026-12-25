@@ -1,5 +1,5 @@
 """DA source-quality summary contracts."""
-from scripts.da_chain_contract_audit import source_quality_summary
+from scripts.da_chain_contract_audit import source_quality_summary, summarize_net_risk
 
 
 def _quality(setup, mode, status, *, timestamp="AVAILABLE", fresh=0):
@@ -68,3 +68,31 @@ def test_source_quality_summary_missing_timestamp_and_no_actionable_are_explicit
     assert summary["top_actionable_industry"] is None
     assert summary["top_actionable_industry_share"] is None
     assert summary["totals"]["market_timestamp_missing"] == 1
+
+
+def test_net_risk_summary_reports_median_capture_coverage_and_outliers():
+    fills = [
+        {"pnl_net": 20, "risk_metrics": {
+            "status": "OK", "planned_net_rr": 2.0, "realized_r": 0.5, "planned_net_risk_usd": 40,
+        }},
+        {"pnl_net": -60, "risk_metrics": {
+            "status": "OK", "planned_net_rr": 1.0, "realized_r": -1.5, "planned_net_risk_usd": 40,
+        }},
+        {"pnl_net": 0, "risk_metrics": {"status": "INVALID_GEOMETRY"}},
+        {"pnl_net": 1, "risk_metrics": {
+            "status": "FEES_MISSING_ASSUMED_ZERO", "planned_net_rr": 1.5,
+            "realized_r": 0.1, "planned_net_risk_usd": 20,
+        }},
+    ]
+    summary = summarize_net_risk(fills)
+    assert summary["schema"] == "da_net_risk_summary_v1"
+    assert summary["fills"] == 4
+    assert summary["valid_n"] == 3
+    assert summary["coverage"] == 0.75
+    assert summary["geometry_invalid_n"] == 1
+    assert summary["fees_missing_n"] == 1
+    assert summary["planned_net_rr_median"] == 1.5
+    assert summary["realized_r_median"] == 0.1
+    assert summary["winner_capture_r_median"] == 0.3
+    assert summary["realized_r_lt_minus_1_n"] == 1
+    assert summary["planned_net_risk_usd_sum"] == 100

@@ -369,7 +369,10 @@ def run(workdir: Path, db_path: Path) -> dict:
              patch("app.playbook.thesis_manager_shadow.DEFAULT_PATH",
                    workdir / "data" / "shadow" / "thesis_management_shadow.jsonl"),
              patch("app.playbook.thesis_manager_shadow.FORWARD_PATH",
-                   workdir / "data" / "shadow" / "thesis_management_path.jsonl")]
+                   workdir / "data" / "shadow" / "thesis_management_path.jsonl"),
+             # 2026-12-23 内容版本日报回执与 conftest 缝表双登记，防全链补发写生产。
+             patch("app.core.scheduler_triggers._DAILY_REVIEW_PUSH_STATE",
+                   workdir / "data" / "daily_review_push_state.json")]
     daily_active_pool_module._active_pool_instance = None
     original_pool_init = daily_active_pool_module.DailyActivePool.__init__
 

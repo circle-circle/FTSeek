@@ -13,6 +13,7 @@ import os
 import time
 import threading
 import json
+import fcntl
 from datetime import datetime, date, timedelta
 from pathlib import Path
 from app.utils.timezone import now_et
@@ -36,22 +37,43 @@ _WEEKLY_REVIEW_PUSH_STATE = get_project_root() / "data" / "weekly_review_push_st
 _DAILY_REVIEW_PUSH_STATE = get_project_root() / "data" / "daily_review_push_state.json"
 
 
-def _daily_review_already_sent(report_date: str) -> bool:
-    """业务级日报送达回执；生成哨兵 `.last_daily_review` 不再兼任投递回执。"""
+def _daily_review_receipt(report_date: str) -> dict:
     try:
         state = json.loads(_DAILY_REVIEW_PUSH_STATE.read_text(encoding="utf-8"))
-        return state.get("report_date") == report_date and bool(state.get("pushed_at"))
+        return state if state.get("report_date") == report_date else {}
     except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _daily_review_already_sent(report_date: str, content_sha256: str = None) -> bool:
+    """按日期+内容版本判断送达；旧日期回执仅在首次迁移时作兼容基线。"""
+    state = _daily_review_receipt(report_date)
+    if not state.get("pushed_at"):
         return False
+    if content_sha256 is None:
+        return True
+    previous = state.get("content_sha256")
+    return not previous or previous == content_sha256
 
 
-def _daily_review_mark_sent(report_date: str) -> None:
+def _daily_review_mark_sent(report_date: str, content_sha256: str = None,
+                            snapshot_seq: int = 0) -> None:
     from app.utils.atomic_write import atomic_write_json
 
+    previous = _daily_review_receipt(report_date)
+    previous_sha256 = previous.get("content_sha256")
     atomic_write_json(_DAILY_REVIEW_PUSH_STATE, {
         "report_date": report_date,
         "pushed_at": datetime.now(ET).isoformat(timespec="seconds"),
         "category": "REVIEW_DAILY",
+        "content_sha256": content_sha256 or previous_sha256,
+        "snapshot_seq": int(snapshot_seq or previous.get("snapshot_seq") or time.time_ns()),
+        "supersedes_sha256": (
+            previous_sha256
+            if content_sha256 and previous_sha256 and previous_sha256 != content_sha256
+            else None
+        ),
+        "legacy_receipt_adopted": bool(previous and not previous_sha256 and content_sha256),
     })
 
 
@@ -398,45 +420,89 @@ def check_daily_review(scheduler: 'TradingScheduler'):
         except Exception as _rae:
             logger.debug(f"[Recommendations] 准确率触发异常（不影响主流程）: {_rae}")
 
-        # 生成与投递分离：`.last_daily_review` 只是生成哨兵；独立 pushed_at 回执
+        # 生成与投递分离：`.last_daily_review` 只是生成哨兵；独立内容版本回执
         # 只在同步通道确认成功后写入。发送重试读取已保存 JSON，不重跑模型/教训副作用。
         from pathlib import Path as _RP
+        from app.push.reporting import report_content_sha256
         _review_marker = _RP("data/.last_daily_review")
         _report_date = now_et.date().isoformat()
-        _done = getattr(scheduler, '_last_review_date', None) == now_et.date()
-        if not _done:
-            _done = _daily_review_already_sent(_report_date)
-        if not _done:
+        snapshot_seq = time.time_ns()
+        try:
+            from app.review.daily_review import DailyReviewGenerator
+            generator = DailyReviewGenerator()
             try:
-                from app.review.daily_review import DailyReviewGenerator
-                generator = DailyReviewGenerator()
+                review = generator.get_report(_report_date)
+            except (OSError, ValueError) as load_err:
+                logger.warning(f"[日报] 已存报告读取失败，将重新生成: {load_err}")
+                review = None
+            generated_now = review is None
+            if generated_now:
+                review = generator.generate(_report_date)
+                # 只有生成并保存成功后才写生成哨兵；失败时下轮仍可重试。
                 try:
-                    review = generator.get_report(_report_date)
-                except (OSError, ValueError) as load_err:
-                    logger.warning(f"[日报] 已存报告读取失败，将重新生成: {load_err}")
-                    review = None
-                generated_now = review is None
-                if generated_now:
-                    review = generator.generate(_report_date)
-                    # 只有生成并保存成功后才写生成哨兵；失败时下轮仍可重试。
-                    try:
-                        _review_marker.write_text(_report_date)
-                    except OSError:
-                        logger.warning("[日报] 生成哨兵写入失败", exc_info=True)
-                pushed = _push_review_text(scheduler, _format_daily_review(report=review), "日报")
-                if pushed:
-                    scheduler._last_review_date = now_et.date()
-                    try:
-                        _daily_review_mark_sent(_report_date)
-                    except OSError:
-                        logger.warning("[日报] 送达回执写入失败（重启后可能补发一次）", exc_info=True)
-                    logger.info(f"[日报] 复盘已确认投递：{_report_date}")
-                else:
-                    logger.warning(f"[日报] 投递未确认，保留待重试状态：{_report_date}")
-                # 已存报告的补发只负责投递；后置分析/教训写入仅随新生成执行一次。
-                if not generated_now:
-                    return
-                
+                    _review_marker.write_text(_report_date)
+                except OSError:
+                    logger.warning("[日报] 生成哨兵写入失败", exc_info=True)
+            review_text = _format_daily_review(report=review)
+            content_sha256 = report_content_sha256(review_text)
+            if (getattr(scheduler, '_last_review_date', None) == now_et.date()
+                    and getattr(scheduler, '_last_review_content_sha256', None) == content_sha256):
+                return
+            lock_path = _DAILY_REVIEW_PUSH_STATE.with_suffix(".lock")
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            with lock_path.open("a+", encoding="utf-8") as lock_file:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                try:
+                    # 锁内再查：并发生成只允许较新的快照进入投递。
+                    if (getattr(scheduler, '_last_review_date', None) == now_et.date()
+                            and getattr(scheduler, '_last_review_content_sha256', None) == content_sha256):
+                        return
+                    previous_receipt = _daily_review_receipt(_report_date)
+                    previous_sha256 = previous_receipt.get("content_sha256")
+                    previous_seq = int(previous_receipt.get("snapshot_seq") or 0)
+                    memory_sha256 = getattr(scheduler, '_last_review_content_sha256', None)
+                    memory_seq = int(getattr(scheduler, '_last_review_snapshot_seq', 0) or 0)
+                    if (memory_sha256 and memory_sha256 != content_sha256
+                            and (not previous_sha256 or memory_seq >= previous_seq)):
+                        # 回执写盘失败时，进程内最后成功版本仍是订正关系的真源。
+                        previous_sha256 = memory_sha256
+                        previous_seq = max(previous_seq, memory_seq)
+                    if previous_seq and snapshot_seq < previous_seq:
+                        logger.warning("[日报] 丢弃过旧快照，禁止覆盖新版本: %s < %s",
+                                       snapshot_seq, previous_seq)
+                        return
+                    if previous_seq and snapshot_seq == previous_seq and previous_sha256 != content_sha256:
+                        logger.error("[日报] 同序快照内容冲突，停止自动投递: %s", content_sha256[:12])
+                        return
+                    _done = _daily_review_already_sent(_report_date, content_sha256)
+                    if not _done:
+                        pushed = _push_review_text(
+                            scheduler, review_text, "日报",
+                            content_sha256=content_sha256,
+                            supersedes_sha256=(
+                                previous_sha256 if previous_sha256 != content_sha256 else None),
+                        )
+                    else:
+                        pushed = True
+                    if pushed:
+                        scheduler._last_review_date = now_et.date()
+                        scheduler._last_review_content_sha256 = content_sha256
+                        scheduler._last_review_snapshot_seq = snapshot_seq
+                        if previous_sha256 != content_sha256 or not previous_receipt.get("pushed_at"):
+                            try:
+                                _daily_review_mark_sent(
+                                    _report_date, content_sha256, snapshot_seq=snapshot_seq)
+                            except OSError:
+                                logger.warning("[日报] 送达回执写入失败；进程内版本守卫继续防重", exc_info=True)
+                        logger.info(f"[日报] 复盘已确认投递：{_report_date} / {content_sha256[:12]}")
+                    else:
+                        logger.warning(f"[日报] 投递未确认，保留待重试状态：{_report_date}")
+                finally:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            # 已存报告的补发只负责投递；后置分析/教训写入仅随新生成执行一次。
+            if not generated_now:
+                return
+            if generated_now:
                 # P3 (2026-05-03): Review Orchestrator — 辩论增强复盘 + LLM Issue 注入
                 # 2026-05-05 升级: 移到 run_review_loop 之前, 将 LLM 辩论提取的 Issue 注入 review dict
                 # 使 IssueDetector 能检测 LLM 提取的 Issue, ActionExecutor 能自动修复
@@ -644,8 +710,8 @@ def check_daily_review(scheduler: 'TradingScheduler'):
                 # shadow_trades 表已无数据，Playbook shadow 走独立生命周期
 
 
-            except Exception as e:
-                logger.error(f"[日报] 复盘推送失败：{e}", exc_info=True)
+        except Exception as e:
+            logger.error(f"[日报] 复盘推送失败：{e}", exc_info=True)
 
 
 def _weekly_review_due_window(now_et: datetime):
@@ -1062,16 +1128,25 @@ def _mark_review_hint_pushed(fp: str) -> None:
         logger.warning(f"[ReviewLoop] 次日提示去重状态写失败 (下轮可能重推一次): {e}")
 
 
-def _push_review_text(scheduler, text: str, label: str) -> bool:
-    """复盘报告推送；返回是否已被 Hub 接受或旧通道成功发送，供跨重启幂等记账。"""
+def _push_review_text(scheduler, text: str, label: str,
+                      content_sha256: str = None,
+                      supersedes_sha256: str = None) -> bool:
+    """复盘报告推送；日报可带内容版本，周/月报保持原调用语义。"""
+    rendered_text = text
     try:
         from app.push import get_push_hub, PushMessage, Level, Category
         first_nl = text.find("\n")
         title = text[:first_nl] if first_nl > 0 else text[:60]
         body = text[first_nl + 1:] if first_nl > 0 else ""
+        if content_sha256:
+            from app.push.reporting import versioned_report_text
+            title, body = versioned_report_text(
+                title, body, content_sha256, supersedes_sha256)
+        rendered_text = f"{title}\n{body}"
+        dedup_suffix = f":{content_sha256[:16]}" if content_sha256 else ""
         ok = get_push_hub().push(PushMessage(
             title=title, body=body, level=Level.NORMAL, category=Category.SYSTEM,
-            dedup_key=f"review:{label}:{title}",
+            dedup_key=f"review:{label}:{title}{dedup_suffix}",
         ), sync=True)
         if not ok:
             logger.warning(f"[{label}] PushHub 全通道失败 (已落盘 push_failures.jsonl)")
@@ -1079,7 +1154,7 @@ def _push_review_text(scheduler, text: str, label: str) -> bool:
     except Exception as e:
         logger.warning(f"[{label}] PushHub 异常 ({e}), 退化单通道")
         if scheduler.notifier:
-            return bool(scheduler.notifier.send_text(text))
+            return bool(scheduler.notifier.send_text(rendered_text))
         return False
 
 

@@ -17,6 +17,7 @@
 运行: PYTHONPATH=. ./venv/bin/python scripts/shadow_board.py [--push]
 """
 import argparse
+import fcntl
 import json
 import sqlite3
 import sys
@@ -919,18 +920,34 @@ def main(push=False):
         # 2026-10-16 (巡检 P1-5): episode 级去重 — 同一告警 episode (相同标记行集合)
         # 不逐日重推 (实证: 同一停摆曾连推 8 个交易日); 告警面变化 ⇒ 新指纹照推。
         ep = _episode_fingerprint(msg, reason)
-        if _episode_already_pushed(ep):
-            print(f"\n[push-gate] {reason} — 但告警 episode 与上次推送一致 "
-                  f"(指纹 {ep[:8]}) ⇒ 不重复推送 (状态变即恢复推送)")
-            return
-        print(f"\n[push-gate] {reason}")
-        try:
-            from app.notifier.feishu import send_text
-            send_text(msg)
-            _episode_mark_pushed(ep)
-            print("\n[ok] 飞书已推送")
-        except Exception as e:
-            print(f"\n[warn] 推送失败(不影响看板): {e}")
+        lock_path = _PUSH_STATE.with_suffix(".lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a+", encoding="utf-8") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                # 检查→发送→回执必须在同一把锁内，防止两个 cron 同时重复发。
+                if _episode_already_pushed(ep):
+                    print(f"\n[push-gate] {reason} — 但告警 episode 与上次推送一致 "
+                          f"(指纹 {ep[:8]}) ⇒ 不重复推送 (状态变即恢复推送)")
+                    return
+                print(f"\n[push-gate] {reason}")
+                from app.push import get_push_hub, PushMessage, Level, Category
+                ok = get_push_hub().push(PushMessage(
+                    title="FTSeek-US 影子看板",
+                    body=msg,
+                    level=Level.NORMAL,
+                    category=Category.SHADOW_COMPARE,
+                    dedup_key=f"shadow_board:{ep}",
+                ), sync=True, target_channels=("feishu",))
+                if not ok:
+                    print("\n[warn] 飞书推送未确认；不写送达状态，下一自然轮可补发")
+                    return
+                _episode_mark_pushed(ep)
+                print("\n[ok] 飞书已确认推送")
+            except Exception as e:
+                print(f"\n[warn] 推送异常(不写送达状态): {type(e).__name__}: {e}")
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 def _episode_fingerprint(board_text: str, reason: str) -> str:
@@ -953,10 +970,11 @@ def _episode_already_pushed(fp: str) -> bool:
 
 def _episode_mark_pushed(fp: str) -> None:
     try:
-        _PUSH_STATE.write_text(json.dumps(
-            {"fingerprint": fp,
-             "pushed_at": datetime.now().isoformat(timespec="seconds")},
-            ensure_ascii=False), encoding="utf-8")
+        from app.utils.atomic_write import atomic_write_json
+        atomic_write_json(_PUSH_STATE, {
+            "fingerprint": fp,
+            "pushed_at": datetime.now().isoformat(timespec="seconds"),
+        })
     except Exception as e:
         print(f"[warn] 推送状态写失败 (下轮可能重推一次): {e}")
 

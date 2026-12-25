@@ -311,6 +311,10 @@ _PRODUCTION_DATA_SEAMS = (
     # R5/R7 承接失败影子：出场全链测试不得把 TEST pivot/决策写进正式样本。
     ("app.playbook.thesis_manager_shadow", "DEFAULT_PATH", "path", "thesis_management_shadow.jsonl"),
     ("app.playbook.thesis_manager_shadow", "FORWARD_PATH", "path", "thesis_management_path.jsonl"),
+    # 2026-12-23 (内容版本投递): 主服务日报日期+内容哈希回执及其派生 flock。
+    #   必须重定向，防止测试发送/补发逻辑读写生产投递状态。
+    ("app.core.scheduler_triggers", "_DAILY_REVIEW_PUSH_STATE", "path",
+     "daily_review_push_state.json"),
     # 2026-10-16 (巡检 P1-5): 看板推送 episode 去重状态 — shadow_board 推送侧读写。
     ("scripts.shadow_board", "_PUSH_STATE", "path",
      "shadow_board_push_state.json"),

@@ -122,7 +122,12 @@ def test_small_sample_is_flagged_directional_only():
     assert MIN_N_FOR_READING == 30
 
 
-def test_small_sample_boundary_is_thirty():
+def test_extended_hours_unknown_net_is_na_not_zero():
+    txt = render_stage_section([_row("US.TSLA", "premarket", "做多", "external_close", None)])
+    assert "已平 1 笔 / 可核 0 笔 / 待核 1 笔 / 已知净 N/A / 可核胜率 N/A" in txt
+    assert "已知净 +$0.00" not in txt
+    assert "可核胜率 0%" not in txt
+
     rows29 = [_row(f"A{index}", "premarket", "做多", "test", 1.0) for index in range(29)]
     rows30 = rows29 + [_row("A29", "premarket", "做多", "test", 1.0)]
     assert "样本少" in render_stage_section(rows29)

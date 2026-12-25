@@ -17,10 +17,14 @@ _STAGE_LABEL = {
 
 
 def _money(value: Any) -> str:
+    if value is None:
+        return "N/A"
     return f"-${abs(float(value)):,.2f}" if float(value) < 0 else f"+${float(value):,.2f}"
 
 
 def _ratio(value: Any) -> str:
+    if value is None:
+        return "N/A"
     return f"{float(value) * 100:.1f}%"
 
 
@@ -434,14 +438,20 @@ def render_md(bundle: Bundle, escalated: Optional[Dict[str, Any]] = None) -> Tup
             lines.append(f"- MTM 缺精确日 K：{', '.join(missing)}；总额保持 N/A")
         positions = da_cohort_risk.get("positions") or []
         if positions:
-            lines.extend(["", "| 标的 | 方向 | 入场 | 收盘 | 数量 | 毛 MTM | 有效止损 |", "|---|---|---:|---:|---:|---:|---:|"])
+            lines.extend([
+                "",
+                "| 标的 | 方向 | 入场 | 收盘 | 数量 | 毛 MTM | 初始止损 | 动态有效止损 |",
+                "|" + "|".join(["---"] * 2 + ["---:"] * 6) + "|",
+            ])
             for row in positions:
-                stop = row.get("effective_stop")
+                initial_stop = row.get("initial_stop")
+                dynamic_stop = row.get("effective_stop")
                 lines.append(
                     f"| {row['symbol']} | {row['direction']} | {row.get('entry_price') or 'N/A'} | "
                     f"{row.get('close_price') or 'N/A'} | {row.get('quantity') or 'N/A'} | "
                     f"{_money(row['gross_mtm']) if row.get('gross_mtm') is not None else 'N/A'} | "
-                    f"{stop if stop is not None else 'N/A'} |"
+                    f"{initial_stop if initial_stop is not None else 'N/A'} | "
+                    f"{dynamic_stop if dynamic_stop is not None else 'N/A'} |"
                 )
         lines.append("")
     if shadow_paths and (

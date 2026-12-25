@@ -10,6 +10,7 @@
 
 | 事项 | 下一机械点 | 当前边界 |
 |---|---|---|
+| R0净风险/净RR测量（DEB-20261225-stop-loss） | **已实施并验证52P；12-28自然审计持续验`da_net_risk_summary_v1`** | 复用`price_ledger`与DA审计，未建R账本/止损/regime/熔断层，未改交易/尺寸/SL/REAL/DB字段；12-24净RR中位1.6377、realizedR+0.0278、覆盖2/2、费用缺失1明示；离线935笔读数不变；未重启/提交/push |
 | DA/EXT源头质量与供给可观测性（DEB-20261225-symbol-supply） | **已重启激活：MainPID2118579、启动冒烟8/8；已ff合入origin/main（60c817e05）**；下一ET自然交易日12-28按DEB §7.3五项断言验收 | 187项功能测试通过；棘轮132P/3既存F；主仓b2096d47d与f773bb130已推送origin并ff合入main，仓外afceb6f本地提交，其他WIP未纳入。三仓CAT/AVGO/PDD与633 BOOKED/972 TERMINAL不变、Dashboard 8901 LISTEN、启动err0；未改阈值/交易/REAL；未跑全仓pytest |
 | 推送内容版本与回执一致性（DEB-20261223-push-versioned-delivery） | **报表修复已重启激活：MainPID1994917、启动冒烟8/8**；下一自然报告验证N/A与动态止损展示，GC继续观察 | 联合812P、独立终审No blockers；12-23回放regular/research均N/A、CAT初始/动态两列正确；当前AAPL14/AMZN9/GOOG7/CAT3与623/623 BOOKED不变、Dashboard LISTEN、启动err0；棘轮3F为存量；未改交易/config/REAL |
 | P0 测量/对账实施（DEB-20261223 §13） | **已重启激活：MainPID1872503、启动冒烟8/8**；后续只看自然结算 | 联合358P、后续135P、W456 16P；entry-confirm latest已重算OBSERVE，app registry已加载；AAPL14股与618/618 BOOKED不变、Dashboard 8901 LISTEN、启动err0；交易行为/config/REAL未变 |
@@ -100,6 +101,22 @@
 ## 历史归档指针
 
 - 2026-11-30 及以前流水已原样移至 `docs/archive/handoff-archive-2026-11.md`；本文件只保留现役队列与 2026-12 起流水。
+
+## 2026-12-25 · 【用户「下一步执行…复查全面合理、不要重复矛盾」】R0净风险测量实施与去重复核
+
+- **已落地**：`price_ledger.py`新增费用后`calculate_net_risk_metrics`；DA审计新增`da_net_risk_summary_v1`与逐成交risk_metrics；离线R审计改调同一函数。未建第二套R账本，未改exit_engine、RFC-225、B1、熔断地图、SL/TP/尺寸/REAL，未新增DB字段或净RR硬门。
+- **验证**：`tests/test_playbook_price_ledger.py + test_da_chain_contract_audit.py + test_da_chain_source_quality.py` **52P**；离线935笔及分桶读数与R0设计稿一致。12-24真实审计fills2/valid2/coverage1.0、planned_net_rr中位1.6377、realized_R+0.0278、planned_net_risk=$435.7995、geometry_invalid0、fees_missing1明示。
+- **凭据**：`docs/debates/DEB-20261225-stop-loss-and-net-rr-design.md` §7；`app/playbook/price_ledger.py`、`scripts/da_chain_contract_audit.py`、`scripts/deb20261225_realized_r_audit.py`及对应测试。
+- **部署/下一机械点**：本轮为只读测量，未改生产行为、未重启、未提交或推送；12-28自然审计持续验新块，候选尺寸/失效/退出须另立预注册且不叠加现役实验。
+- **未验证**：自然生产窗与全仓pytest未跑；费用为估算，缺SL/TP不补零，未下单。
+
+## 2026-12-25 · 【用户「下一步做好止损、看重盈亏比…SIM可接受错误」】净RR离线证伪与止损设计
+
+- **结论**：净RR<1硬门无效：全期仅27笔/−$357、12-05后0笔；RR 1.5–2组比1–1.5组更差，禁止单调阈值筛选。SL_INITIAL中位−0.50R说明early-tight已限亏；OVERNIGHT_GAP_STOP中位−1.02R是跳空敞口；SL_TRAIL_LOCK中位赢家仅+0.13R，核心矛盾是计划RR与兑现R不一致，不是再收紧SL。
+- **设计**：新增 `docs/debates/DEB-20261225-stop-loss-and-net-rr-design.md` 与只读 `scripts/deb20261225_realized_r_audit.py`。下一步R0先统一planned_net_risk/reward/net_rr/realized_r并接现有metadata/日结，按stop_distance/slippage/fees/gap_loss与setup/current cohort分解；失效契约按EVENT/TECHNICAL，未定义则UNKNOWN。现役RFC-225/entry-confirm/3→5先结算，一次一变量，未过离线门不接SIM实臂。
+- **凭据**：A10 n1074，可算执行净RR n935；净风险=|entry−SL|×qty+fees，realized_R=pnl_net/净风险；SQLite mode=ro。
+- **验证**：`PYTHONDONTWRITEBYTECODE=1 venv/bin/python -I scripts/deb20261225_realized_r_audit.py` 已复跑；净RR≥1子集全期仍−$3,575.7，不支持过滤。
+- **未验证**：费用为估算、缺SL/TP不补零；无新规则前向证据，未改生产/config/env/DB、未重启/下单/提交或推送。
 
 ## 2026-12-25 · 【用户「按照建议执行调整优化…不要反复出现同类缺失」】源头质量与可观测性实施回执
 
