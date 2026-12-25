@@ -329,3 +329,23 @@ def test_challenger_only_error_degrades_without_blocking_main_brief():
     assert brief["degraded"] is True
     # 原始挑战者输出仍完整留档, 消毒只发生在 brief 视图。
     assert artifacts["challenger_raw"]["counter_transmissions"][0]["horizon"] == "SWING"
+
+
+def test_challenger_call_failure_degrades_to_main_brief_not_silent_success():
+    # [RFC-229] 主分析有效而挑战者调用失败：保留主分析，错误必须显式可见。
+    responses = [valid_main(), {"_error": "timeout"}]
+
+    def fake_call(system, user, **kwargs):
+        return responses.pop(0)
+
+    brief, artifacts = generate_market_event_brief(
+        build_brief_context(make_snapshot()), llm_call=fake_call,
+    )
+    assert brief["llm_calls"] == 2
+    assert brief["validation_errors"] == []
+    assert "challenger_call_failed:timeout" in brief["warnings"]
+    assert brief["challenger_degraded"] is True
+    assert brief["degraded"] is True
+    assert brief["transmissions"][0]["event_ids"] == ["event-1"]
+    assert brief["challenger"]["opposition"] == "ABSTAIN"
+    assert artifacts["challenger_raw"]["_error"] == "timeout"

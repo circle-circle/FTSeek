@@ -158,9 +158,15 @@ def test_synthesize_reads_flag_from_env_file(monkeypatch, tmp_path):
     env_file = _write_env_file(tmp_path, "1")
     monkeypatch.setattr(L.config, "FTSEEK_ENV", str(env_file))
     monkeypatch.setattr(injection, "DEFAULT_ENV_FILE", env_file)
+    future_valid_until = datetime.now(timezone.utc) + timedelta(hours=2)
     path = _write_latest(tmp_path, _latest_doc(
-        as_of=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()))
+        as_of=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),
+        valid_until=future_valid_until.isoformat()))
     monkeypatch.setattr(injection, "DEFAULT_LATEST_PATH", path)
+    monkeypatch.setattr(
+        injection, "valid_until_et",
+        lambda now=None: future_valid_until.isoformat(),
+    )
 
     captured = {}
     monkeypatch.setattr(L, "_format_data_for_prompt", lambda c: "BASE_DATA\n")
@@ -282,9 +288,15 @@ def test_degraded_challenger_brief_still_injects_and_reports_warnings(tmp_path):
 
 @requires_llm
 def test_valid_injection_wires_prompt_contracts_and_hash(monkeypatch, tmp_path):
+    future_valid_until = datetime.now(timezone.utc) + timedelta(hours=2)
     path = _write_latest(tmp_path, _latest_doc(
-        as_of=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()))
+        as_of=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),
+        valid_until=future_valid_until.isoformat()))
     monkeypatch.setattr(injection, "DEFAULT_LATEST_PATH", path)
+    monkeypatch.setattr(
+        injection, "valid_until_et",
+        lambda now=None: future_valid_until.isoformat(),
+    )
     monkeypatch.setenv("DA_EVENT_CONTEXT_INJECT", "1")
     captured = {}
     challenger_calls = []
@@ -482,9 +494,15 @@ def test_checkpoint_policy_invalidates_old_baseline(monkeypatch, tmp_path):
     monkeypatch.setenv("DA_EVENT_CONTEXT_INJECT", "0")
     off_policy = P._ckpt_policy_version()
 
+    future_valid_until = datetime.now(timezone.utc) + timedelta(hours=2)
     path = _write_latest(tmp_path, _latest_doc(
-        as_of=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()))
+        as_of=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),
+        valid_until=future_valid_until.isoformat()))
     monkeypatch.setattr(injection, "DEFAULT_LATEST_PATH", path)
+    monkeypatch.setattr(
+        injection, "valid_until_et",
+        lambda now=None: future_valid_until.isoformat(),
+    )
     monkeypatch.setenv("DA_EVENT_CONTEXT_INJECT", "1")
     on_policy = P._ckpt_policy_version()
     assert on_policy != off_policy

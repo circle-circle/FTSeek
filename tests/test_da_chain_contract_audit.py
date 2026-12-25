@@ -136,6 +136,16 @@ def test_compare_memory_flags_pseudo_window_gross_net_and_old_era():
     assert r["gross_vs_net_mismatch_groups"] == 1
     assert r["old_era_rows"] == 2
     assert r["true_window_n_sum"] == 1
+    assert r["production_rolling_window"]["n_trades"] == 1
+    assert r["production_rolling_window"]["by_exit"]["SL_TRAIL_LOCK"] == {"n": 1, "net": 90.0}
+
+    r["status"] = "ok"
+    findings = M.summarize({}, {}, {}, r)
+    assert not any(f["area"] in ("memory_window", "memory_net", "memory_era") for f in findings)
+    legacy = [f for f in findings if f["area"] == "legacy_pattern_cache"]
+    assert len(legacy) == 1
+    assert legacy[0]["severity"] == "info"
+    assert "生产prompt已绕开" in legacy[0]["message"]
 
 
 def test_checkpoint_audit_preserves_model_prompt_and_as_of_lineage(tmp_path):

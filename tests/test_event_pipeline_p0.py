@@ -9,15 +9,16 @@ from app.catalyst.event_classifier import KEYWORD_EVENT_MAP, CatalystClassifier
 from app.news_v2.models import NewsUrgency, UnifiedNewsItemV2
 
 
-def _news(title: str) -> UnifiedNewsItemV2:
+def _news(title: str, content: str = "", related_stocks=None) -> UnifiedNewsItemV2:
     return UnifiedNewsItemV2(
         id=f"test-{abs(hash(title))}",
         title=title,
-        content="",
+        content=content,
         source="test",
         source_name="test",
         timestamp=time.time(),
         urgency=NewsUrgency.NORMAL,
+        related_stocks=list(related_stocks or []),
     )
 
 
@@ -46,6 +47,23 @@ def test_spectrum_acquisition_is_classified_and_propagates():
     assert len(events) == 1
     assert events[0].event_type == "SPECTRUM_TRANSACTION"
     assert set(events[0].tickers) == {"US.T", "US.TMUS", "US.VZ"}
+
+
+def test_generic_approval_is_not_misclassified_as_fda():
+    item = _news(
+        "三星旗下机器人公司获批进入美国",
+        related_stocks=["US.ARM", "US.AVGO", "US.MU", "US.AMD", "US.QCOM", "US.NVDA"],
+    )
+    events = CatalystClassifier().classify([item], use_llm=False)
+    assert all(event.event_type != "FDA_APPROVAL" for event in events)
+
+
+def test_new_drug_approval_remains_fda_event():
+    item = _news("公司新药获批", related_stocks=["US.PFE"])
+    events = CatalystClassifier().classify([item], use_llm=False)
+    assert len(events) == 1
+    assert events[0].event_type == "FDA_APPROVAL"
+    assert events[0].tickers == ["US.PFE"]
 
 
 def test_regulatory_event_map_contains_both_directions():

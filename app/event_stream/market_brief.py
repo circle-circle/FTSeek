@@ -413,9 +413,9 @@ def validate_challenger(payload: Dict[str, Any], context: Dict[str, Any]) -> Lis
 # 病灶 (11-24 起 6/22 交易日整天零注入, 177 张卡): 挑战者输出一个字段形状错误
 # 就让整份共享简报作废 — 即使主分析 transmissions 全有效, 且出错的字段
 # (horizon / 顶层 opposition detail) 根本不被注入消费方读取。
-# 规则: 主分析侧 (transmissions/main_*/事实/时间/接地) 或 LLM 调用失败仍
-# 整篇 fail-closed; 仅挑战者侧错误 → 消毒掉不可接地的挑战者内容, 保留主分析
-# 简报发布, 错误降级为 brief.warnings + challenger_degraded=True。
+# 规则: 主分析侧 (transmissions/main_*/事实/时间/接地) 或主分析 LLM 调用失败仍
+# 整篇 fail-closed; 仅挑战者侧错误（含挑战者调用失败）→ 消毒掉不可接地的
+# 挑战者内容，保留主分析简报，错误降级为 brief.warnings + challenger_degraded=True。
 _CHALLENGER_ERROR_CODES = frozenset({
     "invalid_opposition",
     "oppose_requires_detail_and_evidence",
@@ -549,7 +549,7 @@ def generate_market_event_brief(
             calls.append(_call_metadata(
                 raw_challenger, role="challenger", model=challenger_model, started=started,
             ))
-    # [RFC-229] 挑战者侧错误不再拖垮整份简报: 仅主分析侧/调用失败阻断发布。
+    # [RFC-229] 挑战者侧错误不再拖垮整份简报: 主分析侧/主分析调用失败阻断发布。
     warnings: List[str] = []
     main_errors = [item for item in errors if not _is_challenger_error(item)]
     challenger_errors = [item for item in errors if _is_challenger_error(item)]

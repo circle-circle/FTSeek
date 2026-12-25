@@ -556,6 +556,65 @@ def _raw_research_evidence(raw, symbol, trade_date):
             "exclusions": dict(exclusions)}
 
 
+def source_quality_summary(analyses: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """汇总DA来源质量卡；旧checkpoint缺字段时显式UNAVAILABLE，不回填历史。"""
+    setup_counts = Counter()
+    mode_counts = Counter()
+    status_counts = Counter()
+    industry_counts = Counter()
+    actionable_industries = Counter()
+    by_symbol = {}
+    totals = Counter()
+    for symbol, analysis in analyses.items():
+        evidence = analysis.get("recommendation_evidence") or {}
+        quality = evidence.get("source_quality") if isinstance(evidence, dict) else None
+        direction = analysis.get("direction")
+        industry = analysis.get("industry") or "UNKNOWN"
+        industry_counts[industry] += 1
+        if direction in ("BUY", "SELL_SHORT"):
+            actionable_industries[industry] += 1
+        if not isinstance(quality, dict):
+            status_counts["UNAVAILABLE"] += 1
+            by_symbol[symbol] = {"status": "UNAVAILABLE"}
+            continue
+        setup = str(quality.get("setup_type") or "UNKNOWN")
+        mode = str(quality.get("evidence_mode") or "UNKNOWN")
+        status = str(quality.get("quality_status") or "UNKNOWN")
+        setup_counts[setup] += 1
+        mode_counts[mode] += 1
+        status_counts[status] += 1
+        for field in ("claim_count", "linked_claim_count", "unlinked_claim_count",
+                      "declared_event_claim_count", "fresh_linked_event_claim_count",
+                      "fresh_reference_count", "old_background_reference_count"):
+            totals[field] += int(quality.get(field) or 0)
+        if quality.get("market_timestamp_status") == "MISSING":
+            totals["market_timestamp_missing"] += 1
+        by_symbol[symbol] = {
+            "setup_type": setup,
+            "evidence_mode": mode,
+            "quality_status": status,
+            "industry": industry,
+            "fresh_linked_event_claim_count": int(quality.get("fresh_linked_event_claim_count") or 0),
+        }
+    actionable_n = sum(actionable_industries.values())
+    top_industry, top_n = (actionable_industries.most_common(1)[0]
+                           if actionable_industries else (None, 0))
+    return {
+        "schema": "da_source_quality_summary_v1",
+        "analyses": len(analyses),
+        "actionable_n": actionable_n,
+        "setup_type_counts": dict(setup_counts),
+        "evidence_mode_counts": dict(mode_counts),
+        "quality_status_counts": dict(status_counts),
+        "industry_counts": dict(industry_counts),
+        "actionable_industry_counts": dict(actionable_industries),
+        "top_actionable_industry": top_industry,
+        "top_actionable_industry_share": round(top_n / actionable_n, 4) if actionable_n else None,
+        "totals": dict(totals),
+        "by_symbol": by_symbol,
+    }
+
+
 def audit_checkpoints(ckpt_dir: Path, trade_date: str, *, include_raw_research: bool = False) -> Dict[str, Any]:
     raw_files = sorted(ckpt_dir.glob("*.raw.json"))
     analysis_files = sorted(p for p in ckpt_dir.glob("*.json") if not p.name.endswith(".raw.json"))
@@ -610,6 +669,8 @@ def audit_checkpoints(ckpt_dir: Path, trade_date: str, *, include_raw_research: 
                 "checkpoint_model": obj.get("_ckpt_model"),
                 "reported_model": llm.get("_model_reported"),
                 "prompt_hash": llm.get("_prompt_hash"),
+                "industry": next((str(p.get("name")) for p in (obj.get("plates") or [])
+                                  if isinstance(p, dict) and p.get("type") == "industry" and p.get("name")), "UNKNOWN"),
                 **raw_context.get(symbol, {}),
                 "event_as_of": (raw_context.get(symbol, {}).get("event_as_of")
                                 or (obj.get("_event_context") or {}).get("as_of")),
@@ -1353,8 +1414,17 @@ def compare_memory_patterns(
     n_mismatch = sum(1 for r in displayed if r["displayed_n"] != r["true_window_n"])
     gross_net_mismatch = sum(
         1 for r in displayed if abs(r["displayed_pnl"] - r["true_all_net"]) > 0.01)
+    production_exit = defaultdict(lambda: {"n": 0, "net": 0.0})
+    for (_direction, exit_reason, _strength), values in win_pat.items():
+        production_exit[exit_reason]["n"] += int(values["n"])
+        production_exit[exit_reason]["net"] = round(production_exit[exit_reason]["net"] + values["net"], 2)
     return {
         "cutoff": cutoff,
+        "production_rolling_window": {
+            "basis": "direct_trade_records_rolling_window",
+            "n_trades": sum(int(values["n"]) for values in win_pat.values()),
+            "by_exit": dict(production_exit),
+        },
         "displayed_groups": len(displayed),
         "displayed_n_sum": sum(r["displayed_n"] for r in displayed),
         "true_window_n_sum": sum(r["true_window_n"] for r in displayed),
@@ -1638,28 +1708,19 @@ def summarize(price: Dict[str, Dict[str, Any]], debate: Dict[str, Any],
                 "count": stages["tp_swallowed"],
             })
     if memory.get("status") == "ok":
-        if memory.get("window_n_mismatch_groups"):
+        cache_differences = (
+            int(memory.get("window_n_mismatch_groups") or 0)
+            + int(memory.get("gross_vs_net_mismatch_groups") or 0)
+            + int(memory.get("old_era_rows") or 0)
+        )
+        if cache_differences:
             findings.append({
-                "severity": "high",
-                "area": "memory_window",
-                "message": "展示分组不是真实滚动窗口 (last_trade_date 筛全史累计)",
-                "count": memory["window_n_mismatch_groups"],
-                "displayed_groups": memory["displayed_groups"],
-            })
-        if memory.get("gross_vs_net_mismatch_groups"):
-            findings.append({
-                "severity": "high",
-                "area": "memory_net",
-                "message": "展示 PnL 与净额不一致 (毛额被当净额)",
-                "count": memory["gross_vs_net_mismatch_groups"],
-                "displayed_groups": memory["displayed_groups"],
-            })
-        if memory.get("old_era_rows"):
-            findings.append({
-                "severity": "medium",
-                "area": "memory_era",
-                "message": "记忆聚合包含 2026-07-01 之前的旧时代行 (A10 口径不一致)",
-                "count": memory["old_era_rows"],
+                "severity": "info",
+                "area": "legacy_pattern_cache",
+                "message": "累计pattern_memory与真实滚动窗不同；生产prompt已绕开该cache，差异仅作迁移诊断，不作生产窗口故障",
+                "window_n_mismatch_groups": memory.get("window_n_mismatch_groups", 0),
+                "gross_vs_net_mismatch_groups": memory.get("gross_vs_net_mismatch_groups", 0),
+                "old_era_rows": memory.get("old_era_rows", 0),
             })
     return findings
 
@@ -1716,6 +1777,27 @@ def main(argv: Optional[List[str]] = None) -> int:
     memory = memory_audit(Path(args.memory_db), Path(args.db), args.date)
     feedback_clock = feedback_clock_audit(Path(args.db), args.date)
     findings = summarize(base["price"], base, stages, memory)
+    source_quality = source_quality_summary(base["analyses"])
+    if source_quality["quality_status_counts"].get("NEEDS_REVIEW"):
+        findings.append({
+            "severity": "medium", "area": "source_quality",
+            "message": "事件型方向卡缺新鲜精确链接或证据过期 (record-only，不直接判方向错误)",
+            "count": source_quality["quality_status_counts"]["NEEDS_REVIEW"],
+        })
+    if source_quality["quality_status_counts"].get("UNAVAILABLE"):
+        findings.append({
+            "severity": "info", "area": "source_quality_coverage",
+            "message": "旧checkpoint缺da_source_quality_v1字段；不回填、不冒充已验收",
+            "count": source_quality["quality_status_counts"]["UNAVAILABLE"],
+        })
+    if (source_quality["actionable_n"] >= 3
+            and (source_quality["top_actionable_industry_share"] or 0) >= 0.5):
+        findings.append({
+            "severity": "info", "area": "source_concentration",
+            "message": "可执行方向卡行业集中度≥50%，数量不等于独立风险源",
+            "industry": source_quality["top_actionable_industry"],
+            "share": source_quality["top_actionable_industry_share"],
+        })
     visibility = base.get("input_visibility", {})
     visibility_summary = {
         "symbols": len(visibility),
@@ -1744,6 +1826,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "price_summary": dict(Counter(v.get("status") for v in base["price"].values())),
         "sources": base["source_aggregate"],
         "source_by_symbol": base["sources"],
+        "source_quality": source_quality,
         "input_visibility": visibility,
         "input_visibility_summary": visibility_summary,
         "debate_states": base["debate_states"],
@@ -1773,6 +1856,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         "cross_section_duplicate_groups", "cross_section_extra_items")},
         ensure_ascii=False))
     print("input_visibility:", json.dumps(visibility_summary, ensure_ascii=False))
+    print("source_quality:", json.dumps({k: source_quality.get(k) for k in (
+        "analyses", "actionable_n", "setup_type_counts", "evidence_mode_counts",
+        "quality_status_counts", "actionable_industry_counts", "top_actionable_industry_share",
+        "totals")}, ensure_ascii=False))
     print("debate:", json.dumps(report["debate_states"], ensure_ascii=False),
           "raw_agreed_true=", len(report["partial_agreed_true"]),
           "(canonical state is challenger_verdict_state)")
@@ -1788,7 +1875,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("stages:", stages.get("status"))
     if memory.get("status") == "ok":
         print("memory:", json.dumps({k: memory.get(k) for k in (
-            "displayed_groups", "displayed_n_sum", "true_window_n_sum",
+            "production_rolling_window", "displayed_groups", "displayed_n_sum", "true_window_n_sum",
             "window_n_mismatch_groups", "gross_vs_net_mismatch_groups",
             "old_era_rows", "net_missing_rows")}, ensure_ascii=False))
     else:

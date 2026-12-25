@@ -329,6 +329,12 @@ class CatalystClassifier:
         # 优先检查事件映射表 (精确分类)
         for kw, pattern, etype, sev, direction in self._event_map:
             if pattern.search(text):
+                # "获批" 不是 FDA 的同义词：机器人/产品/准入等普通批准不得
+                # 误标成医药审批。保留新药、药品、临床、疫苗、医疗器械等语境。
+                if kw == "获批" and not re.search(
+                    r"fda|新药|药品|药物|临床|疫苗|医药|医疗|器械", text, re.IGNORECASE,
+                ):
+                    continue
                 return kw, (etype, sev, direction)
         
         # 回退: 通用利空/利好关键词 (分类为 BREAKING)
