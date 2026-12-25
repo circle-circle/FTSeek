@@ -175,8 +175,12 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(sqlite3, "connect", isolated_connect)
     monkeypatch.setattr(sqlite3.dbapi2, "connect", isolated_connect)
     with sqlite3.connect(budget_db) as conn:
+        # 2026-12-25: 与生产 schema 对齐 — execution_flow 的当日已开仓/在仓查询
+        # 依赖 metadata_json (排除 EXT_X1 实验臂); 缺列时该查询报
+        # "no such column: metadata_json" 并按 fail-close 拦下整个 auto_execute。
         conn.execute("CREATE TABLE trade_records (entry_price REAL, quantity INTEGER, "
-                     "source_type TEXT, entry_time TEXT, exit_time TEXT)")
+                     "source_type TEXT, entry_time TEXT, exit_time TEXT, "
+                     "metadata_json TEXT)")
 
     def module(name, **attrs):
         mod = ModuleType(name)

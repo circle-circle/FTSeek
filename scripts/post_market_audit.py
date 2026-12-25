@@ -74,6 +74,11 @@ _NET_MEASURABLE_SQL = f"SUM(CASE WHEN ({_NET_SQL}) IS NOT NULL THEN 1 ELSE 0 END
 _NET_WINS_SQL = f"SUM(CASE WHEN ({_NET_SQL}) > 0 THEN 1 ELSE 0 END)"
 _NET_UNKNOWN_SQL = f"(COUNT(*) - COALESCE({_NET_MEASURABLE_SQL}, 0))"
 
+# 2026-12-25: logs/audit/ 未入库 (运行期目录) — 目录缺失时 FileHandler 在
+# import 期就抛 FileNotFoundError, 干净 checkout 下 pytest 收集直接失败
+# (CI 428/428 全灭的根因)。惰性建目录, 语义不变。
+(BASE_DIR / "logs" / "audit").mkdir(parents=True, exist_ok=True)
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [PostAudit] %(levelname)s: %(message)s",
