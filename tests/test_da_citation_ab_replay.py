@@ -105,6 +105,8 @@ def test_sample_selection_is_deterministic_and_stratified(tmp_path):
     assert sum(row["direction_pre_gate"] == "SKIP" for row in first) == 2
 
 
+@pytest.mark.skipif(replay.build_event_references is None,
+                    reason="deep-stock-analysis skill 不可用")
 def test_citation_section_contains_only_real_visible_ids():
     references = replay.citation_references(_collected())
     section = replay.build_citation_section(references)
@@ -137,6 +139,8 @@ def test_run_arm_changes_only_citation_layer(monkeypatch, arm):
     assert result["production_write"] is False
 
 
+@pytest.mark.skipif(replay.build_event_references is None,
+                    reason="deep-stock-analysis skill 不可用")
 def test_summarize_counts_invalid_ids_and_direction_noise(tmp_path):
     references = replay.citation_references(_collected())
     valid_id = references[0]["evidence_id"]

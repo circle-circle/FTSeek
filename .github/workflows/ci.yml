@@ -11,7 +11,8 @@ jobs:
   regression:
     name: Regression Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # 2026-12-25: 测试数 980→13,000+ (全量本地约 25–40 分钟), 原 10 分钟必超时。
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v4

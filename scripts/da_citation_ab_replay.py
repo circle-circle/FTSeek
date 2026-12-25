@@ -19,7 +19,10 @@ for path in (ROOT, SKILL_SCRIPTS):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
-from recommendation_evidence import build_event_references
+try:
+    from recommendation_evidence import build_event_references
+except ImportError:  # 2026-12-25: 干净 checkout / CI 无 Hermes skill 目录 (原为收集期 ImportError)
+    build_event_references = None
 
 
 RUN_NAMES = ("control_1", "treatment_1", "control_2", "treatment_2")
