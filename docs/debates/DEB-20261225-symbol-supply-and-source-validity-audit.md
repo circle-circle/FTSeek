@@ -239,7 +239,7 @@ venv/bin/python scripts/deb20261210_da_research_age_shadow.py --from 2026-12-10 
 
 - **主仓提交**：`b2096d47d`（分支`fix/20261225-source-quality-observability`），只含本轮自有源码、测试、两份DEB及handoff；其他Agent WIP未纳入。
 - **仓外DA Skill本地提交**：`afceb6f`（分支`feat/da-pricing-plan-contract-20261217`）。该仓库未配置remote，无法执行远程push。
-- **主仓push**：`git push -u origin fix/20261225-source-quality-observability`被Auto Mode Stage 2分类器拦截，未重试、未换路径绕过；分支仍待放行后推送。
+- **主仓push**：首次`git push -u origin fix/20261225-source-quality-observability`被Auto Mode Stage 2分类器拦截；用户明确「允许」后重试成功，远端分支`origin/fix/20261225-source-quality-observability`已建立并设置upstream。主仓实现提交`b2096d47d`与部署文档提交`f773bb130`均已推送。
 - **重启前**：CAT/AVGO/PDD三仓未平；`exit_intents=633 BOOKED`、`exit_legs=972 TERMINAL`。其他Agent在途文件时间均早于当时运行进程，未新增夹带其未提交改动。
 - **重启结果**：`systemctl restart ftseek-us`成功，`startup_smoke_check.py --wait 90` **8/8通过**，MainPID=**2118579**，NRestarts=0，Dashboard 127.0.0.1:8901 LISTEN；三仓与633/972账本不变，启动日志零Traceback/CRITICAL。
-- **边界**：主服务重启完成不等于12-28自然交易窗已验收；远程推送被阻断也不等于代码未提交。后续push放行时以最新主仓提交SHA为准（若补记后 amend，以`git log -1`实值为准）。
+- **边界**：主服务重启完成不等于12-28自然交易窗已验收；远程push现已成功。后续补记以最新主仓提交SHA为准。
