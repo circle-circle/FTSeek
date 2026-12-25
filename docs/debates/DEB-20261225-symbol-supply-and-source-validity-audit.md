@@ -243,3 +243,9 @@ venv/bin/python scripts/deb20261210_da_research_age_shadow.py --from 2026-12-10 
 - **重启前**：CAT/AVGO/PDD三仓未平；`exit_intents=633 BOOKED`、`exit_legs=972 TERMINAL`。其他Agent在途文件时间均早于当时运行进程，未新增夹带其未提交改动。
 - **重启结果**：`systemctl restart ftseek-us`成功，`startup_smoke_check.py --wait 90` **8/8通过**，MainPID=**2118579**，NRestarts=0，Dashboard 127.0.0.1:8901 LISTEN；三仓与633/972账本不变，启动日志零Traceback/CRITICAL。
 - **边界**：主服务重启完成不等于12-28自然交易窗已验收；远程push现已成功。后续补记以最新主仓提交SHA为准。
+
+### 7.5 main合并回执（2026-12-25）
+
+- 用户令「请合并main」后，先验证`origin/main`为修复分支祖先，再执行`git push origin fix/20261225-source-quality-observability:main`。
+- `origin/main`由`8af6b036c` fast-forward至`60c817e05`，无merge commit；包含实现提交`b2096d47d`与两份部署回执`f773bb130`、`60c817e05`。
+- 本合并回执另行提交后，再次以fast-forward同步`origin/main`与修复分支。仓外DA Skill仍只有本地提交`afceb6f`，无remote。

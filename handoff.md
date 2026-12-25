@@ -10,7 +10,7 @@
 
 | 事项 | 下一机械点 | 当前边界 |
 |---|---|---|
-| DA/EXT源头质量与供给可观测性（DEB-20261225-symbol-supply） | **已重启激活：MainPID2118579、启动冒烟8/8**；下一ET自然交易日12-28按DEB §7.3五项断言验收；主仓分支已推送origin | 187项功能测试通过；棘轮132P/3既存F；主仓b2096d47d与f773bb130已推送origin，仓外afceb6f本地提交，其他WIP未纳入。三仓CAT/AVGO/PDD与633 BOOKED/972 TERMINAL不变、Dashboard 8901 LISTEN、启动err0；未改阈值/交易/REAL；未跑全仓pytest |
+| DA/EXT源头质量与供给可观测性（DEB-20261225-symbol-supply） | **已重启激活：MainPID2118579、启动冒烟8/8；已ff合入origin/main（60c817e05）**；下一ET自然交易日12-28按DEB §7.3五项断言验收 | 187项功能测试通过；棘轮132P/3既存F；主仓b2096d47d与f773bb130已推送origin并ff合入main，仓外afceb6f本地提交，其他WIP未纳入。三仓CAT/AVGO/PDD与633 BOOKED/972 TERMINAL不变、Dashboard 8901 LISTEN、启动err0；未改阈值/交易/REAL；未跑全仓pytest |
 | 推送内容版本与回执一致性（DEB-20261223-push-versioned-delivery） | **报表修复已重启激活：MainPID1994917、启动冒烟8/8**；下一自然报告验证N/A与动态止损展示，GC继续观察 | 联合812P、独立终审No blockers；12-23回放regular/research均N/A、CAT初始/动态两列正确；当前AAPL14/AMZN9/GOOG7/CAT3与623/623 BOOKED不变、Dashboard LISTEN、启动err0；棘轮3F为存量；未改交易/config/REAL |
 | P0 测量/对账实施（DEB-20261223 §13） | **已重启激活：MainPID1872503、启动冒烟8/8**；后续只看自然结算 | 联合358P、后续135P、W456 16P；entry-confirm latest已重算OBSERVE，app registry已加载；AAPL14股与618/618 BOOKED不变、Dashboard 8901 LISTEN、启动err0；交易行为/config/REAL未变 |
 | 批次1控制回执真实性（DEB-20261216 §7–§9） | **已提交`9033c1a74`并进入origin/main；主服务已激活**；启用紧急令牌前仍需真实券商历史单/最终回读验收 | **12-18复核：92P/1S＋完整250P、启动冒烟8/8、MainPID1399375；Dashboard socket active/listening**。token仍未配置、真实紧急API未调用；90日以前GTC不覆盖。其余守卫62P/4F，新增2F为后续EXT测试`test_ext_entry_deb20261217_hardening.py:134`固定UTC−5，另2F为既存except/config，不属批次1；批次2及真实券商验收另批 |
@@ -106,7 +106,7 @@
 - **已落地**：DA scanner逐渠道OK/EMPTY/ERROR+评分成功失败计数并持久化；方向卡新增`da_source_quality_v1`（setup_type与evidence_mode分离、72h、缺时间显式UNKNOWN）；`da_chain_contract_audit.py`新增来源质量与行业集中消费端；累计记忆误报改迁移诊断并输出真实30日窗；挑战者调用失败语义与测试统一；普通获批不再冒充FDA（保留医药语境）；三处测试时间炸弹改稳定未来时刻。未改候选阈值/方向/仓位/REAL/退出参数。
 - **验证**：仓内事件89P、DA扫描/证据44P、催化9P、DA审计45P（合计187P）；真实12-23/24回放BWXT fresh link、PDD技术卡、未链接事件卡正确分类；12-24审计24/24价格OK、旧卡UNAVAILABLE=24、真实窗n168与prompt一致。棘轮132P/3F（except934与UTC两项均既存），`git diff --check`通过；未跑全仓pytest。
 - **凭据**：`docs/debates/DEB-20261225-symbol-supply-and-source-validity-audit.md` §7；仓外`market_scanner.py/pipeline.py/recommendation_evidence.py`及测试，仓内`app/{catalyst,event_stream}`、`scripts/da_chain_contract_audit.py`与对应测试。保留其他Agent在途WIP。
-- **提交/部署/下一机械点**：主仓`b2096d47d`（fix/20261225-source-quality-observability）与仓外`afceb6f`本地提交，其他WIP未纳入。`systemctl restart ftseek-us`完成，**MainPID2118579、启动冒烟8/8、NRestarts=0、Dashboard 8901 LISTEN**；CAT/AVGO/PDD三仓与633 BOOKED/972 TERMINAL不变、启动err0。12-28按DEB §7.3五项机器断言验收。主仓push首次被Auto Mode Stage 2拦截，用户明确「允许」后重试成功，b2096d47d与f773bb130已进入origin；仓外无remote无法push。
+- **提交/部署/下一机械点**：主仓`b2096d47d`（fix/20261225-source-quality-observability）与仓外`afceb6f`本地提交，其他WIP未纳入。`systemctl restart ftseek-us`完成，**MainPID2118579、启动冒烟8/8、NRestarts=0、Dashboard 8901 LISTEN**；CAT/AVGO/PDD三仓与633 BOOKED/972 TERMINAL不变、启动err0。12-28按DEB §7.3五项机器断言验收。主仓push首次被Auto Mode Stage 2拦截，用户明确「允许」后重试成功；b2096d47d与f773bb130已进入origin，随后60c817e05已fast-forward合入origin/main；仓外无remote无法push。
 - **未验证**：12-28自然产物、外部新闻全文与历史raw channel完整组成未验；仓外DA Skill无remote无法push，未跑全仓pytest，未下单。
 
 ## 2026-12-25 · 【用户「连续多日交易标的减少…第一步核查源头质量/时效」】DA/EXT全链独立核查
