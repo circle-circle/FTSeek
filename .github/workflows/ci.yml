@@ -31,6 +31,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.lock
 
+      - name: Allow probing /root for skip guards
+        # 2026-12-25: GitHub runner 为非 root, /root 为 0700 ⇒ 测试模块级
+        # Path('/root/.hermes/...').exists() 抛 PermissionError (而本机 root 或
+        # 路径不存在时是 FileNotFoundError)。放行 /root 的 traverse 位后,
+        # 缺失的 .hermes 路径返回 ENOENT ⇒ 相关 skipif 正常 skip, 不改任何测试断言。
+        run: sudo chmod o+x /root || true
+
       - name: Run full test suite
         # 2026-07-26: 扫尾清零批后全量 980 passed / ~35s, 首次具备当门禁的成本条件;
         # 原三子集 (regression/risk/coordinator) 升级为全量 tests/。

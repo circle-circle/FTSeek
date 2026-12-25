@@ -191,8 +191,9 @@ SYSTEM_MODES = ("current", "priced_in_unknown")
 try:
     _PRICED_IN_NO_MOVE_LEGACY = _load_skill_literal("_PRICED_IN_NO_MOVE_LEGACY")
     _PRICED_IN_NO_MOVE_UNKNOWN = _load_skill_literal("_PRICED_IN_NO_MOVE_UNKNOWN")
-except FileNotFoundError:
-    # 2026-12-25: 干净 checkout / CI 没有 Hermes skill 目录。此前模块级裸读
+except OSError:
+    # 2026-12-25: 干净 checkout / CI 没有 Hermes skill 目录 (CI 非 root 时
+    # /root/.hermes 探测抛 PermissionError, 也属 OSError)。此前模块级裸读
     # 使 pytest 收集期直接 FileNotFoundError (7 个测试文件全灭)。这里软缺失,
     # 真正用到 priced_in_unknown 臂时由 build_system_variant 的 count!=1 报错。
     _PRICED_IN_NO_MOVE_LEGACY = ""

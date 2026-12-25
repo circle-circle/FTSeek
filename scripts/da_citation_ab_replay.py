@@ -21,7 +21,7 @@ for path in (ROOT, SKILL_SCRIPTS):
 
 try:
     from recommendation_evidence import build_event_references
-except ImportError:  # 2026-12-25: 干净 checkout / CI 无 Hermes skill 目录 (原为收集期 ImportError)
+except (ImportError, OSError):  # 2026-12-25: 干净 checkout / CI 无 Hermes skill 目录 (原为收集期 ImportError)
     build_event_references = None
 
 
