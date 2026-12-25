@@ -36,6 +36,21 @@ def test_extended_hours_session_uses_et_calendar_and_half_day():
     assert extended_hours_session_for("2026-11-27", "1959") == "afterhours"
 
 
+def test_holiday_short_circuits_before_futu_calendar(monkeypatch):
+    """2026-12-26: 假日必须先被静态假日表短路 — 不得再走 is_trading_day (冷进程会连 Futu
+    拉日历; 2026-12-25 实测 ~570 次空连只为得到同一个 None)。"""
+    from app.utils.holiday_calendar import get_holiday_calendar
+
+    cal = get_holiday_calendar()
+    monkeypatch.setattr(cal, "is_us_holiday", lambda d: True)
+
+    def _boom(*a, **k):
+        raise AssertionError("is_trading_day 不应被调用 (假日短路失效 → 又要连 Futu)")
+
+    monkeypatch.setattr(cal, "is_trading_day", _boom)
+    assert extended_hours_session_for("2026-12-25", "0415") is None
+
+
 def test_cheap_session_gate_skips_non_candidate_hours_and_weekends():
     assert cheap_extended_hours_session_for("2026-09-18", "0415") == "premarket"
     assert cheap_extended_hours_session_for("2026-09-18", "1800") == "afterhours"

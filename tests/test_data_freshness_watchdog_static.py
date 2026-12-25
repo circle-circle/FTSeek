@@ -94,3 +94,24 @@ def test_weekday_only_skipped_on_et_saturday(monkeypatch, tmp_path):
     assert stale == []
     assert missing == []
     assert ok == []
+
+
+def test_weekday_only_skipped_on_et_holiday_friday(monkeypatch, tmp_path):
+    """2026-12-25 圣诞是周五: 旧实现只判 weekday ⇒ 假日被当工作日, 盘后源假 STALE /
+    假 MISS 并推飞书。现 `weekday_only` 走 holiday_calendar SSOT (非交易日即跳过)。"""
+    module = _load_module()
+    entry = _edge_entry()
+    # 2026-12-25 22:25 UTC = ET 周五 17:25 (watchdog 真实时点), 当日美股休市
+    _freeze_utc(monkeypatch, module, datetime(2026, 12, 25, 22, 25, tzinfo=timezone.utc))
+    path = tmp_path / "edge_gate_shadow.jsonl"
+    path.write_text("", encoding="utf-8")
+    monkeypatch.setattr(module, "WATCHLIST", [entry])
+    monkeypatch.setattr(module, "_resolve", lambda rel: path)
+    monkeypatch.setattr(module, "_age_hours", lambda p: 100.0)
+
+    stale, missing, ok = module.check(dry=True)
+
+    assert stale == []
+    assert missing == []
+    assert ok == []
+

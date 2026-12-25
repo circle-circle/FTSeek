@@ -137,6 +137,25 @@ def _is_weekend() -> bool:
     return _now_et().weekday() >= 5  # 5=周六 6=周日
 
 
+def _is_non_trading_day() -> bool:
+    """`weekday_only` 的判定口径: 周末 OR 美股假日 (holiday_calendar SSOT, 只读缓存, 不发网络).
+
+    2026-12-26 修复: 旧实现只剔周末 (`_is_weekend`) — 2026-12-25 圣诞是周五,
+    节假日被当工作日 ⇒ 盘后才写的源集体假 STALE (执行闸门审计/止盈止损校验 shadow)
+    + 假 MISS (DA 指令生成 bridge opportunity_scan_2026-12-25.json) 并推飞书.
+    与 `weekday_only` 原意 (盘后才写的源) 一致: 当日不是交易日就不该检查.
+    日历异常 → fail-open 退回旧行为 (只排周末).
+    """
+    d = _now_et().date()
+    if d.weekday() >= 5:
+        return True
+    try:
+        from app.utils.holiday_calendar import get_holiday_calendar
+        return bool(get_holiday_calendar().is_us_holiday(d))
+    except Exception:
+        return False
+
+
 # ══════════════════════════════════════════════════════════════════════
 # D1 表级载体活性 (自动枚举, 无需人工登记)
 #   动机: daemon_heartbeat 空表 4 个月 / earnings_calendar 永久零行 (财报 ATR 上限
@@ -728,10 +747,10 @@ def _check_orphan_processes(baseline: dict, procs=None):
 
 
 def check(dry=False):
-    weekend = _is_weekend()
+    non_trading = _is_non_trading_day()
     stale, missing, ok = [], [], []
     for rel, max_age, desc, weekday_only in WATCHLIST:
-        if weekday_only and weekend:
+        if weekday_only and non_trading:
             continue
         path = _resolve(rel)
         try:

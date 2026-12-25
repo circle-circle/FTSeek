@@ -37,7 +37,14 @@ def extended_hours_session_for(trade_date, hhmm):
 
     from datetime import date
     parsed_date = date.fromisoformat(str(trade_date)[:10])
-    if not get_holiday_calendar().is_trading_day("US", parsed_date):
+    cal = get_holiday_calendar()
+    # 2026-12-26 修复: 静态假日表/热缓存先短路 (`is_us_holiday` 只读缓存, **不发网络**)。
+    #   原实现直连 `is_trading_day` ⇒ 冷进程 (cron 每 tick 起 Python) 必向 Futu 拉日历;
+    #   假日时实测 12-25 当日 ~570 次 OpenQuoteContext 建连只为得到同一个 None。
+    #   语义不放松: 命中假日报 → 确定非交易日; 未命中仍走 is_trading_day (权威层, 含临时休市)。
+    if cal.is_us_holiday(parsed_date):
+        return None
+    if not cal.is_trading_day("US", parsed_date):
         return None
     minutes = _minutes(hhmm)
     close_minutes = int(get_us_close_minutes_et(parsed_date))
