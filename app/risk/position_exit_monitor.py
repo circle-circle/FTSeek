@@ -201,38 +201,9 @@ def get_market_hours_us(start_dt, end_dt) -> float:
         return (end_dt - start_dt).total_seconds() / 3600.0
 
 
-def is_us_market_open() -> bool:
-    """判断美股是否在交易时段 (美东 09:30-16:00, 含节假日检查)
-
-    P2' 修复 (2026-05-26): 原实现无节假日检查，Memorial Day 等假日会误触发退出逻辑。
-    现在统一调用 holiday_calendar，与 scheduler_triggers 保持一致。
-    """
-    try:
-        # 2026-09-21 全链路复查修复 (P1): 原 ET=None fallback 用服务器 CST 墙钟,
-        # 09:30-16:00 ET 窗口判断会整体错位 (时区病灶)。统一走 app.utils.timezone
-        # 的 now_et() (pytz/zoneinfo/fixed-offset 三级 fallback), 不再裸 datetime.now()。
-        now_et = _now_et()
-        if now_et.weekday() >= 5:
-            return False
-        # 节假日检查 — 统一入口
-        try:
-            from app.utils.holiday_calendar import get_holiday_calendar
-            if get_holiday_calendar().is_us_holiday(now_et.date()):
-                return False
-        except Exception as _silent_e:
-            # DEB-20260904 #190: 节假日查询异常 fail-closed (旧逻辑吞异常后继续
-            # 走时间窗 → 节假日被当成交易日); 与外层异常分支口径一致
-            logger.warning(f"[is_us_market_open] 节假日查询异常, 保守返回False: {_silent_e}")
-            return False
-        t = now_et.hour * 60 + now_et.minute
-        # DEB-20260904 #190: 960=16:00 已收盘, 改为 t<960 不含收盘分钟
-        return 570 <= t < 960
-    except Exception as e:
-        # P0 修复 (2026-05-28): fail-closed 而非 fail-open
-        # 旧行为: 异常返回 True(假设市场开) → 周末/假日可能提交退出订单, 面临跳空风险
-        # 新行为: 异常返回 False(保守跳过), 记录 WARNING 便于排查
-        logger.warning(f"[is_us_market_open] 判断异常, 保守返回False: {e}")
-        return False
+# [RFC-230 2026-12-25] 删除空壳 is_us_market_open() (全仓零调用者, 硬编码 16:00):
+#   在用的开市判定是 futu_lv3_provider._is_us_market_open (已改走日历 SSOT),
+#   本函数自 2026-07 起无人引用, 留着只会在半日市审计里制造"又一处在用旧口径"的噪音。
 
 
 # ============================================================

@@ -71,11 +71,18 @@ def phase_from_time(dt: Any = None) -> str:
                 d = d.replace(tzinfo=ZoneInfo("Asia/Shanghai"))
             d = d.astimezone(ZoneInfo("America/New_York"))
         hm = d.hour * 60 + d.minute
+        # [RFC-230 2026-12-25] 收盘时刻走日历 SSOT (半日市 780=13:00), 失败兜底 960。
+        #   否则半日市 13:00-16:00 的成交会被标成 regular。
+        try:
+            from app.utils.holiday_calendar import get_us_close_minutes_et
+            close_mins = int(get_us_close_minutes_et(d.date()))
+        except Exception:
+            close_mins = 16 * 60
         if 4 * 60 <= hm < 9 * 60 + 30:
             return "premarket"
-        if 9 * 60 + 30 <= hm < 16 * 60:
+        if 9 * 60 + 30 <= hm < close_mins:
             return "regular"
-        if 16 * 60 <= hm < 20 * 60:
+        if close_mins <= hm < 20 * 60:
             return "afterhours"
         return ""
     except Exception:

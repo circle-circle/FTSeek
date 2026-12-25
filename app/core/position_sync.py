@@ -1561,7 +1561,13 @@ class USPositionSync:
         # 市场阶段判断 (ET)
         pre_market_start = 4 * 60       # 04:00 ET
         market_open = 9 * 60 + 30       # 09:30 ET
-        market_close = 16 * 60          # 16:00 ET
+        # [RFC-230 2026-12-25] 收盘时刻走日历 SSOT: 半日市 780 (13:00) → 13:00 起按
+        #   AFTER_MARKET 300s 轮询, 不再整 3 小时按 30s 空转。失败兜底 960 (16:00)。
+        try:
+            from app.utils.holiday_calendar import get_us_close_minutes_et
+            market_close = int(get_us_close_minutes_et(_et_now.date()))
+        except Exception:
+            market_close = 16 * 60
         after_market_end = 20 * 60      # 20:00 ET
 
         if pre_market_start <= et_time < market_open:

@@ -602,9 +602,17 @@ class FutuLV3Provider:
         if get_holiday_calendar().is_us_holiday(now_et.date()):
             return False
 
-        # 美东 09:30-16:00 (570-960 分钟)
+        # 美东 09:30-收盘 (常规 960=16:00 / 半日市 780=13:00)
+        # [RFC-230 2026-12-25] 原硬编码 960: 半日市 13:00 后仍判"开市" → LV3 连接与
+        #   watchdog 相位和主调度分歧 (7/3 同类误判曾致 287 次重连风暴)。
+        #   SSOT = get_us_close_minutes_et, 取值失败兜底 960 (与 SSOT docstring 约定一致)。
+        try:
+            from app.utils.holiday_calendar import get_us_close_minutes_et
+            close_mins = int(get_us_close_minutes_et(now_et.date()))
+        except Exception:
+            close_mins = 960
         t = hour * 60 + minute
-        return 570 <= t < 960
+        return 570 <= t < close_mins
 
     def _is_us_pre_market(self) -> bool:
         """判断当前是否为美股盘前时段 (使用美东时间)
