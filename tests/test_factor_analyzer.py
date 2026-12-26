@@ -30,7 +30,8 @@ def analyzer(db):
     return FactorAnalyzer(playbook_db=db)
 
 
-def _save_result(db, symbol, conditions, outcome, pnl, date="2026-06-18"):
+def _save_result(db, symbol, conditions, outcome, pnl, date="2026-06-18",
+                 execution_time=None, exit_time=None):
     """保存一条有结果的指令"""
     inst_id = db.save_instruction({
         "date": date,
@@ -40,12 +41,17 @@ def _save_result(db, symbol, conditions, outcome, pnl, date="2026-06-18"):
         "entry_price": 100.0,
         "position_size": 50,
     })
-    db.update_instruction_tracking(inst_id, {
+    updates = {
         "executed": 1,
         "execution_price": 100.0,
         "outcome": outcome,
         "pnl": pnl,
-    })
+    }
+    if execution_time:
+        updates["execution_time"] = execution_time
+    if exit_time:
+        updates["exit_time"] = exit_time
+    db.update_instruction_tracking(inst_id, updates)
     return inst_id
 
 
@@ -268,7 +274,27 @@ class TestFactorAnalyzerUpdate:
     def test_no_results_returns_zero(self, analyzer):
         """无结果时返回 0"""
         result = analyzer.update_all_stats()
-        assert result == {"single": 0, "pair": 0, "combo": 0}
+        assert result == {"single": 0, "pair": 0, "combo": 0, "single_overnight": 0}
+
+    def test_horizon_split_intraday_vs_overnight(self, analyzer, db):
+        """[RFC-232] 同日平仓行进 single; 跨日持有行只进 single_overnight (不入 verdict)。"""
+        _save_result(db, "US.I1", ["above_ma20"], "win", 100,
+                     execution_time="2026-06-18T09:40:00-04:00",
+                     exit_time="2026-06-18T11:00:00-04:00")
+        _save_result(db, "US.O1", ["above_ma20"], "loss", -500,
+                     execution_time="2026-06-18T09:40:00-04:00",
+                     exit_time="2026-06-19T09:45:00-04:00")
+
+        result = analyzer.update_all_stats()
+        assert result["single"] >= 1 and result["single_overnight"] >= 1
+
+        single = {s["factor_key"]: s for s in db.get_factor_stats(level="single")}
+        assert single["above_ma20"]["total_trades"] == 1
+        assert single["above_ma20"]["wins"] == 1, "跨日亏损行不得进 single 台账"
+
+        ov = {s["factor_key"]: s for s in db.get_factor_stats(level="single_overnight")}
+        assert ov["above_ma20"]["total_trades"] == 1
+        assert ov["above_ma20"]["losses"] == 1
 
 
 class TestFactorReport:

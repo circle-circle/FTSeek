@@ -33,6 +33,19 @@ logger = logging.getLogger(__name__)
 _DECIDED_OUTCOMES = {"win", "loss"}
 
 
+def _is_cross_day(row: Dict) -> bool:
+    """跨日持有行: execution_time 与 exit_time 不在同一日历日 (时间戳缺失 → 否)。
+
+    与 PlaybookDB.get_instructions_with_outcome(same_day_only=True) 的 SQL 判据同源
+    (两者都只看日期前 10 位, 即带偏移的本地日期)。
+    """
+    et = str(row.get("execution_time") or "")
+    xt = str(row.get("exit_time") or "")
+    if len(et) < 10 or len(xt) < 10:
+        return False
+    return et[:10] != xt[:10]
+
+
 @dataclass
 class BayesianEstimate:
     """贝叶斯二项分布估计结果"""
@@ -212,30 +225,43 @@ class FactorAnalyzer:
         更新所有因子统计 (主入口)
 
         流程:
-        1. 获取有结果的指令 (非 SKIP, 非 holding)
+        1. 获取有结果的指令 (非 SKIP, 非 holding) —— verdict 口径只取**同日平仓**行
         2. Layer A: 单因子分析
         3. Layer B: 条件对分析
         4. Layer C: 精确组合 (≥5 次)
+        5. 跨日持有行 (隔夜臂) 另写 analysis_level='single_overnight' —— 只记录, 不入 verdict
+
+        [RFC-232] 为什么分层: 跨日行 = 「收盘时仍水下」才获豁免的隔夜臂 (W_WEEK /
+        再入场首夜, 见 app/playbook/overnight_decision.py), 按浮亏选样 ⇒ 与同日平仓行
+        混池会把豁免臂的亏损记到触发因子头上 (实测 900 行窗: 日内 412 笔 +$3,098/PF 1.82,
+        跨日 73 笔 −$5,863/PF 0.19; 分层后 6 个因子 verdict 由 negative 翻 positive)。
 
         Returns:
-            {"single": N, "pair": N, "combo": N} 更新数量
+            {"single": N, "pair": N, "combo": N, "single_overnight": N} 更新数量
         """
-        results = self.db.get_instructions_with_outcome(days_back=days_back)
-        if not results:
+        results = self.db.get_instructions_with_outcome(days_back=days_back, same_day_only=True)
+        all_results = self.db.get_instructions_with_outcome(days_back=days_back)
+        overnight = [r for r in all_results if _is_cross_day(r)]
+        if not results and not overnight:
             logger.info("No results to analyze")
-            return {"single": 0, "pair": 0, "combo": 0}
+            return {"single": 0, "pair": 0, "combo": 0, "single_overnight": 0}
 
-        logger.info(f"Analyzing {len(results)} instructions")
+        logger.info(f"Analyzing {len(results)} intraday instructions (+{len(overnight)} cross-day)")
 
         single_count = self._update_single_factors(results)
         pair_count = self._update_pair_factors(results)
         combo_count = self._update_exact_combos(results)
+        overnight_count = (self._update_single_factors(overnight, analysis_level="single_overnight")
+                           if overnight else 0)
 
-        logger.info(f"Factor stats updated: single={single_count}, pair={pair_count}, combo={combo_count}")
-        return {"single": single_count, "pair": pair_count, "combo": combo_count}
+        logger.info(f"Factor stats updated: single={single_count}, pair={pair_count}, "
+                    f"combo={combo_count}, single_overnight={overnight_count}")
+        return {"single": single_count, "pair": pair_count, "combo": combo_count,
+                "single_overnight": overnight_count}
 
-    def _update_single_factors(self, results: List[Dict]) -> int:
-        """Layer A: 单因子贡献分析"""
+    def _update_single_factors(self, results: List[Dict],
+                               analysis_level: str = "single") -> int:
+        """Layer A: 单因子贡献分析 (analysis_level='single_overnight' = 跨日臂, 只记录)"""
         factor_trades = defaultdict(list)
 
         for r in results:
@@ -251,7 +277,7 @@ class FactorAnalyzer:
 
             self.db.upsert_factor_stat({
                 "factor_key": factor_key,
-                "analysis_level": "single",
+                "analysis_level": analysis_level,
                 "total_trades": stats.total,
                 "wins": stats.wins,
                 "losses": stats.losses,

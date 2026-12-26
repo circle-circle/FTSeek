@@ -3,8 +3,8 @@
 
 为什么设: IC 通道 (data/factor_ic_latest.json → screener 运行时 ±1) / 台账 verdict
 (app/playbook/factor_analyzer.classify_factor) / 现金净额 是**三条独立读数**, 而权重由前两条
-各自写、**没有一处在对账**——于是「正权重买负证据 / IC 与台账反号 / 罚错了 / 台账分母口径造出的
-negative」长期无人知晓 (2026-09-21 审计实测 **7 类**错配)。子脚本是纯只读对账器, 判据见其脚本头与
+各自写、**没有一处在对账**——于是「正权重买负证据 / IC 与台账反号 / 罚错了 / 金额腿判负」长期
+无人知晓 (2026-09-21 审计实测 **7 类**错配)。子脚本是纯只读对账器, 判据见其脚本头与
 docs/debates/DEB-20260921-factor-weight-verdict-reconciliation.md。
 
 stdout 契约 (静默类, 与 `pending_adjudication_carrier.py` 同族):

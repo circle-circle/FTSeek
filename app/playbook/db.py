@@ -1520,17 +1520,32 @@ class PlaybookDB:
         conn.commit()
         return cur.rowcount == 1
 
-    def get_instructions_with_outcome(self, days_back: int = 90) -> List[Dict]:
-        """获取有结果的指令 (用于因子分析)"""
+    def get_instructions_with_outcome(self, days_back: int = 90,
+                                      same_day_only: bool = False) -> List[Dict]:
+        """获取有结果的指令 (用于因子分析)
+
+        same_day_only=True: 只取「同日平仓」行 (exit_time 与 execution_time 同一日历日)。
+          [RFC-232] 因子台账原把跨日持有行与日内行混池统计, 而跨日行 = 「收盘时仍水下」
+          才获豁免的隔夜臂 (W_WEEK / 再入场首夜, 见 app/playbook/overnight_decision.py),
+          按浮亏选样 ⇒ 豁免臂的亏损被记到触发因子头上 (实测 900 行窗: 日内 412 笔
+          +$3,098/PF 1.82, 跨日 73 笔 −$5,863/PF 0.19)。
+        时间戳缺失的行无法判跨日 → 保留 (不静默丢行; 生产 2026-07-01 起已结算行时间戳齐全,
+        缺失只会是测试/历史行)。
+        """
         conn = self._conn()
-        rows = conn.execute("""
+        sql = """
             SELECT * FROM playbook_instructions
             WHERE outcome IS NOT NULL
               AND outcome != 'holding'
               AND direction != 'SKIP'
-            ORDER BY date DESC
-            LIMIT ?
-        """, (days_back * 10,)).fetchall()
+        """
+        if same_day_only:
+            sql += """
+              AND (execution_time IS NULL OR exit_time IS NULL
+                   OR substr(execution_time, 1, 10) = substr(exit_time, 1, 10))
+            """
+        sql += " ORDER BY date DESC LIMIT ?"
+        rows = conn.execute(sql, (days_back * 10,)).fetchall()
         return [_row_to_dict(r) for r in rows]
 
     def get_recent_instructions(self, limit: int = 50, include_skip: bool = False) -> List[Dict]:

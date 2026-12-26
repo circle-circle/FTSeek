@@ -43,6 +43,8 @@ def test_first_run_full_then_silent(mod):
     first = mod.build_report(dry=False)
     assert first.strip(), "首次运行必须输出全量 (用户要先看到整块板)"
     assert "因子权重对账" in first
+    assert "剔零WR" not in first, "RFC-112 后 WR 与剔零WR 恒等, 双列已退役 (RFC-232)"
+    assert "同日平仓行" in first, "台账口径 (交易日 horizon) 必须写在表下脚注"
     assert mod.PRODUCT.exists(), "产物未落盘"
     assert mod.build_report(dry=False) == "", "对账面未变却输出了 ⇒ 会天天刷屏"
     assert mod.build_report(force=True, dry=False).strip(), "--force 应忽略 state 再出全量"
@@ -94,10 +96,10 @@ def test_six_classes_detectable(mod):
         # F: verdict negative 而现金为正
         item("f_rulerclash", eff=2, ledger_n=179, ledger_wr=0.352, ledger_total_pnl=250.0,
              ledger_pf=1.12, ledger_verdict="negative"),
-        # G: verdict negative, 但剔非结果行后胜率过半 (negative 由分母口径驱动)
-        item("g_denominator", eff=0, ledger_n=100, ledger_wins=57, ledger_losses=43,
+        # G: verdict negative 但已结算胜率过半 ⇒ 判负来自 PF<0.8 金额腿 (不是分母口径)
+        item("g_moneyleg", eff=0, ledger_n=100, ledger_wins=57, ledger_losses=43,
              ledger_n_decided=100, ledger_wr_decided=0.57, ledger_nonoutcome_share=0.60,
-             ledger_wr=0.228, ledger_total_pnl=0.0, ledger_verdict="negative"),
+             ledger_wr=0.57, ledger_pf=0.6, ledger_total_pnl=-120.0, ledger_verdict="negative"),
     ]}
     mm = mod.find_mismatches(data)
     assert "a_pos_neg" in "".join(mm["A_正权重负证据"])
@@ -109,8 +111,10 @@ def test_six_classes_detectable(mod):
     assert "d_thin" in "".join(mm["D_小样本高权重"])
     assert "e_wrongpenalty" in "".join(mm["E_罚错"])
     assert "f_rulerclash" in "".join(mm["F_尺子冲突"])
-    assert "g_denominator" in "".join(mm["G_台账分母口径"]), \
-        "分母口径类必须可检出 (negative 却剔零后胜率过半)"
+    g_txt = "".join(mm["G_金额腿判负"])
+    assert "g_moneyleg" in g_txt, "金额腿判负类必须可检出 (negative 却已结算胜率过半)"
+    assert "57/100" in g_txt and "PF=0.6" in g_txt, \
+        "G 类必须打已结算分母 (57/100 口径) 与 PF —— 不得再现 wins/全部行 的错除法"
 
 
 def test_disabled_factor_not_reported_as_A(mod):

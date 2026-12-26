@@ -22,8 +22,15 @@
     D 小样本高权重      eff>0 且 台账 n<30 (权重之王压在 n=1 的因子上)
     E 罚错了            eff<0 且 verdict!=negative 且现金口径 >0
     F 尺子冲突          verdict=negative 而 total_pnl>0 (或反向) —— 胜率口径与金额口径分歧
-    G 台账分母口径      verdict=negative 但**剔掉非结果行** (missed/already_held/void, pnl 为 NULL/0)
-                        后胜率 ≥50% ⇒ 该 negative 是分母口径造出来的, 不是"亏钱"
+    G 金额腿判负        verdict=negative 但**已结算胜率** ≥50% ⇒ negative 由 PF<0.8 的金额腿判出,
+                        不是胜率问题 (RFC-112 起 win_rate = wins/(wins+losses), 非结果行已不进分母;
+                        旧版文案「分母口径造出的 negative」已失效, 见 RFC-232)
+
+台账口径 (RFC-232): playbook_factor_stats(level='single'/'pair') = **同日平仓行** (exit_time 与
+    execution_time 同一日历日)。跨日持有行 = 「收盘时仍水下」才获豁免的隔夜臂 (W_WEEK /
+    再入场首夜), 按浮亏选样; 混进因子台账会把豁免臂的亏损记到因子头上 (900 行窗实测:
+    日内 412 笔 +$3,098/PF 1.82, 跨日 73 笔 −$5,863/PF 0.19)。跨日因子读数只记在
+    level='single_overnight', 不入 verdict; 臂级统计见 scripts/overnight_arm_report.py。
 
 静默契约
     只在**对账面发生变化**时输出 (首次运行输出全量); 无变化 → 零输出 = 不推送。
@@ -175,21 +182,21 @@ def find_mismatches(data: dict) -> dict:
         if (vd == "negative" and (tot or 0) > 0) or (vd == "positive" and (tot or 0) < 0):
             F.append((abs(tot or 0), f"{it['factor']}(verdict={vd} 但 ${tot:+.0f}, WR={it['ledger_wr']:.1%}, "
                                      f"PF={it['ledger_pf']}, n={n})"))
-        # G: verdict=negative 却建立在"把非结果行(missed/already_held/void, pnl 为 NULL/0)计入分母"上
+        # G: verdict=negative 但已结算胜率 ≥50% ⇒ 判负来自 PF<0.8 金额腿 (RFC-112 起 win_rate 已
+        #    剔除非结果行, 不再是分母口径问题; 旧版按 wins/total 的除法标签已删 — RFC-232)
         wrd = it.get("ledger_wr_decided")
         if vd == "negative" and wrd is not None and wrd >= 0.5:
-            G.append((it.get("ledger_nonoutcome_share") or 0,
-                      f"{it['factor']}(现口径 WR={it['ledger_wr']:.1%}={it['ledger_wins']}/"
-                      f"{it['ledger_n']}, 剔非结果行后 WR={wrd:.1%}={it['ledger_wins']}/"
-                      f"{it['ledger_n_decided']}, 非结果行占"
-                      f"{(it.get('ledger_nonoutcome_share') or 0):.0%})"))
+            G.append((abs(tot or 0),
+                      f"{it['factor']}(WR={wrd:.1%}={it['ledger_wins']}/"
+                      f"{it['ledger_n_decided']}, PF={it.get('ledger_pf')}, "
+                      f"金额${tot:+.0f}, n总={it['ledger_n']})"))
 
     def _flat(pairs, reverse=True):
         return [t for _, t in sorted(pairs, key=lambda x: x[0], reverse=reverse)]
 
     return {"A_正权重负证据": _flat(A), "B_IC通道反号": _flat(B),
             "C_Σhist双计存量": sorted(C), "D_小样本高权重": _flat(D),
-            "E_罚错": _flat(E, reverse=False), "F_尺子冲突": _flat(F), "G_台账分母口径": _flat(G)}
+            "E_罚错": _flat(E, reverse=False), "F_尺子冲突": _flat(F), "G_金额腿判负": _flat(G)}
 
 
 def _render(data: dict, mm: dict, changed: list, first_run: bool) -> str:
@@ -199,21 +206,25 @@ def _render(data: dict, mm: dict, changed: list, first_run: bool) -> str:
          f"台账 = `{data['ledger_db']}` 的 `playbook_factor_stats(single)`，更新于 "
          f"{(data['ledger_updated_at'] or '?')[:16]}Z；IC 快照 {(data['ic_snapshot'] or '?')[:16]}。",
          ""]
-    L.append("| 因子 | en | base | ic_adj | Σhist | **eff** | 台账n | WR | 剔零WR | 金额$ | verdict |")
+    L.append("| 因子 | en | base | ic_adj | Σhist | **eff** | n总 | n结算 | WR | 金额$ | verdict |")
     L.append("|---|---|---|---|---|---|---|---|---|---|---|")
     for it in sorted(data["items"], key=lambda x: (-x["eff"], x["factor"])):
         wr = f"{it['ledger_wr']:.0%}" if it["ledger_wr"] is not None else "—"
-        wrd = f"{it['ledger_wr_decided']:.0%}" if it.get("ledger_wr_decided") is not None else "—"
+        dec = it.get("ledger_n_decided")
+        dec_s = f"{dec}" if dec is not None else "—"
         tot = f"{it['ledger_total_pnl']:+.0f}" if it["ledger_total_pnl"] is not None else "—"
         gate = " ⚙" if it["resonance_gated"] else ""
         L.append(f"| {it['factor']}{gate} | {'✔' if it['enabled'] else '✘'} | {it['base']:+d} | "
                  f"{it['ic_adj']:+d} | {it['sigma_hist']:+d} | **{it['eff']:+d}** | "
-                 f"{it['ledger_n'] if it['ledger_n'] is not None else '—'} | {wr} | {wrd} | {tot} | "
+                 f"{it['ledger_n'] if it['ledger_n'] is not None else '—'} | {dec_s} | {wr} | {tot} | "
                  f"{it['ledger_verdict'] or '—'} |")
     L.append("")
     L.append("_⚙ = 有共振门控 (无 volume_expansion/insider_cluster_buy 共振时该项贡献回退为 0)。_")
-    L.append("_WR = 台账胜率 = win/全部行; **剔零WR = win/(win+loss)** —— 台账分母含 missed/already_held/void "
-             "等**非结果行** (pnl 为 NULL/0), 两列差异即分母口径量级。_")
+    L.append("_口径: 台账 = playbook_factor_stats(level='single') = **同日平仓行** (exit_time 与 "
+             "execution_time 同一日历日); 跨日持有行 (隔夜臂 W_WEEK 水下豁免, 按浮亏选样) 另记 "
+             "level='single_overnight', 不入 verdict。_")
+    L.append("_n总 = 该因子触发的全部指令行 (含 missed/already_held 等未成交行); n结算 = wins+losses "
+             "= WR 的分母 (RFC-112 起, 非结果行不进分母); 金额$ = 触发行净额合计。_")
     L.append("")
     titles = {
         "A_正权重负证据": "① 正权重买『负证据』(enabled, eff>0, verdict=negative, n≥30)",
@@ -222,7 +233,7 @@ def _render(data: dict, mm: dict, changed: list, first_run: bool) -> str:
         "D_小样本高权重": "④ 正权重压在样本不足的因子上 (台账 n<30)",
         "E_罚错": "⑤ 罚错了 (eff<0 但台账非 negative 且现金为正)",
         "F_尺子冲突": "⑥ 尺子冲突 (verdict 胜率口径与现金口径反向)",
-        "G_台账分母口径": "⑦ 台账分母口径: verdict=negative 但剔掉非结果行后胜率≥50%",
+        "G_金额腿判负": "⑦ 金额腿判负 (verdict=negative 但已结算胜率≥50% — 成因是 PF<0.8, 非分母)",
     }
     for k, title in titles.items():
         v = mm[k]

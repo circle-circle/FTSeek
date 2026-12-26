@@ -354,3 +354,26 @@ PY
 | 三套 n 是三个轴（665/297/476） | 读 `factor_ic_backfill.py` L272-303 与 `db.py` L971-982 | 任一轴其实同源 ⇒ §4.2 不成立 |
 | `trade_wr` 无交易路径消费者 | `grep -rn "trade_wr" app/ scripts/ ops/ tests/` | app/ 下有消费者 ⇒ T7 严重度上调 |
 | 本批零交易行为变更 | `git show --stat` + `git diff HEAD~1 -- config/ app/` + 对账器只读钉 | 出现 config/app 行为改动 ⇒ 立即回滚本批 |
+
+## 10. 二轮修订 (2026-12-26, RFC-232): horizon 口径 — 本文件的 negative 结论被证伪
+
+本文件全篇 (含 §4.1 的"分母口径根因"与 §5 的 T1-T7 排序) **未区分持仓周期**; 2026-12-26
+用户问「基于主要日内交易合理性核查」后复算 900 行窗 (2026-09-10 → 12-24, 485 已结算):
+
+| 口径 | n | WR | 净额$ | PF |
+|---|---|---|---|---|
+| 同日平仓 (exit_time 与 execution_time 同一日历日) | 412 | 84.0% | **+3,098** | 1.82 |
+| 跨日持有 (隔夜臂) | 73 | 52.1% | **−5,863** | 0.19 |
+| 合计 (本轮之前的台账口径) | 485 | 79.2% | −2,765 | 0.75 |
+
+- 跨日组 = 收盘时仍水下才获豁免的隔夜臂 (`overnight_hold_enabled: false` + `loser_overnight_enabled: true`,
+  见 `app/playbook/overnight_decision.py`), **按浮亏选样** ⇒ 豁免臂的亏损被记到触发因子头上。
+- 分层后 4 个 negative 因子 (news_positive / earnings_beat_streak / pe_below_industry /
+  insider_net_buy) 全部翻 positive; 12/26 报表 ① 的 2 项同批翻正。
+- 反向同样成立: 同日口径下各因子 WR 与"不含该因子的日内行"比较 |z|≤1.32, 无一显著
+  ⇒ 也不能据此上调权重 (样本判别轴是 horizon, 不是因子)。
+- §4.1 的「分母口径根因」已被 RFC-112 (2026-09-26) 修掉: 实测 `playbook_factor_stats`
+  全部行 `win_rate == wins/(wins+losses)`, WR 与 剔零WR 两列恒等; 判负成因是 PF<0.8 金额腿。
+  对账器 ⑦ (G 类) 已改名「金额腿判负」并删掉 `wins/全部行` 错除法 (113/277=40.8% 被标成 80.1%)。
+- 处置: 见 `docs/decisions/RFC-232-factor-ledger-horizon-split.md`。**权重本批一分未改**;
+  新暴露 ⑤ 罚错 5 项 (pe_below_industry eff−8 而同日 verdict=positive +$1,010 等) 待裁。
