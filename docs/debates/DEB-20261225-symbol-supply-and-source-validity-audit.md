@@ -269,3 +269,10 @@ venv/bin/python scripts/deb20261210_da_research_age_shadow.py --from 2026-12-10 
 - **凭据**：主仓改动位于 `app/catalyst/event_classifier.py`、`app/event_stream/market_brief.py`、`scripts/da_chain_contract_audit.py`、`scripts/da_event_context_shadow.py`、`scripts/data_freshness_watchdog.py` 及聚焦测试；仓外生产改动位于 `data_collector.py`、`market_scanner.py`、`pipeline.py`、`recommendation_evidence.py` 及聚焦测试。R0 净额另记 `DEB-20261225-stop-loss-and-net-rr-design.md` §9。文件 SHA256 以当次交接回执为准，未提交、未 push。
 - **验证**：主仓联合束 **159 passed**；仓外 Skill 完整套件 **198 passed / 1 skipped**；棘轮/根目录治理 **51 passed / 4 warnings**；`py_compile`、undefined-name、scoped `git diff --check` 均通过。12-24 真实旧 checkpoint 只读回放 `artifact_status=OK`、24 张旧卡 `UNAVAILABLE`，无误报新契约错误；输出 `/tmp/ftseek-repair-audit-20261224.json`。
 - **未执行/未验证**：未跑主仓全量 pytest。12-28 自然产物已于 21:26 CST 落盘（进程窗 21:02–21:26），最终审计器只读复核 `artifact_status=OK`、19 张卡无新契约错误，scanner 可见 `degraded=7`；但该进程结束后仍有 evidence/audit 修复，不能据此宣称全部修复已激活，须待下一自然运行并绑定文件身份。未主动重跑生产 DA、未重启、未下单、未推送；主仓常驻进程的实际激活状态须另凭部署回执确认。
+
+### 7.8 主仓提交与隔离重启回执（2026-12-28）
+
+- 主仓实现提交 `f91ad20fa2966f907deaf8ed3776690cd047d6e4`，只含本批 13 个文件；`D0_FIRST_DAY_RECOVERY` 及其他 Agent WIP 未纳入。暂存区独立副本复跑主仓联合束 **159 passed**。
+- 重启前未平仓为 CAT SHORT3、AVGO LONG6、PDD LONG31、MSFT LONG10、AAPL LONG14；`playbook_exits.db` 为 633 BOOKED / 972 TERMINAL。其余 `app/scripts` 与非本批配置改动临时 stash，工作区仅保留本提交后执行 `systemctl restart ftseek-us`。
+- 重启于 **22:18:11 CST**，MainPID **2405442**、NRestarts=0；`startup_smoke_check.py --wait 90` **8/8 通过**，Dashboard 127.0.0.1:8901 LISTEN，启动日志无 Traceback/CRITICAL/ERROR。重启后 5 笔未平仓及 633/972 账本不变，其他 WIP 已恢复。
+- 仓外 Skill 仍由 cron 新进程加载；本节只证明主仓常驻进程已加载本提交，不把仓外全部修复视为已激活。
