@@ -10,12 +10,12 @@
 
 | 事项 | 下一机械点 | 当前边界 |
 |---|---|---|
-| R0净风险/净RR测量（DEB-20261225-stop-loss） | **12-28复查已修缺失分类与provisional汇总；52P；下一自然审计持续验`da_net_risk_summary_v1`** | 数量缺失独立`INVALID_QUANTITY`；费用未知仅保留逐笔provisional，不进有效覆盖/中位数/风险总额；12-24纠正为valid1/几何有效2/覆盖0.5、费用已知净RR中位1.4661、realizedR+0.0278、风险$309.7845；未改交易/尺寸/SL/REAL/DB字段，未重启/提交/push |
-| RFC-232因子台账horizon窗口一致性 | **12-28已修双查询双LIMIT越窗补数；94P；最终补丁激活未验** | 同日/跨日现只在同一LIMIT快照内分层，日期判据、权重与交易行为不变；新增11行/LIMIT10反例；本批未主动重启，未提交/push |
+| R0净风险/净RR测量（DEB-20261225-stop-loss） | **12-28复查已修缺失分类与provisional汇总；52P；下一自然审计持续验`da_net_risk_summary_v1`** | 数量缺失独立`INVALID_QUANTITY`；费用未知仅保留逐笔provisional，不进有效覆盖/中位数/风险总额；12-24纠正为valid1/几何有效2/覆盖0.5、费用已知净RR中位1.4661、realizedR+0.0278、风险$309.7845；未改交易/尺寸/SL/REAL/DB字段；实现已随3e56ae457提交并push，最终激活未验 |
+| RFC-232因子台账horizon窗口一致性 | **12-28已修双查询双LIMIT越窗补数；94P；最终补丁激活未验** | 同日/跨日现只在同一LIMIT快照内分层，日期判据、权重与交易行为不变；新增11行/LIMIT10反例；本批未主动重启，实现已随3e56ae457提交并push |
 | DA/EXT源头质量与供给可观测性（DEB-20261225-symbol-supply） | **已重启激活：MainPID2118579、启动冒烟8/8；已ff合入origin/main（60c817e05）**；下一ET自然交易日12-28按DEB §7.3五项断言验收 | 187项功能测试通过；棘轮132P/3既存F；主仓b2096d47d与f773bb130已推送origin并ff合入main，仓外afceb6f本地提交，其他WIP未纳入。三仓CAT/AVGO/PDD与633 BOOKED/972 TERMINAL不变、Dashboard 8901 LISTEN、启动err0；未改阈值/交易/REAL；未跑全仓pytest |
-| 推送内容版本与回执一致性（DEB-20261223-push-versioned-delivery） | **12-28第二轮修复完成：跨日伪订正、全未知毛费/费毛比、backfill None；联合968P/1S；下一自然报告验证，最终补丁激活未验** | 新增跨日与全未知反例；空研究臂/空交易日零值不变；棘轮105P/1既存F（except934>930）、UTC棘轮转绿；未改交易/config/REAL，未提交/push，本批未主动重启 |
-| 全量推送盘点与回执/内容清理（DEB-20261228-push-inventory-and-delivery-cleanup） | **第一批已实施：回执假成功、IC/标的表现双发、RTH fade/fee_gate陈旧段、空输出、日周月报净额与周/月内容版本；664P/1S+棘轮106P；下一自然投递窗验收** | 仅内存替身/dry-run，未真推/下单/改交易或REAL；未主动重启、未改crontab/Hermes jobs、未提交/push。Hermes预写签名需统一delivered对账、REAL多生产面需deal_id实证，未宣称全部闭环 |
-| RFC-233挑战者断言核销（阶段0，record-only） | **12-28二轮修复完成：默认全期重扫、判定日盘前快照、非法/非有限输入与永久pending治理；16P+CLI dry通过；下一cron自然tick验收** | 30交易日/800 checks与M1–M6判据不变；零gate/交易/REAL改动；未跑生产回填、未写新台账；脚本cron新进程加载，无需主服务重启；未提交/push |
+| 推送内容版本与回执一致性（DEB-20261223-push-versioned-delivery） | **12-28第二轮修复完成：跨日伪订正、全未知毛费/费毛比、backfill None；联合968P/1S；下一自然报告验证，最终补丁激活未验** | 新增跨日与全未知反例；空研究臂/空交易日零值不变；棘轮105P/1既存F（except934>930）、UTC棘轮转绿；未改交易/config/REAL；实现已随3e56ae457提交并push，本批未主动重启 |
+| 全量推送盘点与回执/内容清理（DEB-20261228-push-inventory-and-delivery-cleanup） | **第一批已实施：回执假成功、IC/标的表现双发、RTH fade/fee_gate陈旧段、空输出、日周月报净额与周/月内容版本；664P/1S+棘轮106P；下一自然投递窗验收** | 仅内存替身/dry-run，未真推/下单/改交易或REAL；未主动重启、未改crontab/Hermes jobs；实现已提交3e56ae457并push。Hermes预写签名需统一delivered对账、REAL多生产面需deal_id实证，未宣称全部闭环 |
+| RFC-233挑战者断言核销（阶段0，record-only） | **12-28二轮修复完成：默认全期重扫、判定日盘前快照、非法/非有限输入与永久pending治理；16P+CLI dry通过；下一cron自然tick验收** | 30交易日/800 checks与M1–M6判据不变；零gate/交易/REAL改动；未跑生产回填、未写新台账；脚本cron新进程加载，无需主服务重启；实现已随3e56ae457提交并push |
 | P0 测量/对账实施（DEB-20261223 §13） | **已重启激活：MainPID1872503、启动冒烟8/8**；后续只看自然结算 | 联合358P、后续135P、W456 16P；entry-confirm latest已重算OBSERVE，app registry已加载；AAPL14股与618/618 BOOKED不变、Dashboard 8901 LISTEN、启动err0；交易行为/config/REAL未变 |
 | 批次1控制回执真实性（DEB-20261216 §7–§9） | **已提交`9033c1a74`并进入origin/main；主服务已激活**；启用紧急令牌前仍需真实券商历史单/最终回读验收 | **12-18复核：92P/1S＋完整250P、启动冒烟8/8、MainPID1399375；Dashboard socket active/listening**。token仍未配置、真实紧急API未调用；90日以前GTC不覆盖。其余守卫62P/4F，新增2F为后续EXT测试`test_ext_entry_deb20261217_hardening.py:134`固定UTC−5，另2F为既存except/config，不属批次1；批次2及真实券商验收另批 |
 | 全链优化实施批（DEB-20261218-fulltrace-optimization-implementation） | **f23530e21已进入origin/main；16:05已重启激活，MainPID1423928，启动冒烟8/8**；scripts-only 项待自然 tick，REAL 端到端另批 | 用户撤销终态、Kill Switch 三态/最终门、REAL 保护数量/撤单终态、全腿 ACK、EXT 恢复/补录、日K/VIX/期望/周报/告警/备份已落地。功能束1428P/14F（全为HEAD既存）；HEAD 1340P/17F，新增失败0；根目录79P。FCX SHORT34不变、非BOOKED=0、启动err0、Dashboard 8901 listening；真实券商/全仓pytest/异机恢复未验 |
@@ -108,15 +108,15 @@
 ## 2026-12-28 · 【用户「再核查当前所有推送事项并调整优化」】全量推送盘点与第一批清理
 
 - **已落地**：修DA bridge/DA供给/Playbook/REAL/VIX/健康检查/数据新鲜度等回执假成功；Hub显式多目标须全达；IC与标的表现默认只归档、综合周报唯一交付；RTH fade/fee_gate退出活跃推送；weekly_scorecard与内部人零信号静默；日周月报未知净额N/A、净均值分母纠正、旧胜率套话清理；周/月报增加内容版本回执。详细JSON/Obsidian证据不删除，未改交易/REAL/实验判据。
-- **凭据**：本批无commit，涉及30个实现文件、15个测试文件、4个治理/runbook/交接文件；主记录`docs/debates/DEB-20261228-push-inventory-and-delivery-cleanup.md`，扩展回执`DEB-20261223-push-versioned-delivery.md` §10，新增`tests/test_push_content_cleanup_20261228.py`。新增回执路径已双登记conftest与offline_chain_driver。
+- **凭据**：实现提交`3e56ae457`已push至`origin/fix/20261225-source-quality-observability`，涉及30个实现文件、15个测试文件、4个治理/runbook/交接文件；主记录`docs/debates/DEB-20261228-push-inventory-and-delivery-cleanup.md`，扩展回执`DEB-20261223-push-versioned-delivery.md` §10，新增`tests/test_push_content_cleanup_20261228.py`。新增回执路径已双登记conftest与offline_chain_driver；本回执文档另行提交。
 - **验证**：定向150P/1S + 邻近514P（合计664P/1S）；完整棘轮/治理106P全绿；py_compile、bash -n、undefined-names、scoped diff-check通过。真实归档dry-run日报217字符/周报593字符，退役段与旧胜率建议机器断言不存在；未触发真实通知。
-- **未验证/未闭环**：未跑全仓pytest，未主动重启/提交/push/改crontab或Hermes jobs，最终主服务补丁与自然投递窗未验。Hermes预写签名需统一pending→delivered对账；REAL多生产面需先按deal_id实证；其余存量紧急旁路与哈希尾换行迁移另批，未宣称全量推送架构闭环。
+- **未验证/未闭环**：未跑全仓pytest，未主动重启或改crontab/Hermes jobs，最终主服务补丁与自然投递窗未验；实现`3e56ae457`已push，本回执文档另行提交。Hermes预写签名需统一pending→delivered对账；REAL多生产面需先按deal_id实证；其余存量紧急旁路与哈希尾换行迁移另批，未宣称全量推送架构闭环。
 
 ## 2026-12-28 · 【用户「核查最新优化调整，如有缺陷执行补充和修复」】第二轮代码复核与修复
 
 - **已落地**：修复日报跨日伪订正、全未知毛额/费用/费毛比补0及backfill None崩溃；RFC-232双查询双LIMIT改为同一快照分层；R0数量缺失独立分类、费用未知provisional退出净汇总；RFC-233默认全期重扫、判定日盘前快照、非法输入/历史缺口/永久pending治理及CLI import；SMC只读连接、时区/空样本/半日市与净额口径；DA注入测试和EXT固定UTC夹具稳定化。未改交易阈值、SL/TP、尺寸、REAL、实验判据或数据库字段。
 - **关键纠正**：12-24 R0费用已知汇总改为`valid_n=1 / geometry_valid_n=2 / coverage=0.5 / planned_net_rr=1.4661 / realized_R=+0.0278 / risk=$309.7845`，费用未知1笔只留逐笔provisional；SMC killzone净额未知9笔单列，修正后n=1070且各格仍`|t|<2`。离线R审计935/1074及经济读数不变，仅两处累计日数纠正。P2未借修尺子重跑，仍关闭。
-- **凭据**：本批无commit，追加修复涉及11个实现文件、9个测试文件、7个治理/交接文件（在既有未提交批次之上）；`docs/debates/DEB-20261223-push-versioned-delivery.md` §9、`DEB-20261225-stop-loss-and-net-rr-design.md` §8、`DEB-20261227-smc-killzone-review.md`第二轮、`docs/decisions/RFC-232...md` §5、`RFC-233...md` §13及对应源码/测试；12-24 R0只读回放`/tmp/ftseek-r0-review-20261228-1224.json`。未提交/push。
+- **凭据**：实现`3e56ae457`已push，追加修复涉及11个实现文件、9个测试文件、7个治理/交接文件；`docs/debates/DEB-20261223-push-versioned-delivery.md` §9、`DEB-20261225-stop-loss-and-net-rr-design.md` §8、`DEB-20261227-smc-killzone-review.md`第二轮、`docs/decisions/RFC-232...md` §5、`RFC-233...md` §13及对应源码/测试；12-24 R0只读回放`/tmp/ftseek-r0-review-20261228-1224.json`。本回执文档另行提交。
 - **验证**：联合功能束`tests/test_push_report_versioning.py tests/test_review_notification_deb20261217.py tests/review/ tests/test_stage_stats.py tests/coordinator/test_push_hub.py tests/test_loss_exit_recovery_session.py tests/test_factor_analyzer.py tests/test_factor_weight_reconcile.py tests/test_factor_stats_denominator.py tests/test_playbook_db.py tests/test_playbook_price_ledger.py tests/test_da_chain_contract_audit.py tests/test_da_chain_source_quality.py tests/test_da_prompt_injection.py tests/test_challenger_claim_checker.py tests/test_smc_killzone_instruments.py tests/test_ext_entry_deb20261217_hardening.py -q` → **968 passed / 1 skipped**；完整棘轮/治理束 → **105 passed / 1 failed**（仅存量`except:pass 934>930`，UTC棘轮已绿）；py_compile、undefined-names、scoped diff-check通过。challenger CLI dry、SMC实跑、R0真实日与935笔离线审计均复跑。
 - **未验证**：未跑全仓pytest；下一自然日报/cron/审计产物未验。未主动重启，核查期间其他进程的重启不视作本最终补丁激活回执；未做生产回填或真实推送，未下单。`test_playbook_db.py`仍报告5次已登记capital_state生产库写入，非本批新增。
 

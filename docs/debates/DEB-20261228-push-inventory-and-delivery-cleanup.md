@@ -96,5 +96,6 @@
 3. **其余存量旁路**：Edge 周报、PositionSync、Dashboard、UE/RSSHub、备份与部分紧急回退尚未全部迁移；
    失败回退可以保留，但必须补真实回执，不应一刀切删除安全兜底。
 4. **报告哈希尾换行**：未做全局规范化迁移，避免改变已持久回执并制造一次性伪订正版。
-5. **部署与自然窗**：未主动重启、未提交/push、未改 crontab/Hermes jobs、未做真实投递。
+5. **部署与自然窗**：实现提交 `3e56ae457` 已推送至 `origin/fix/20261225-source-quality-observability`；
+   未主动重启、未改 crontab/Hermes jobs、未做真实投递，本回执文档另行提交。
    scripts/cron 新进程可加载新代码；主服务最终补丁激活与自然日报/周报/月报回执仍待验。

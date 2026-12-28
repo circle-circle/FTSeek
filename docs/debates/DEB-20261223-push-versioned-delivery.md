@@ -110,3 +110,4 @@
 - 回执、重复周报、退役段、空内容、日周月报净额与周/月内容版本的完整实施及未闭环项见
   `docs/debates/DEB-20261228-push-inventory-and-delivery-cleanup.md`。
 - 新结果：定向+邻近 **664 passed / 1 skipped**；完整棘轮 **106 passed**；未触发真实通知。
+- 实现提交 `3e56ae457` 已推送至 `origin/fix/20261225-source-quality-observability`；本回执文档另行提交。
