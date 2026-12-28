@@ -347,6 +347,12 @@ from app.push.channels import Channel  # noqa: E402
 import app.push as _app_push  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _anchor_delivery_state_sandbox(tmp_path, monkeypatch):
+    # 本模块用 importlib 别名加载，conftest 的规范模块名缝表无法覆盖，需显式隔离。
+    monkeypatch.setattr(tgr, "OUT_PUSH_STATE", tmp_path / "trigger_gate_anchor_push.json")
+
+
 class _MockChannel(Channel):
     def __init__(self, will_succeed=True):
         self.name = "mock"

@@ -85,11 +85,15 @@ def build_comparison_sheet(
             bundle = build(connection, day)
             payload = bundle.to_dict()
             h = payload["headline"]
+            net = h["net_pnl"]["value"]
+            gross = h["gross_pnl"]["value"]
+            win_rate = h["win_rate"]["value"]
+            net_s = f"${net:+.2f}" if isinstance(net, (int, float)) else "N/A"
+            gross_s = f"${gross:+.2f}" if isinstance(gross, (int, float)) else "N/A"
+            wr_s = f"{win_rate * 100:.1f}%" if isinstance(win_rate, (int, float)) else "N/A"
             rows.append(
                 f"| {day} | {h['trade_count']['value']} | "
-                f"${h['net_pnl']['value']:+.2f} | "
-                f"${h['gross_pnl']['value']:+.2f} | "
-                f"{h['win_rate']['value'] * 100:.1f}% |"
+                f"{net_s} | {gross_s} | {wr_s} |"
             )
         except Exception as exc:
             rows.append(f"| {day} | — | — | — | — |  # 构建失败: {exc}")

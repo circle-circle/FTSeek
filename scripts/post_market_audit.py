@@ -1120,24 +1120,8 @@ def run_audit(send: bool = True):
                 logger.warning("⚠️ 推送失败；不写送达状态，下次可补发。报告已保存到日志")
                 print(report)
 
-        # ── 催化回看闭环 (RFC-Catalyst 2026-05-27) ──
-        # 盘前催化预测 vs 实际涨跌 → 教训注入 → 下次盘前自动参考
-        try:
-            from app.catalyst.postmarket_review import run_postmarket_catalyst_review
-            logger.info("🧪 开始催化回看...")
-            review_result = run_postmarket_catalyst_review(scheduler=None)
-            if review_result and not review_result.get("skipped"):
-                logger.info(
-                    "✅ 催化回看完成: %d/%d 命中 (%.0f%%), %d 条教训",
-                    review_result.get("hits", 0),
-                    review_result.get("total", 0),
-                    review_result.get("accuracy", 0) * 100,
-                    review_result.get("lessons_count", 0),
-                )
-            else:
-                logger.info("🧪 催化回看: 无数据或已禁用")
-        except Exception as e:
-            logger.warning(f"🧪 催化回看失败 (不影响主报告): {e}")
+        # 催化回看模块已 TOMBSTONE 且生产输入键不存在；不再每日空调用。
+        # 历史实现保留在 app/catalyst/postmarket_review.py，复启须另核输入契约与消费方。
 
     finally:
         db.close()

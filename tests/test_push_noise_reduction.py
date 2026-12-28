@@ -52,6 +52,24 @@ def test_weekly_review_corrupt_state_fails_open(tmp_path, monkeypatch):
     assert st._weekly_review_already_sent("2026-11-13") is False
 
 
+def test_weekly_review_content_version_allows_real_correction(tmp_path, monkeypatch):
+    state = tmp_path / "weekly.json"
+    monkeypatch.setattr(st, "_WEEKLY_REVIEW_PUSH_STATE", state)
+    st._weekly_review_mark_sent("2026-11-13", "v1")
+    assert st._weekly_review_already_sent("2026-11-13", "v1") is True
+    assert st._weekly_review_already_sent("2026-11-13", "v2") is False
+    st._weekly_review_mark_sent("2026-11-13", "v2")
+    saved = json.loads(state.read_text())
+    assert saved["content_sha256"] == "v2"
+    assert saved["supersedes_sha256"] == "v1"
+
+
+def test_weekly_review_legacy_receipt_is_baseline_not_repush(tmp_path, monkeypatch):
+    state = tmp_path / "weekly.json"
+    state.write_text(json.dumps({"week_end": "2026-11-13", "pushed_at": "old"}))
+    monkeypatch.setattr(st, "_WEEKLY_REVIEW_PUSH_STATE", state)
+    assert st._weekly_review_already_sent("2026-11-13", "new-hash") is True
+
 def _trend_module():
     path = REPO / "ops" / "hermes" / "premarket_trend_verify.py"
     spec = importlib.util.spec_from_file_location("premarket_trend_verify_test", path)

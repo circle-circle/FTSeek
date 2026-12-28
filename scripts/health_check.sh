@@ -70,16 +70,19 @@ if [ -n "$ISSUES" ]; then
     DIFF=$((NOW - LAST_ALERT))
 
     if [ "$DIFF" -ge 1800 ]; then
-        echo "$NOW" > "$STATE_FILE"
-
         MSG="[FTSeek-US] 🏥 健康检查异常\n\n${ISSUES}\n时间: $(date '+%Y-%m-%d %H:%M')"
-
-        WEBHOOK=$(grep "DINGTALK_WEBHOOK_URL_US" "$PROJECT_DIR/.env.us" 2>/dev/null | cut -d= -f2-)
-        if [ -n "$WEBHOOK" ]; then
-            curl -sf -X POST "$WEBHOOK" \
-                -H "Content-Type: application/json" \
-                -d "{\"msgtype\":\"text\",\"text\":{\"content\":\"$MSG\"}}" \
-                >/dev/null 2>&1 || true
+        export MSG="$(printf '%b' "$MSG")"
+        if PYTHONPATH="$PROJECT_DIR" "$PROJECT_DIR/venv/bin/python3" - <<'PY'
+import os
+from app.push import push_text_safe
+from app.push.message import Category, Level
+raise SystemExit(0 if push_text_safe(
+    os.environ["MSG"], level=Level.HIGH, category=Category.HEALTH, sync=True) else 1)
+PY
+        then
+            echo "$NOW" > "$STATE_FILE"
+        else
+            echo "[$NOW_STR] ⚠️ 健康告警未确认送达，不写冷却，下轮重试" >> "$LOG_FILE"
         fi
     fi
 else

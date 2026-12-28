@@ -13,6 +13,7 @@ import os
 import time
 import threading
 import json
+import fcntl
 from datetime import datetime, date, timedelta
 from pathlib import Path
 from app.utils.timezone import now_et
@@ -33,43 +34,88 @@ ET = pytz.timezone("America/New_York")
 
 # 周报跨重启幂等：scheduler._last_weekly_review 仅进程内有效，60s Hub dedup 也覆盖不了重启。
 _WEEKLY_REVIEW_PUSH_STATE = get_project_root() / "data" / "weekly_review_push_state.json"
+_MONTHLY_REVIEW_PUSH_STATE = get_project_root() / "data" / "monthly_review_push_state.json"
+_LEGACY_MONTHLY_REVIEW_SENTINEL = get_project_root() / "data" / ".last_monthly_review"
 _DAILY_REVIEW_PUSH_STATE = get_project_root() / "data" / "daily_review_push_state.json"
 
 
-def _daily_review_already_sent(report_date: str) -> bool:
-    """业务级日报送达回执；生成哨兵 `.last_daily_review` 不再兼任投递回执。"""
+def _daily_review_receipt(report_date: str) -> dict:
     try:
         state = json.loads(_DAILY_REVIEW_PUSH_STATE.read_text(encoding="utf-8"))
-        return state.get("report_date") == report_date and bool(state.get("pushed_at"))
+        return state if state.get("report_date") == report_date else {}
     except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _daily_review_already_sent(report_date: str, content_sha256: str = None) -> bool:
+    """按日期+内容版本判断送达；旧日期回执仅在首次迁移时作兼容基线。"""
+    state = _daily_review_receipt(report_date)
+    if not state.get("pushed_at"):
         return False
+    if content_sha256 is None:
+        return True
+    previous = state.get("content_sha256")
+    return not previous or previous == content_sha256
 
 
-def _daily_review_mark_sent(report_date: str) -> None:
+def _daily_review_mark_sent(report_date: str, content_sha256: str = None,
+                            snapshot_seq: int = 0) -> None:
     from app.utils.atomic_write import atomic_write_json
 
+    previous = _daily_review_receipt(report_date)
+    previous_sha256 = previous.get("content_sha256")
     atomic_write_json(_DAILY_REVIEW_PUSH_STATE, {
         "report_date": report_date,
         "pushed_at": datetime.now(ET).isoformat(timespec="seconds"),
         "category": "REVIEW_DAILY",
+        "content_sha256": content_sha256 or previous_sha256,
+        "snapshot_seq": int(snapshot_seq or previous.get("snapshot_seq") or time.time_ns()),
+        "supersedes_sha256": (
+            previous_sha256
+            if content_sha256 and previous_sha256 and previous_sha256 != content_sha256
+            else None
+        ),
+        "legacy_receipt_adopted": bool(previous and not previous_sha256 and content_sha256),
     })
 
 
-def _weekly_review_already_sent(week_end: str) -> bool:
+def _weekly_review_receipt(week_end: str) -> dict:
     try:
         state = json.loads(_WEEKLY_REVIEW_PUSH_STATE.read_text(encoding="utf-8"))
-        return state.get("week_end") == week_end
+        return state if state.get("week_end") == week_end else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _weekly_review_already_sent(week_end: str, content_sha256: str = None) -> bool:
+    try:
+        state = _weekly_review_receipt(week_end)
+        if not state.get("pushed_at"):
+            return False
+        if content_sha256 is None:
+            return True
+        previous = state.get("content_sha256")
+        return not previous or previous == content_sha256
     except (OSError, ValueError, TypeError):
         return False  # 状态缺失/损坏宁可重推一次，不丢周报
 
 
-def _weekly_review_mark_sent(week_end: str) -> None:
+def _weekly_review_mark_sent(week_end: str, content_sha256: str = None) -> None:
     try:
+        previous = _weekly_review_receipt(week_end)
+        previous_sha256 = previous.get("content_sha256")
         path = Path(_WEEKLY_REVIEW_PUSH_STATE)
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps({
             "week_end": week_end,
             "pushed_at": datetime.now(ET).isoformat(timespec="seconds"),
+            "content_sha256": content_sha256 or previous_sha256,
+            "supersedes_sha256": (
+                previous_sha256
+                if content_sha256 and previous_sha256 and previous_sha256 != content_sha256
+                else None
+            ),
+            "legacy_receipt_adopted": bool(previous and not previous_sha256 and content_sha256),
         }, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, path)
     except Exception:
@@ -398,45 +444,91 @@ def check_daily_review(scheduler: 'TradingScheduler'):
         except Exception as _rae:
             logger.debug(f"[Recommendations] 准确率触发异常（不影响主流程）: {_rae}")
 
-        # 生成与投递分离：`.last_daily_review` 只是生成哨兵；独立 pushed_at 回执
+        # 生成与投递分离：`.last_daily_review` 只是生成哨兵；独立内容版本回执
         # 只在同步通道确认成功后写入。发送重试读取已保存 JSON，不重跑模型/教训副作用。
         from pathlib import Path as _RP
+        from app.push.reporting import report_content_sha256
         _review_marker = _RP("data/.last_daily_review")
         _report_date = now_et.date().isoformat()
-        _done = getattr(scheduler, '_last_review_date', None) == now_et.date()
-        if not _done:
-            _done = _daily_review_already_sent(_report_date)
-        if not _done:
+        snapshot_seq = time.time_ns()
+        try:
+            from app.review.daily_review import DailyReviewGenerator
+            generator = DailyReviewGenerator()
             try:
-                from app.review.daily_review import DailyReviewGenerator
-                generator = DailyReviewGenerator()
+                review = generator.get_report(_report_date)
+            except (OSError, ValueError) as load_err:
+                logger.warning(f"[日报] 已存报告读取失败，将重新生成: {load_err}")
+                review = None
+            generated_now = review is None
+            if generated_now:
+                review = generator.generate(_report_date)
+                # 只有生成并保存成功后才写生成哨兵；失败时下轮仍可重试。
                 try:
-                    review = generator.get_report(_report_date)
-                except (OSError, ValueError) as load_err:
-                    logger.warning(f"[日报] 已存报告读取失败，将重新生成: {load_err}")
-                    review = None
-                generated_now = review is None
-                if generated_now:
-                    review = generator.generate(_report_date)
-                    # 只有生成并保存成功后才写生成哨兵；失败时下轮仍可重试。
-                    try:
-                        _review_marker.write_text(_report_date)
-                    except OSError:
-                        logger.warning("[日报] 生成哨兵写入失败", exc_info=True)
-                pushed = _push_review_text(scheduler, _format_daily_review(report=review), "日报")
-                if pushed:
-                    scheduler._last_review_date = now_et.date()
-                    try:
-                        _daily_review_mark_sent(_report_date)
-                    except OSError:
-                        logger.warning("[日报] 送达回执写入失败（重启后可能补发一次）", exc_info=True)
-                    logger.info(f"[日报] 复盘已确认投递：{_report_date}")
-                else:
-                    logger.warning(f"[日报] 投递未确认，保留待重试状态：{_report_date}")
-                # 已存报告的补发只负责投递；后置分析/教训写入仅随新生成执行一次。
-                if not generated_now:
-                    return
-                
+                    _review_marker.write_text(_report_date)
+                except OSError:
+                    logger.warning("[日报] 生成哨兵写入失败", exc_info=True)
+            review_text = _format_daily_review(report=review)
+            content_sha256 = report_content_sha256(review_text)
+            if (getattr(scheduler, '_last_review_date', None) == now_et.date()
+                    and getattr(scheduler, '_last_review_content_sha256', None) == content_sha256):
+                return
+            lock_path = _DAILY_REVIEW_PUSH_STATE.with_suffix(".lock")
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            with lock_path.open("a+", encoding="utf-8") as lock_file:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                try:
+                    # 锁内再查：并发生成只允许较新的快照进入投递。
+                    if (getattr(scheduler, '_last_review_date', None) == now_et.date()
+                            and getattr(scheduler, '_last_review_content_sha256', None) == content_sha256):
+                        return
+                    previous_receipt = _daily_review_receipt(_report_date)
+                    previous_sha256 = previous_receipt.get("content_sha256")
+                    previous_seq = int(previous_receipt.get("snapshot_seq") or 0)
+                    memory_sha256 = getattr(scheduler, '_last_review_content_sha256', None)
+                    memory_seq = int(getattr(scheduler, '_last_review_snapshot_seq', 0) or 0)
+                    if (getattr(scheduler, '_last_review_date', None) == now_et.date()
+                            and memory_sha256 and memory_sha256 != content_sha256
+                            and (not previous_sha256 or memory_seq >= previous_seq)):
+                        # 回执写盘失败时，进程内最后成功版本仍是订正关系的真源。
+                        # 仅限同一交易日 — 否则跨日会把昨日哈希误标成「同日订正」。
+                        previous_sha256 = memory_sha256
+                        previous_seq = max(previous_seq, memory_seq)
+                    if previous_seq and snapshot_seq < previous_seq:
+                        logger.warning("[日报] 丢弃过旧快照，禁止覆盖新版本: %s < %s",
+                                       snapshot_seq, previous_seq)
+                        return
+                    if previous_seq and snapshot_seq == previous_seq and previous_sha256 != content_sha256:
+                        logger.error("[日报] 同序快照内容冲突，停止自动投递: %s", content_sha256[:12])
+                        return
+                    _done = _daily_review_already_sent(_report_date, content_sha256)
+                    if not _done:
+                        pushed = _push_review_text(
+                            scheduler, review_text, "日报",
+                            content_sha256=content_sha256,
+                            supersedes_sha256=(
+                                previous_sha256 if previous_sha256 != content_sha256 else None),
+                        )
+                    else:
+                        pushed = True
+                    if pushed:
+                        scheduler._last_review_date = now_et.date()
+                        scheduler._last_review_content_sha256 = content_sha256
+                        scheduler._last_review_snapshot_seq = snapshot_seq
+                        if previous_sha256 != content_sha256 or not previous_receipt.get("pushed_at"):
+                            try:
+                                _daily_review_mark_sent(
+                                    _report_date, content_sha256, snapshot_seq=snapshot_seq)
+                            except OSError:
+                                logger.warning("[日报] 送达回执写入失败；进程内版本守卫继续防重", exc_info=True)
+                        logger.info(f"[日报] 复盘已确认投递：{_report_date} / {content_sha256[:12]}")
+                    else:
+                        logger.warning(f"[日报] 投递未确认，保留待重试状态：{_report_date}")
+                finally:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            # 已存报告的补发只负责投递；后置分析/教训写入仅随新生成执行一次。
+            if not generated_now:
+                return
+            if generated_now:
                 # P3 (2026-05-03): Review Orchestrator — 辩论增强复盘 + LLM Issue 注入
                 # 2026-05-05 升级: 移到 run_review_loop 之前, 将 LLM 辩论提取的 Issue 注入 review dict
                 # 使 IssueDetector 能检测 LLM 提取的 Issue, ActionExecutor 能自动修复
@@ -644,8 +736,8 @@ def check_daily_review(scheduler: 'TradingScheduler'):
                 # shadow_trades 表已无数据，Playbook shadow 走独立生命周期
 
 
-            except Exception as e:
-                logger.error(f"[日报] 复盘推送失败：{e}", exc_info=True)
+        except Exception as e:
+            logger.error(f"[日报] 复盘推送失败：{e}", exc_info=True)
 
 
 def _weekly_review_due_window(now_et: datetime):
@@ -706,17 +798,33 @@ def check_weekly_review(scheduler: 'TradingScheduler'):
         if not hasattr(scheduler, '_last_weekly_review'):
             scheduler._last_weekly_review = None
 
-        if scheduler._last_weekly_review != week_end and not _weekly_review_already_sent(week_end):
-            try:
-                from app.review.weekly_review import generate_weekly_review
-                report = generate_weekly_review(week_start, week_end)
-                if _push_review_text(scheduler, _format_weekly_review(report=report), "周报"):
-                    scheduler._last_weekly_review = week_end
-                    _weekly_review_mark_sent(week_end)
-                    logger.info(f"[周报] 复盘已确认投递：{week_start} 至 {week_end}")
-                else:
-                    logger.warning(f"[周报] 投递未确认，保留待重试：{week_start} 至 {week_end}")
-                    return
+        try:
+            from app.review.weekly_review import generate_weekly_review
+            from app.push.reporting import report_content_sha256
+            report = generate_weekly_review(week_start, week_end)
+            review_text = _format_weekly_review(report=report)
+            content_sha256 = report_content_sha256(review_text)
+            previous_receipt = _weekly_review_receipt(week_end)
+            previous_sha256 = previous_receipt.get("content_sha256")
+            if (getattr(scheduler, "_last_weekly_review", None) == week_end
+                    and getattr(scheduler, "_last_weekly_review_content_sha256", None) == content_sha256):
+                return
+            if _weekly_review_already_sent(week_end, content_sha256):
+                scheduler._last_weekly_review = week_end
+                scheduler._last_weekly_review_content_sha256 = content_sha256
+                if previous_sha256 is None and previous_receipt:
+                    _weekly_review_mark_sent(week_end, content_sha256)
+                return
+            if _push_review_text(
+                    scheduler, review_text, "周报", content_sha256=content_sha256,
+                    supersedes_sha256=(previous_sha256 if previous_sha256 != content_sha256 else None)):
+                scheduler._last_weekly_review = week_end
+                scheduler._last_weekly_review_content_sha256 = content_sha256
+                _weekly_review_mark_sent(week_end, content_sha256)
+                logger.info(f"[周报] 复盘已确认投递：{week_start} 至 {week_end} / {content_sha256[:12]}")
+            else:
+                logger.warning(f"[周报] 投递未确认，保留待重试：{week_start} 至 {week_end}")
+                return
                 
                 # 2026-05-02: 接入完整 review_loop 闭环 (替代已废弃的 AutoTuner)
                 try:
@@ -819,8 +927,8 @@ def check_weekly_review(scheduler: 'TradingScheduler'):
                 except Exception as sie:
                     logger.debug(f"[系统性问题] 周度分析失败: {sie}")
                 # ── Task #30 结束 ──
-            except Exception as e:
-                logger.error(f"[周报] 复盘推送失败：{e}", exc_info=True)
+        except Exception as e:
+            logger.error(f"[周报] 复盘推送失败：{e}", exc_info=True)
             
             # ── LLM 周度假设生成 (角色重定位 2026-05-13) ──
             # 每周五盘后调 LLM 生成 1-3 个参数调整提议
@@ -860,6 +968,37 @@ def check_weekly_review(scheduler: 'TradingScheduler'):
             # ── LLM 周度假设生成结束 ──
 
 
+def _monthly_review_receipt(review_key: str) -> dict:
+    try:
+        state = json.loads(_MONTHLY_REVIEW_PUSH_STATE.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        state = {}
+    if state.get("review_key") == review_key:
+        return state
+    try:
+        legacy = _LEGACY_MONTHLY_REVIEW_SENTINEL.read_text(encoding="utf-8").strip()
+    except OSError:
+        legacy = ""
+    if legacy == review_key:
+        return {"review_key": review_key, "pushed_at": "legacy"}
+    return {}
+
+
+def _monthly_review_mark_sent(review_key: str, content_sha256: str) -> None:
+    from app.utils.atomic_write import atomic_write_json
+    previous = _monthly_review_receipt(review_key)
+    previous_sha256 = previous.get("content_sha256")
+    atomic_write_json(_MONTHLY_REVIEW_PUSH_STATE, {
+        "review_key": review_key,
+        "pushed_at": datetime.now(ET).isoformat(timespec="seconds"),
+        "category": "REVIEW_MONTHLY",
+        "content_sha256": content_sha256,
+        "supersedes_sha256": (
+            previous_sha256 if previous_sha256 and previous_sha256 != content_sha256 else None),
+        "legacy_receipt_adopted": bool(previous and not previous_sha256),
+    })
+
+
 def check_monthly_review(scheduler: 'TradingScheduler'):
     """
     每月 1 日 10:00+ ET 触发月报推送
@@ -879,29 +1018,37 @@ def check_monthly_review(scheduler: 'TradingScheduler'):
             month = now_et.month - 1
         
         review_key = f"{year}-{month:02d}"
-        
-        sentinel = os.path.join(os.path.dirname(__file__), '..', '..', 'data', '.last_monthly_review')
-        try:
-            if os.path.exists(sentinel) and open(sentinel).read().strip() == review_key:
-                return
-        except Exception:
-            pass
         if getattr(scheduler, '_last_monthly_review', None) == review_key:
-            return
+            # 内存只作快速跳过；内容版本仍以持久回执为准。
+            if getattr(scheduler, '_last_monthly_review_content_sha256', None):
+                previous_receipt = _monthly_review_receipt(review_key)
+                if previous_receipt.get("content_sha256") == getattr(
+                        scheduler, '_last_monthly_review_content_sha256'):
+                    return
         try:
             from app.review.monthly_review import generate_monthly_review
+            from app.push.reporting import report_content_sha256
             report = generate_monthly_review(year, month)
-            pushed = _push_review_text(scheduler, _format_monthly_review(report=report), "月报")
+            review_text = _format_monthly_review(report=report)
+            content_sha256 = report_content_sha256(review_text)
+            previous_receipt = _monthly_review_receipt(review_key)
+            previous_sha256 = previous_receipt.get("content_sha256")
+            if previous_receipt and (not previous_sha256 or previous_sha256 == content_sha256):
+                scheduler._last_monthly_review = review_key
+                scheduler._last_monthly_review_content_sha256 = content_sha256
+                if previous_sha256 is None:
+                    _monthly_review_mark_sent(review_key, content_sha256)
+                return
+            pushed = _push_review_text(
+                scheduler, review_text, "月报", content_sha256=content_sha256,
+                supersedes_sha256=(previous_sha256 if previous_sha256 != content_sha256 else None))
             if not pushed:
                 logger.warning(f"[月报] 投递未确认，保留待重试：{year}年{month}月")
                 return
             scheduler._last_monthly_review = review_key
-            logger.info(f"[月报] 复盘已确认投递：{year}年{month}月")
-            try:
-                with open(sentinel, 'w') as _f:
-                    _f.write(review_key)
-            except Exception:
-                pass
+            scheduler._last_monthly_review_content_sha256 = content_sha256
+            _monthly_review_mark_sent(review_key, content_sha256)
+            logger.info(f"[月报] 复盘已确认投递：{year}年{month}月 / {content_sha256[:12]}")
             
             # 2026-05-02: 接入 review_loop 闭环
             try:
@@ -1062,16 +1209,25 @@ def _mark_review_hint_pushed(fp: str) -> None:
         logger.warning(f"[ReviewLoop] 次日提示去重状态写失败 (下轮可能重推一次): {e}")
 
 
-def _push_review_text(scheduler, text: str, label: str) -> bool:
-    """复盘报告推送；返回是否已被 Hub 接受或旧通道成功发送，供跨重启幂等记账。"""
+def _push_review_text(scheduler, text: str, label: str,
+                      content_sha256: str = None,
+                      supersedes_sha256: str = None) -> bool:
+    """复盘报告推送；日报可带内容版本，周/月报保持原调用语义。"""
+    rendered_text = text
     try:
         from app.push import get_push_hub, PushMessage, Level, Category
         first_nl = text.find("\n")
         title = text[:first_nl] if first_nl > 0 else text[:60]
         body = text[first_nl + 1:] if first_nl > 0 else ""
+        if content_sha256:
+            from app.push.reporting import versioned_report_text
+            title, body = versioned_report_text(
+                title, body, content_sha256, supersedes_sha256)
+        rendered_text = f"{title}\n{body}"
+        dedup_suffix = f":{content_sha256[:16]}" if content_sha256 else ""
         ok = get_push_hub().push(PushMessage(
             title=title, body=body, level=Level.NORMAL, category=Category.SYSTEM,
-            dedup_key=f"review:{label}:{title}",
+            dedup_key=f"review:{label}:{title}{dedup_suffix}",
         ), sync=True)
         if not ok:
             logger.warning(f"[{label}] PushHub 全通道失败 (已落盘 push_failures.jsonl)")
@@ -1079,7 +1235,7 @@ def _push_review_text(scheduler, text: str, label: str) -> bool:
     except Exception as e:
         logger.warning(f"[{label}] PushHub 异常 ({e}), 退化单通道")
         if scheduler.notifier:
-            return bool(scheduler.notifier.send_text(text))
+            return bool(scheduler.notifier.send_text(rendered_text))
         return False
 
 
@@ -1092,63 +1248,16 @@ def _format_trade_net(row: dict) -> str:
 
 
 def _format_daily_review(report: dict) -> str:
-    """格式化日报为文本 (v2.0: 综合评分 + 6维度 + 市场状态)"""
+    """格式化日报为手机短摘要：结算、执行去向、风险与行动项；技术细节仅归档。"""
     date_str = report.get('report_date', '')
     summary = report.get('summary', {})
-    version = report.get('report_version', '1.0')
-    
     total = summary.get('total_trades') or 0
     closed = summary.get('closed_trades') or 0
-    wins = summary.get('winning_trades') or 0
     pnl = summary.get('total_pnl') or 0
     win_rate = summary.get('win_rate') or 0
     
     pnl_sign = "+" if pnl >= 0 else ""
     pnl_emoji = "🟢" if pnl > 0 else "🔴" if pnl < 0 else "⚪"
-    
-    # ── v2.0: 综合评分 ──
-    score_data = report.get('review_score', {})
-    score = score_data.get('overall_score')
-    score_status = score_data.get('status', 'unknown')
-    score_text = ""
-    if score is not None:
-        score_emoji = "🟢" if score >= 7 else "🟡" if score >= 5 else "🔴"
-        status_map = {'excellent': '优秀', 'good': '良好', 'needs_improvement': '需改进', 'critical': '警告', 'no_trades': '无交易'}
-        score_text = f"\n{score_emoji} 今日评分: {score:.1f}/10 ({status_map.get(score_status, score_status)})"
-        # 6维度简要
-        dims = report.get('dimensions', {})
-        if dims:
-            score_text += "\n  📊 6维度:"
-            dim_labels = {
-                'signal_quality': '信号质量', 'voting_consistency': '投票一致性',
-                'execution_quality': '执行质量', 'risk_compliance': '风控合规',
-                'funnel_diagnosis': '漏斗诊断', 'attribution_learning': '归因学习',
-            }
-            for key, label in dim_labels.items():
-                dim = dims.get(key, {})
-                if key == 'risk_compliance':
-                    val = dim.get('risk_score')
-                    score_text += f"\n    {label}: {val:.1f}/10" if val else f"\n    {label}: N/A"
-                elif key == 'signal_quality':
-                    assessment = dim.get('assessment', '')
-                    score_text += f"\n    {label}: {assessment}" if assessment else f"\n    {label}: N/A"
-                else:
-                    status = dim.get('status', dim.get('data_available', ''))
-                    if isinstance(status, bool):
-                        # data_available=False 是"无数据"而非"失败" (如执行质量依赖未填充的 trade_attribution)
-                        status = '✅' if status else 'N/A'
-                    elif status:
-                        status = str(status)
-                    else:
-                        status = 'N/A'
-                    score_text += f"\n    {label}: {status}"
-    
-    # ── v2.0: 市场状态 ──
-    regime = report.get('market_regime', {})
-    regime_text = ""
-    regime_state = regime.get('state', 'unknown')
-    if regime_state and regime_state != 'unknown':
-        regime_text = f"\n🌍 市场状态: {regime_state} ({regime.get('confidence', 'low')})"
     
     # 信号漏斗 (2026-08-01: 数据源已改 playbook_instructions, 标签随源)
     funnel = report.get('signal_funnel', {})
@@ -1159,19 +1268,11 @@ def _format_daily_review(report: dict) -> str:
         funnel_text += " (" + ", ".join(f"{k}:{v}" for k, v in sorted(_bd.items())) + ")"
     _source_breakdown = funnel.get('by_source_direction') or {}
     if _source_breakdown:
-        funnel_text += "\n• 来源: " + ", ".join(
-            f"{source}:{count}" for source, count in _source_breakdown.items()
-        )
-    
-    # 拒绝分析
-    rejections = report.get('rejection_analysis') or {}
-    rej_text = ""
-    if (rejections.get('total') or 0) > 0:
-        top = rejections.get('top_rejector', 'unknown')
-        rej_text = f"\n🚫 拒绝分析\n• 总拒绝: {rejections['total']} 次\n• TOP 原因: {top}"
-        by_reason = rejections.get('by_reason', {})
-        if by_reason:
-            rej_text += "\n• 分类: " + ", ".join([f"{k}:{v}" for k, v in list(by_reason.items())[:3]])
+        _ranked_sources = sorted(_source_breakdown.items(), key=lambda kv: (-kv[1], kv[0]))
+        _source_text = ", ".join(f"{source}:{count}" for source, count in _ranked_sources[:3])
+        if len(_ranked_sources) > 3:
+            _source_text += f", 其他:{sum(count for _, count in _ranked_sources[3:])}"
+        funnel_text += "\n• 来源: " + _source_text
     
     # 资金状态
     capital = report.get('capital_state', {})
@@ -1204,90 +1305,13 @@ def _format_daily_review(report: dict) -> str:
             + (" ⚠️待核≠越权，需查关联证据" if pending else "")
         )
     
-    # Phase 5: 逐笔交易分析摘要 (2026-05-02 新增)
-    trade_analyses = report.get('trade_analyses', [])
-    verdict_text = ""
-    if trade_analyses:
-        verdict_counts = {}
-        for ta in trade_analyses:
-            v = ta.get('verdict', '未知')
-            verdict_counts[v] = verdict_counts.get(v, 0) + 1
-        
-        verdict_parts = [f"{v}: {c}笔" for v, c in verdict_counts.items()]
-        verdict_text = f"\n🔍 交易判定\n• {' | '.join(verdict_parts)}"
-        
-        # 显示需要辩论的交易
-        debate_trades = [ta for ta in trade_analyses if ta.get('needs_debate')]
-        if debate_trades:
-            verdict_text += f"\n⚡ 待辩论: {len(debate_trades)}笔"
-            for dt in debate_trades[:2]:
-                verdict_text += f"\n  • #{dt['trade_id']} {dt['symbol']} ({dt['verdict']}): {dt['debate_reason'][:40]}"
-    
-    # 改进建议
-    suggestions = report.get('improvement_suggestions', ['暂无'])
-    suggestions_text = chr(10).join(['• ' + s for s in (suggestions if suggestions else ['暂无'])])
-
-    # ── Phase 6: 五因子归因 (2026-08-01 退役标注, 用户裁"做减法") ──
-    # 该块三重失真: ①过早止盈/延迟止损系死分支 (shadow_account.py else 内条件与
-    # in_rule_range 互斥, 恒 $0) ②噪声符号与标签相反 (负值实为规则外盈利)
-    # ③规则基线 (旧持仓天数规则) 已退役, 日内 playbook 单全被判"规则外噪声"。
-    # 停止推送数字, JSON 保留备查; 模块整体待 08-07 后下线。
-    attribution_data = report.get('attribution_data', {})
-    five_factor = attribution_data.get('five_factor', {})
-    five_factor_text = ""
-    if five_factor.get('five_factor_available'):
-        five_factor_text = ("\n🔬 五因子归因: ⚠️ 基线已退役 (旧持仓规则 vs 日内 playbook), "
-                            "读数无效 — 模块待 08-07 后下线")
-
-    # ── 逐笔交易详情 (新增) ──
-    trade_detail_text = ""
-    trade_analyses = report.get('trade_analyses', [])
-    trades_summary = report.get('summary', {}).get('trades', [])
-
-    if trade_analyses:
-        td_lines = ["\n📋 逐笔交易明细"]
-        for ta in trade_analyses:
-            sym = ta.get('symbol', '')
-            direction = ta.get('direction', '')
-            dir_emoji = "📈" if direction == "LONG" else "📉" if direction == "SHORT" else ""
-            entry = ta.get('entry_price', 0)
-            exit_ = ta.get('exit_price', 0)
-            # 2026-08-01 修复: 循环变量原名 pnl/pnl_sign/pnl_emoji 会覆盖头部总盈亏变量
-            # (07-31 推送"总盈亏 $-0.48"=最后一笔 ORCL, 真值 -140.06) — 改名隔离
-            t_pnl_text = _format_trade_net(ta)
-            pnl_pct = ta.get('pnl_pct', 0)
-            exit_reason = ta.get('exit_reason', '')
-            holding = ta.get('holding_hours', 0)
-            verdict = ta.get('verdict', '')
-
-            td_lines.append(
-                f"\n  {dir_emoji} {sym} ({direction})"
-                f"\n    买入: ${entry:,.2f} → 卖出: ${exit_:,.2f}"
-                f"\n    {t_pnl_text} ({pnl_pct*100:+.1f}%) | 持仓: {holding:.1f}h"
-                f"\n    退出: {exit_reason} | 判定: {verdict}"
-            )
-        trade_detail_text = "\n".join(td_lines)
-
-    elif trades_summary:
-        td_lines = ["\n📋 逐笔交易明细"]
-        for t in trades_summary:
-            sym = t.get('symbol', '')
-            direction = t.get('direction', '')
-            dir_emoji = "📈" if direction == "LONG" else "📉" if direction == "SHORT" else ""
-            entry = t.get('entry_price', 0)
-            exit_ = t.get('exit_price', 0)
-            t_pnl_text = _format_trade_net(t)
-            pnl_pct = t.get('pnl_pct', 0)
-            exit_reason = t.get('exit_reason', '')
-            holding = t.get('holding_hours', 0)
-
-            td_lines.append(
-                f"\n  {dir_emoji} {sym} ({direction})"
-                f"\n    买入: ${entry:,.2f} → 卖出: ${exit_:,.2f}"
-                f"\n    {t_pnl_text} ({pnl_pct*100:+.1f}%) | 持仓: {holding:.1f}h"
-                f"\n    退出: {exit_reason}"
-            )
-        trade_detail_text = "\n".join(td_lines)
+    suggestions = report.get('improvement_suggestions') or []
+    if total == 0 and closed == 0:
+        suggestions = []  # 无交易不是需要每日提醒的异常，不推"系统正常/等待信号"套话。
+    suggestions_text = chr(10).join(['• ' + str(s) for s in suggestions[:3]])
+    action_text = f"\n📝 下一步\n{suggestions_text}" if suggestions_text else ""
+    funnel_section = f"\n📈 指令与来源\n{funnel_text}" if (
+        funnel.get('total_decisions', 0) or funnel.get('by_source_direction')) else ""
 
     # 净口径头部 (2026-08-01, DEB-20260730 D1): 毛/费/净三列 + 净胜率 + 假盈利
     # 旧 JSON 无净字段 → 回退毛口径渲染
@@ -1356,38 +1380,35 @@ def _format_daily_review(report: dict) -> str:
             + (f", 假盈利 {_fake} 笔" if _fake else "") + ")\n"
             + _money + _partial_tail + _ov_tail + _facts
         )
+    elif net_unknown or summary.get('net_measurable_n') is not None:
+        # 当前 JSON 的 None 表示净额不可核，不是旧 JSON 缺字段；不得回退毛收益冒充最终净额。
+        header_emoji = "🟠"
+        pnl_lines = (
+            f"• 可核胜率：N/A（{net_measurable} 笔可核样本）\n"
+            f"• 全平净：N/A（{net_unknown} 笔净额未知，先补齐费用/成交证据）"
+        )
     else:
         header_emoji = pnl_emoji
-        pnl_lines = f"• 胜率：{win_rate*100:.1f}%\n• 总盈亏：${pnl_sign}{pnl:.2f}"
+        pnl_lines = f"• 胜率：{win_rate*100:.1f}%\n• 总盈亏：${pnl_sign}{pnl:.2f}（旧 JSON 毛口径）"
 
-    return f"""📊 FTSeek-US 每日复盘 v{version} ({date_str})
+    return f"""📊 FTSeek-US 每日复盘 ({date_str})
 
-{header_emoji} 交易统计
-• 总交易：{total} 笔
-• 已平仓：{closed} 笔（可核 {net_measurable} / 待核 {net_unknown}）
-• 可核盈利：{wins} 笔
-{pnl_lines}{score_text}{regime_text}
-
-📈 信号漏斗
-{funnel_text}
-{rej_text}{cap_text}{plan_text}{verdict_text}{five_factor_text}{trade_detail_text}
-
-📝 改进建议
-{suggestions_text}
+{header_emoji} 今日结算
+• 总交易：{total} 笔 | 已平仓：{closed} 笔（可核 {net_measurable} / 待核 {net_unknown}）
+{pnl_lines}{cap_text}{plan_text}{funnel_section}{action_text}
 
 ⏰ 生成时间：{datetime.now(ET).strftime('%Y-%m-%d %H:%M')} ET
 """
 
 
 def _format_weekly_review(report: dict) -> str:
-    """格式化周报为文本 (2026-04-25 升级: 与日报对齐 + 周度特有分析)"""
+    """格式化周报为手机短摘要；旧实验与技术研究轴仅在详细归档保留。"""
     period_start = report.get('period_start', '')
     period_end = report.get('period_end', '')
     summary = report.get('summary', {})
     
     total = summary.get('total_trades') or 0
     closed = summary.get('closed_trades') or 0
-    wins = summary.get('winning_trades') or 0
     pnl = summary.get('total_pnl') or 0
     win_rate = summary.get('win_rate') or 0
     
@@ -1399,9 +1420,9 @@ def _format_weekly_review(report: dict) -> str:
     cap_text = ""
     if capital and 'start_equity' in capital:
         cap_text = (
-            f"\n💰 资金曲线\n"
+            f"\n💰 账户快照（与已实现净额口径不同）\n"
             f"• 期初: ${capital['start_equity']:,.0f} → 期末: ${capital['end_equity']:,.0f}\n"
-            f"• 周收益: ${pnl_sign}{capital.get('weekly_pnl', 0):,.2f} ({capital.get('weekly_return_pct', 0):.2f}%)\n"
+            f"• 快照变动: ${pnl_sign}{capital.get('weekly_pnl', 0):,.2f} ({capital.get('weekly_return_pct', 0):.2f}%)\n"
             f"• 最大回撤: {capital.get('max_drawdown_pct', 0):.2f}%"
         )
     
@@ -1411,21 +1432,11 @@ def _format_weekly_review(report: dict) -> str:
     funnel_text = f"• {_wdec_label}: {funnel.get('total_decisions', 0)} 条"
     _wsource_breakdown = funnel.get('by_source_direction') or {}
     if _wsource_breakdown:
-        funnel_text += "\n• 来源: " + ", ".join(
-            f"{source}:{count}" for source, count in _wsource_breakdown.items()
-        )
-    
-    # 拒绝趋势
-    rejections = report.get('rejection_trend') or {}
-    rej_text = ""
-    if (rejections.get('total') or 0) > 0:
-        trend = rejections.get('trend', 'stable')
-        trend_emoji = "📈" if trend == "increasing" else "📉" if trend == "decreasing" else "➡️"
-        top = rejections.get('top_rejector', 'unknown')
-        rej_text = (
-            f"\n🚫 拒绝趋势 (总 {rejections['total']} 次)\n"
-            f"• 趋势: {trend_emoji} {trend} | TOP 原因: {top}"
-        )
+        _wranked_sources = sorted(_wsource_breakdown.items(), key=lambda kv: (-kv[1], kv[0]))
+        _wsource_text = ", ".join(f"{source}:{count}" for source, count in _wranked_sources[:3])
+        if len(_wranked_sources) > 3:
+            _wsource_text += f", 其他:{sum(count for _, count in _wranked_sources[3:])}"
+        funnel_text += "\n• 来源: " + _wsource_text
     
     # 逐日对比
     daily_comp = report.get('daily_comparison', {})
@@ -1440,92 +1451,74 @@ def _format_weekly_review(report: dict) -> str:
         if best:
             daily_text += f"\n  👑 最佳: {best}"
     
-    # 一致性
-    consistency = report.get('consistency_score', {})
-    cons_text = ""
-    if consistency.get('score') is not None and 'note' not in consistency:
-        cons_emoji = "🟢" if consistency.get('interpretation') == 'high' else "🟡" if consistency.get('interpretation') == 'medium' else "🔴"
-        cons_text = f"\n🎯 一致性: {cons_emoji} {consistency['score']:.2f} ({consistency.get('interpretation', 'unknown')})"
-    
     # 策略表现
     strategy_text = ""
     strategies = report.get('strategy_performance', {}).get('strategy_breakdown', {})
+    strategies = {k: v for k, v in strategies.items() if k and k.lower() != 'unknown'}
     if strategies:
-        strategy_text = "\n📈 策略表现"
-        for k, v in strategies.items():
+        strategy_text = "\n📈 策略表现（毛口径）"
+        for k, v in list(strategies.items())[:3]:
             strategy_text += f"\n  {k}: {v.get('trades', 0)} 笔, 胜率 {v.get('win_rate', 0)*100:.1f}%, 盈亏 ${v.get('pnl', 0):,.2f}"
     
     # 改进计划
     plan_items = report.get('improvement_plan', [])
+    if len(plan_items) == 1 and '本周交易执行正常' in str(plan_items[0].get('action', '')):
+        _week_net = summary.get('total_pnl_net')
+        if _week_net is not None:
+            _pending_text = f"，另有 {summary.get('net_unknown_count') or 0} 笔待核" if summary.get('net_unknown_count') else ""
+            plan_items = [{'action': f"本周可核净收益 {_week_net:+.2f}{_pending_text}，按既定策略继续",
+                           'priority': 'low'}]
+    if (summary.get('total_pnl_net') or 0) < 0 and not any(
+            '净收益' in str(p.get('action', '')) for p in plan_items):
+        # 兼容旧 JSON：净亏损时不得继续照抄"执行正常/胜率达标"的陈旧套话。
+        plan_items = [{'action': f"本周净收益 {summary['total_pnl_net']:+.2f}，先核查净亏损来源",
+                       'priority': 'high'}] + [
+            p for p in plan_items if '本周交易执行正常' not in str(p.get('action', ''))]
     plan_text = chr(10).join([f"• {p.get('action', '')} [{p.get('priority', 'low')}]" for p in plan_items]) or '继续执行当前策略'
-
-    # RFC-061 cohort A/B 退出实验 (OKR KR2.1/KR2.2 退出对齐 T+5 alpha 的增量)
-    cohort_text = ""
-    cohort = report.get('cohort_ab') or {}
-    if cohort and not cohort.get('error'):
-        try:
-            from app.review.cohort_ab import format_cohort_text
-            cohort_text = "\n" + format_cohort_text(cohort)
-        except Exception:
-            cohort_text = ""
-
-    # 2026-08-01 (议题四尺子固化): 方向稳定性 + 方向×regime 交叉 (已执行口径, 双基准戒律:
-    #   此处 T+1 命中为 entry 基准; open 基准孪生读数见周六 direction_scorecard 四象限块)
-    dax_text = ""
-    dax = report.get('direction_axes') or {}
-    if dax and not dax.get('error'):
-        stab = dax.get('stability_exec') or {}
-        if stab:
-            dax_text = "\n🧭 方向稳定性 (已执行·近5周)"
-            for d in ("BUY", "SELL_SHORT"):
-                s = stab.get(d)
-                if not s:
-                    continue
-                icon = "🟢" if s["streak"] >= 4 else "🔴" if s["streak"] <= -4 else "🟡"
-                dax_text += f"\n  {d}: {icon} {s['verdict']} (streak {s['streak']:+d})"
-        cross = dax.get('cross_exec') or {}
-        rows = [(d, rg, a) for d, rs in cross.items() for rg, a in rs.items()
-                if a.get("n", 0) >= 8]
-        if rows:
-            dax_text += "\n  方向×环境: " + " | ".join(
-                f"{d}/{rg} n{a['n']} {a['hit_t1']}%" for d, rg, a in sorted(rows))
 
     # 净口径头部 (2026-08-01, DEB-20260730 D1), 旧 JSON 无净字段回退毛口径
     _wpnl_net = summary.get('total_pnl_net')
+    _wmeasurable = summary.get('net_measurable_n')
+    _wunknown = summary.get('net_unknown_count') or 0
+    if _wmeasurable is None:
+        _wmeasurable = max(0, closed - _wunknown)
     if _wpnl_net is not None:
         _wfees = summary.get('fees_total') or 0
         _wwr_net = (summary.get('win_rate_net') or 0) * 100
         _wfake = summary.get('fake_wins', 0)
-        header_emoji = "🟢" if _wpnl_net > 0 else "🔴" if _wpnl_net < 0 else "⚪"
+        header_emoji = "🟠" if _wunknown else ("🟢" if _wpnl_net > 0 else "🔴" if _wpnl_net < 0 else "⚪")
         pnl_lines = (
-            f"• 胜率：{win_rate*100:.1f}% (净 {_wwr_net:.1f}%"
-            + (f", 假盈利 {_wfake} 笔" if _wfake else "") + ")\n"
-            f"• 总盈亏：毛 ${pnl:+,.2f} | 费 ${_wfees:,.2f} | 净 ${_wpnl_net:+,.2f}\n"
-            f"• 平均每笔: 毛 ${summary.get('avg_pnl_per_trade', 0):+,.2f} | 净 ${(_wpnl_net / closed if closed else 0):+,.2f}"
+            f"• 胜率：毛 {win_rate*100:.1f}% | 可核净 {_wwr_net:.1f}%"
+            + (f", 假盈利 {_wfake} 笔" if _wfake else "") + "\n"
+            f"• 总盈亏：毛 ${pnl:+,.2f} | 已记录费用 ${_wfees:,.2f} | 全平净 ${_wpnl_net:+,.2f}"
+            + (f"（{_wunknown} 笔待核）" if _wunknown else "") + "\n"
+            f"• 平均每笔: 毛 ${summary.get('avg_pnl_per_trade', 0):+,.2f} | 可核净 ${(_wpnl_net / _wmeasurable if _wmeasurable else 0):+,.2f}"
+        )
+    elif _wunknown or summary.get('net_measurable_n') is not None:
+        header_emoji = "🟠"
+        pnl_lines = (
+            f"• 总交易：{total} 笔 (已平仓 {closed})\n"
+            f"• 可核净胜率：N/A（{_wmeasurable} 笔可核样本）\n"
+            f"• 全平净：N/A（{_wunknown} 笔净额未知；毛 ${pnl:+,.2f} 不作最终收益）"
         )
     else:
         header_emoji = pnl_emoji
-        pnl_lines = (f"• 胜率：{win_rate*100:.1f}%\n• 总盈亏：${pnl_sign}{pnl:,.2f}\n"
+        pnl_lines = (f"• 胜率：{win_rate*100:.1f}%\n• 总盈亏：${pnl_sign}{pnl:,.2f}（旧 JSON 毛口径）\n"
                      f"• 平均每笔: ${summary.get('avg_pnl_per_trade', 0):,.2f}")
 
+    weekly_funnel_section = f"\n📈 指令与来源\n{funnel_text}" if (
+        funnel.get('total_decisions', 0) or funnel.get('by_source_direction')) else ""
     return f"""📊 FTSeek-US 每周复盘
 
 📅 周期：{period_start} 至 {period_end}
 
 {header_emoji} 周度统计
 • 总交易：{total} 笔 (已平仓 {closed})
-• 盈利笔数：{wins} 笔
 {pnl_lines}
 {cap_text}
-
-📈 信号漏斗
-{funnel_text}
-{rej_text}
-{cons_text}
+{weekly_funnel_section}
 {daily_text}
 {strategy_text}
-{cohort_text}
-{dax_text}
 
 📋 下周计划
 {plan_text}
@@ -1558,27 +1551,41 @@ def _format_monthly_review(report: dict) -> str:
 
     # 净口径头部 (旧 JSON 无 total_pnl_net → 回退毛口径)
     pnl_net = perf.get('total_pnl_net')
+    net_measurable = perf.get('net_measurable_n')
+    net_unknown = perf.get('net_unknown_count') or 0
+    if net_measurable is None:
+        net_measurable = max(0, closed - net_unknown)
     if pnl_net is not None:
         _fees = perf.get('fees_total') or 0
         _wr_net = (perf.get('win_rate_net') or 0) * 100
         _fake = perf.get('fake_wins', 0)
-        header_emoji = "🟢" if pnl_net > 0 else "🔴" if pnl_net < 0 else "⚪"
+        header_emoji = "🟠" if net_unknown else ("🟢" if pnl_net > 0 else "🔴" if pnl_net < 0 else "⚪")
         pnl_lines = (
             f"• 总交易：{total} 笔 (已平仓 {closed})\n"
-            f"• 胜率：{win_rate*100:.1f}% (净 {_wr_net:.1f}%"
-            + (f", 假盈利 {_fake} 笔" if _fake else "") + ")\n"
-            f"• 总盈亏：毛 ${pnl:+,.2f} | 费 ${_fees:,.2f} | 净 ${pnl_net:+,.2f}\n"
+            f"• 胜率：毛 {win_rate*100:.1f}% | 可核净 {_wr_net:.1f}%"
+            + (f", 假盈利 {_fake} 笔" if _fake else "") + "\n"
+            f"• 总盈亏：毛 ${pnl:+,.2f} | 已记录费用 ${_fees:,.2f} | 全平净 ${pnl_net:+,.2f}"
+            + (f"（{net_unknown} 笔待核）" if net_unknown else "") + "\n"
             f"• 平均每笔: 毛 ${(pnl / closed if closed else 0):+,.2f} "
-            f"| 净 ${(pnl_net / closed if closed else 0):+,.2f}"
+            f"| 可核净 ${(pnl_net / net_measurable if net_measurable else 0):+,.2f}"
+        )
+    elif net_unknown or perf.get('net_measurable_n') is not None:
+        header_emoji = "🟠"
+        pnl_lines = (
+            f"• 总交易：{total} 笔 (已平仓 {closed})\n"
+            f"• 可核净胜率：N/A（{net_measurable} 笔可核样本）\n"
+            f"• 全平净：N/A（{net_unknown} 笔净额未知；毛 ${pnl:+,.2f} 不作最终收益）"
         )
     else:
         header_emoji = pnl_emoji
         pnl_lines = (
             f"• 总交易：{total} 笔\n"
             f"• 胜率：{win_rate*100:.1f}%\n"
-            f"• 总盈亏：${pnl_sign}{pnl:,.2f} (毛口径, 本报告生成于净口径上线前)"
+            f"• 总盈亏：${pnl_sign}{pnl:,.2f}（旧 JSON 毛口径）"
         )
 
+    from app.review.monthly_review import build_next_month_plan
+    next_plan_text = chr(10).join(['• ' + p for p in build_next_month_plan(perf)])
     return f"""📊 FTSeek-US 每月复盘
 
 📅 周期：{year}年{month}月
@@ -1592,12 +1599,8 @@ def _format_monthly_review(report: dict) -> str:
 • 最大单笔亏损：${risk.get('max_single_loss', 0):.2f}
 • 最大回撤：${risk.get('max_drawdown', 0):.2f}
 
-📈 投票分析
-• 平均信号强度：{report.get('voting_analysis', {}).get('avg_signal_strength', 0)}
-• 平均置信度：{report.get('voting_analysis', {}).get('avg_signal_confidence', 0)*100:.1f}%
-
 📋 下月计划
-{chr(10).join(['• ' + p for p in report.get('next_month_plan', [])])}
+{next_plan_text}
 
 ⏰ 生成时间：{datetime.now(ET).strftime('%Y-%m-%d %H:%M')} ET
 """

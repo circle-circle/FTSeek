@@ -196,7 +196,7 @@ class PlaybookPusher:
 
         return self._send(message, dedup_key=f"playbook:morning:{trade_date}", sync=sync)
 
-    def push_evening_tracking(self, trade_date: str = None) -> bool:
+    def push_evening_tracking(self, trade_date: str = None) -> Optional[bool]:
         """
         盘后推送: 今日追踪结果
 
@@ -207,20 +207,21 @@ class PlaybookPusher:
            ✅ 执行 $120.10 | 持仓中 | 浮盈 +$30
            MFE +$135 | MAE -$45
         今日总结: 执行 2/3, 浮盈 +$110
+        返回: True=通道确认送达；False=发送失败；None=非交易日/无内容（无需补发）。
         """
         if trade_date is None:
             trade_date = _et_trade_date(now_et())
 
         if not is_trading_day(date.fromisoformat(trade_date)):
-            return False
+            return None
 
         instructions = self.db.get_instructions_by_date(trade_date)
         if not instructions:
-            return False
+            return None
 
         message = self._format_evening_message(trade_date, instructions)
         return self._send(message, dedup_key=f"playbook:evening:{trade_date}",
-                          title="📊 Playbook 盘后追踪")
+                          title="📊 Playbook 盘后追踪", sync=True)
 
     # ========== 格式化 ==========
 

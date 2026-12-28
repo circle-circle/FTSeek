@@ -38,6 +38,7 @@ sys.path.insert(0, PROJECT_ROOT)
 
 OUT_LATEST = Path(PROJECT_ROOT) / "data" / "trigger_gate_latest.json"
 OUT_HISTORY = Path(PROJECT_ROOT) / "data" / "trigger_gate_history.jsonl"
+OUT_PUSH_STATE = Path(PROJECT_ROOT) / "data" / "trigger_gate_anchor_push.json"
 
 # 同口径时序锚点 (2026-09-06 修尺子)。
 #   病灶: history 每行的 since 随 `--days 30` 滚动 — 实测 10 行里 since 分别是
@@ -374,9 +375,22 @@ def push_anchor_verdict(result: dict, prior_anchor_days=None) -> dict:
     day = (result.get("generated_at") or result.get("timestamp") or "")[:10]
     if prior_anchor_days is None:
         prior_anchor_days = {d for d, _, _, _ in _history_anchor_points()[0]}
-    if day and day in prior_anchor_days:
+    # history 是生成证据，不再兼任送达回执。首次以 history 旧日期作迁移基线；
+    # 此后只有 hub 确认成功的日期才进入 delivered_days，失败可跨轮补发。
+    try:
+        state = json.loads(OUT_PUSH_STATE.read_text(encoding="utf-8"))
+        delivered_days = set(state.get("delivered_days") or [])
+    except (OSError, ValueError, TypeError):
+        delivered_days = set(prior_anchor_days or ())
+        try:
+            OUT_PUSH_STATE.write_text(json.dumps(
+                {"delivered_days": sorted(delivered_days), "schema": "anchor_delivery_v1"},
+                ensure_ascii=False), encoding="utf-8")
+        except OSError as exc:
+            print(f"⚠️ 锚点投递状态初始化失败: {exc}")
+    if day and day in delivered_days:
         return {"pushed": False, "ok": None, "error": None,
-                "reason": f"{day} 当日已有锚点观测记录 → 同日只推一次 (判据数不同日, 不数运行次数)"}
+                "reason": f"{day} 已确认送达 → 同日只推一次"}
     title, body = _anchor_push_text(result)
     try:
         from app.push import get_push_hub, PushMessage, Level, Category
@@ -391,6 +405,15 @@ def push_anchor_verdict(result: dict, prior_anchor_days=None) -> dict:
                      "n_points": st.get("n_points"),
                      "criterion_ge2_met": st.get("criterion_ge2_met")},
         ), sync=True)
+        if ok:
+            delivered_days.add(day)
+            try:
+                OUT_PUSH_STATE.write_text(json.dumps(
+                    {"delivered_days": sorted(delivered_days), "schema": "anchor_delivery_v1"},
+                    ensure_ascii=False), encoding="utf-8")
+            except OSError as exc:
+                return {"pushed": True, "reason": "delivered_state_write_failed",
+                        "ok": False, "error": str(exc)}
         return {"pushed": True, "reason": "sent", "ok": bool(ok), "error": None}
     except Exception as _pe:
         return {"pushed": True, "reason": "attempted", "ok": False,

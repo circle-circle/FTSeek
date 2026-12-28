@@ -2,7 +2,8 @@
 """alpha-backfill (SPY alpha + 论据级IC) — no_agent cron script (6af0648e3eb3 转 script).
 
 原任务: LLM agent 跑「交易日检查 + alpha_backfill.py --backfill/--claim-ic + 一行摘要」.
-确定性执行 → no_agent (输出即推送: 一行摘要; 失败时输出错误).
+确定性执行 → no_agent。当前 deliver=local，仅写本地执行记录，不是用户推送；
+需要人看的异常必须另接明确通知通道，不能把 stdout 称作“输出即推送”。
 
 用法 (cronjob):
   script: alpha_backfill_run.py
@@ -24,8 +25,9 @@ try:
                        capture_output=True, text=True, timeout=10, cwd=REPO)
     if r.returncode != 0:
         sys.exit(0)  # 非交易日: 静默
-except Exception:
-    pass
+except Exception as exc:
+    print(f"alpha-backfill 交易日检查异常，fail-closed 不执行回填: {exc}")
+    sys.exit(1)
 
 def run(cmd, timeout=600):
     try:

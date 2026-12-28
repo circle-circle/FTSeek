@@ -67,3 +67,17 @@ verdict 由 negative → **positive** (PF 2.04 / 3.34); 4 个 negative 因子全
 2. 隔夜臂预注册判据只看修复率 (58.9% ≥ 40% → REPAIR_RATE_OK) 而 n=129 净 −$8,621: 金额腿要不要预注册新判据, 另议。
 3. 台账残留陈旧行 (窗口外因子: rsi_oversold / roe_high / f1-f3 / insider_cluster_buy) 沿用
    RFC-112 前旧值 — 存量问题, 非本批引入。
+
+## 5. 窗口分区修正（2026-12-28 复查）
+
+- 原实现分别查询同日池和全量池，且各自执行 `LIMIT days_back*10`：同日池在 SQL 过滤后截断，
+  会越过原始全量窗口补入更旧的同日行；两次独立查询也无法保证同一快照。达到行数上限后，
+  `single/pair/combo` 与 `single_overnight` 不再是同一原始窗口的完整分区。
+- 已改为只调用一次 `get_instructions_with_outcome(days_back=...)`，再在同一份结果内按
+  `_is_cross_day()` 分层。日期判据、统计口径、权重和交易行为均不变。
+- 新增 `test_horizon_pools_share_one_limited_window`：11 行混排、`days_back=1`（LIMIT 10），
+  钉住窗口外第 11 个同日行不得补入，同时保留窗口内跨日行。
+- 验证：`tests/test_factor_analyzer.py tests/test_factor_weight_reconcile.py
+  tests/test_factor_stats_denominator.py tests/test_playbook_db.py` → **94 passed**。
+  测试框架仍报告 `test_playbook_db.py` 对生产库 capital_state 的 5 次已登记存量写入，非本修复新增。
+- 本修正当前只在工作树，未提交/推送；因工作树含其他批次的 app WIP，未重启主服务，避免夹带上线。

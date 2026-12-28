@@ -9,11 +9,11 @@ skill 里"缺档=内部人链静默失败"诊断程序的**唯一活体证据** 
 判据零变更: 子进程仍是 `scripts/insider_signal_monitor.py` 本体 (信号判定/去重/统计口径逐字未改;
 本批只修了 buyers/amount 回填 —— 旧实现在 symbol 行写死 0, 现从 provider 行取真实值)。
 stdout 契约 (报表类, 输出本体即产物):
-  · rc == 0 → 原样投递日报 (11 行: 信号数/标的/buyers/金额/分标的计数)。
+  · rc == 0 且有信号 → 原样投递日报；rc == 0 且 JSON 明确 total_signals=0 → 静默归档。
   · rc != 0 → 先插一行载体级异常 + 尾部证据, 再投递输出, 并以同 rc 退出。
   · 超时 → rc 2; 子脚本缺失 → rc 3。
 取证面: 输出**追加**到原 `logs/insider_monitor.log` (与 crontab 载体同文件) + `[carrier …]` 头行。
-并行期: crontab 行 `0 21 * * 1-5` 保留不动。
+当前: 系统 crontab 独立副本已注释，仅保留本 Hermes job；零信号仅归档，异常/缺档仍输出。
 回滚: 删 Hermes job + 删本文件与线上副本 (crontab 行未动 ⇒ 零中断)。
 """
 from __future__ import annotations
@@ -40,6 +40,22 @@ def _append_log(path: Path, text: str) -> None:
         print(f"[insider_carrier] 取证日志写入失败 ({type(e).__name__}: {e})")
 
 
+def _confirmed_zero_signal_day() -> bool:
+    """仅由当日完整 JSON 证明零信号时静默；缺档/坏档不误判成零信号。"""
+    from zoneinfo import ZoneInfo
+    day = datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+    path = REPO / "data" / "reports" / f"insider_daily_{day}.json"
+    try:
+        import json
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        stats = doc.get("stats") or {}
+        return (str(doc.get("date")) == day
+                and stats.get("total_signals") == 0
+                and not doc.get("signals"))
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def main() -> int:
     if not CHILD.exists():
         print(f"[insider_carrier] 载体级异常: 子脚本不存在 {CHILD} ⇒ 内部人日报缺失 (不得读成'零信号')")
@@ -64,6 +80,8 @@ def main() -> int:
     if rc != 0:
         tail = " ¶ ".join(ln.strip() for ln in out.splitlines() if ln.strip())[-400:]
         print(f"[insider_carrier] 载体级异常: 日报 rc={rc} ⇒ 数字不可信 | 尾部: {tail}")
+    if rc == 0 and _confirmed_zero_signal_day():
+        return 0
     if out.strip():
         print(out.rstrip())
     return rc

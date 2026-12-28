@@ -514,9 +514,13 @@ def main(date=None, dry=False, force_window=False, wait_fresh_event=False,
         from app.push.message import Level as _Lv, Category as _Ct
         # Short-lived cron process: use sync=True so the台账 only records a
         # real delivery result, not a fire-and-forget enqueue.
-        push_text_safe(msg, level=_Lv.NORMAL, category=_Ct.SYSTEM, sync=True)
-        print("\n[ok] 已推送 (PushHub)")
-        _append_summary_record(date, bridge, instruction_summary, "pushed")
+        delivered = push_text_safe(msg, level=_Lv.NORMAL, category=_Ct.SYSTEM, sync=True)
+        if delivered:
+            print("\n[ok] 已推送 (PushHub)")
+            _append_summary_record(date, bridge, instruction_summary, "pushed")
+        else:
+            print("\n[warn] PushHub 未确认送达；保留 push_failed，下一窗口允许补发")
+            _append_summary_record(date, bridge, instruction_summary, "push_failed")
     except Exception as e:
         print(f"\n[warn] 钉钉推送失败(不影响链路): {e}")
         _append_summary_record(date, bridge, instruction_summary, "push_failed")

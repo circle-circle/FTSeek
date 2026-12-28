@@ -3294,6 +3294,7 @@ REGISTRY: list[ShadowItem] = [
                             "净期望、胜率、费用 bps 与 n-loss; 10/11 结合影子读数与"
                             "双窗口回放终裁真门槛。样本不足或读数反向时禁止提议转正。",
         eval_script="scripts/fee_gate_shadow.py",
+        collection_retired=True,  # 2026-12-07 staged停采已执行：采集与报告cron均已注释。
         created="2026-09-20",
         last_evaluated="2026-11-29",
         current_n=0,
@@ -3311,13 +3312,11 @@ REGISTRY: list[ShadowItem] = [
                                       "blocked 桶 gross 差可能含价格/选样混杂)。复活血路: notional 当"
                                       "选择规则 (非费用) 另立假设须另预注册+攒到 MDE80 内+双窗口稳+"
                                       "误杀可控, 与本费用假设无关。见 DEB-20261129 §17/§18/§22.3。"}],
-        notes="cron `45 6 * * 2-6` record-only 续采 (层 1 治理结案≠停采, eod_depth_gate "
-              "§42.4-1 先例; collection_retired=False); 前向汇总落 data/fee_gate_shadow_latest.json。"
+        notes="〔2026-12-07 staged停采已执行：采集 `45 6` 与报告 `47 6` 均已注释，collection_retired=True；历史数据留档不删。〕"
               "2026-11-29 用户裁「按建议执行」= ask9 层 1 治理结案 KILLED (费用因果机制证伪+"
               "欠功效+高误杀, 负结果留档 405 行不删, 腾 1 KR4 名额)。fee_gate_enforce=false 维持 "
               "(unified_config.yaml:1894, 零变更); 生产 admission fee_gate/fee_floor 独立不受影响。"
-              "层 2 staged 工程退役另裁 (周检路由→gate_ledger→audit 硬 import→停 cron→观察 12-05 "
-              "周检→退役代码, DEB-20261114 §110)。$9,950 已被证伪不作候选。回滚=git revert 本 commit。",
+              "2026-12-28 活跃周检/看板展示关闭，历史核算函数仅供复核；不再作为待办继承。",
         eval_on_demand=False,
         intent="fee_floor_cost_guard",
         cross_ref=(),
@@ -6124,17 +6123,8 @@ _CONSUMER_ACK: dict[str, str] = {
         "(app/playbook/intraday_reentry.py 盘中资金背离门, 不读本日级产物)。collection_retired=False "
         "维持 (🔒9/21 用户裁), 采集不停 ⇒ 显式认领, 不占周检噪音预算; 停采与否另裁 (须先拆 "
         "intraday_reentry 依赖)。见 DEB-20261129 §28。"),
-    # 2026-11-29 (ask9层1 fee_gate 治理结案 KILLED): 判据 KILLED ≠ 采集退役 (collection_retired=False)。
-    "fee_gate_shadow": (
-        "2026-11-29 ask9层1 治理结案 KILLED 当日 grep 实测: 产物 data/fee_gate_shadow.jsonl 的 cron "
-        "活跃引用 scripts/fee_gate_shadow_report.py (47 6 * * 2-6 --push, crontab 第323行) 是**终点"
-        "诊断报表+PushHub 推送器** — 读 jsonl/latest 链接生产 admission fee_gate 做反事实诊断, 输出仅"
-        "飞书推送+push_state/lock, grep 全仓无生产脚本读其输出 ⇒ 停采只让诊断报表停增, 不断生产料 "
-        "(生产 admission fee_gate/fee_floor 独立, fee_gate_enforce=false 维持 unified_config:1894)。"
-        "写方 scripts/fee_gate_shadow.py (45 6 * * 2-6, crontab 第321行) 同名 stem 已被写者排除, "
-        "_report 后缀逃过排除＝§28 capital_flow _aggregate 同型。collection_retired=False 采集不停 "
-        "⇒ 显式认领, 不占周检噪音预算; 层2 staged 工程退役 (周检路由→gate_ledger→audit 硬 import→"
-        "停 cron→观察 12-05 周检→退役代码) 另裁。见 DEB-20261129 §23/§31。"),
+    # fee_gate_shadow 已于 2026-12-07 staged停采，故从“终态但仍采集”的 ACK 面移除；
+    # 历史终点诊断报表不再占现役周检噪音预算。
     # ── 2026-10-03 清理批新增认领 (终态但产物仍喂生产链, 逐条写理由) ──────────────
     "premarket_peer_shadow": (
         "2026-10-03 清理批判 KILLED 时实测确认: **采集必须保留** — "

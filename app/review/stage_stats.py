@@ -153,7 +153,9 @@ def stage_breakdown(rows: Iterable[Dict[str, Any]]) -> "OrderedDict[str, Dict[st
     return OrderedDict((k, out[k]) for k in _STAGE_ORDER if k in out)
 
 
-def _fmt(net: float) -> str:
+def _fmt(net) -> str:
+    if net is None:
+        return "N/A"
     return f"{'+' if net >= 0 else '-'}${abs(net):,.2f}"
 
 
@@ -184,12 +186,13 @@ def render_stage_section(rows: List[Dict[str, Any]], title: str = "分阶段成�
         flag = " ⚠️样本少" if b["n"] < MIN_N_FOR_READING else ""
         _be_pct = f"{b['be'] / b['n'] * 100:.0f}%" if b["n"] else "—"
         lines.append(f"| {_STAGE_LABEL.get(st, st)}{flag} | {b['closed_n']} | {b['n']} | "
-                     f"{b['unknown_n']} | {_fmt(b['net'])} | "
-                     f"{_fmt(b['net'] / b['n']) if b['n'] else '—'} | {wrt} | {b['mfe0']} | {_be_pct} |")
+                     f"{b['unknown_n']} | {_fmt(b['net'] if b['n'] else None)} | "
+                     f"{_fmt(b['net'] / b['n']) if b['n'] else 'N/A'} | {wrt} | {b['mfe0']} | {_be_pct} |")
     _tot_be = sum(b["be"] for b in bd.values())
     _tot_unknown = sum(b["unknown_n"] for b in bd.values())
-    lines.append(f"| **合计** | {tot_closed} | {tot_n} | {_tot_unknown} | {_fmt(tot_net)} | "
-                 f"{_fmt(tot_net / tot_n) if tot_n else '—'} | — | — | "
+    lines.append(f"| **合计** | {tot_closed} | {tot_n} | {_tot_unknown} | "
+                 f"{_fmt(tot_net if tot_n else None)} | "
+                 f"{_fmt(tot_net / tot_n) if tot_n else 'N/A'} | — | — | "
                  f"{(f'{_tot_be / tot_n * 100:.0f}%') if tot_n else '—'} |")
     # 阶段 × 方向 × 出场原因
     detail = []
@@ -216,13 +219,14 @@ def render_stage_section(rows: List[Dict[str, Any]], title: str = "分阶段成�
     ext_all = [r for r in rows if (r.get("stage") or "") in EXT_SESSIONS]
     if ext_all:
         ext = [r for r in ext_all if r.get("net") is not None]
-        net = sum(r["net"] for r in ext)
+        net = sum(r["net"] for r in ext) if ext else None
         w = sum(1 for r in ext if r["net"] > 0)
         note = " ⚠️ 样本少, 仅方向性" if len(ext) < MIN_N_FOR_READING else ""
         unknown = len(ext_all) - len(ext)
+        win_rate = f"{w / len(ext) * 100:.0f}%" if ext else "N/A"
         lines += ["", f"**延长时段 (盘前+盘后) 单列**: 已平 {len(ext_all)} 笔 / 可核 {len(ext)} 笔"
                       f" / 待核 {unknown} 笔 / 已知净 {_fmt(net)} / "
-                      f"可核胜率 {(w / len(ext) * 100) if ext else 0:.0f}%{note}",
+                      f"可核胜率 {win_rate}{note}",
                   "_盘中 (regular) 与延长时段分账: 混在一起会互相稀释 (实测盘中 327 笔"
                   " +$163 掩盖盘前 4 笔 −$649)_"]
     return "\n".join(lines)

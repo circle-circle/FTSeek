@@ -33,6 +33,15 @@ from app.core.trade_identity import is_test_symbol
 logger = logging.getLogger(__name__)
 
 
+def _normalize_target_channels(target_channels):
+    """None=原路由；str=单通道名；其余可迭代集合 → frozenset。"""
+    if target_channels is None:
+        return None
+    if isinstance(target_channels, str):
+        return frozenset((target_channels,))
+    return frozenset(target_channels)
+
+
 class PushHub:
     """统一推送中枢 (单例)"""
 
@@ -119,7 +128,8 @@ class PushHub:
             f"async={async_mode} workers={async_workers} send_retries={self._send_retries}"
         )
 
-    def push(self, msg: PushMessage, sync: bool = False) -> bool:
+    def push(self, msg: PushMessage, sync: bool = False,
+             target_channels=None) -> bool:
         """主入口. 返回 True = 已处理 (送达或聚合), False = 全部失败.
 
         - dedup: 60s 内同 key 跳过
@@ -127,6 +137,9 @@ class PushHub:
         - 立即: 其他级别 → 按 channel 优先级发送
         - sync=True: 绕过异步与去重/聚合, 同步立即送达并返回真实结果
           (用于关键必达推送, 如盘前指令; 调用方据此决定是否重试)
+        - target_channels: 可选通道名集合，只向这些通道投递；用于按通道记录
+          回执的报告，禁止失败时悄悄改投未请求的通道。显式多个目标表示全部须送达，
+          部分成功返回 False；缺省保持原路由。
         """
         if is_test_symbol((msg.payload or {}).get("symbol")):
             logger.warning(
@@ -135,14 +148,21 @@ class PushHub:
             )
             return True
         try:
+            target_channels = _normalize_target_channels(target_channels)
             dedup_key = msg.auto_dedup_key()
+            if target_channels is not None:
+                # dedup 窗口必须按目标通道隔离：否则先推 dingtalk 再推 feishu 的
+                # 同内容报告会在 60s 内被去重为空操作并返回 True（漏投一个通道）。
+                dedup_key = f"{dedup_key}|targets:{','.join(sorted(target_channels))}"
             if not sync and not self._dedup.should_send(dedup_key):
                 with self._lock:
                     self._deduped += 1
                 logger.debug(f"[PushHub·dedup] 跳过 key={dedup_key} title={msg.title}")
                 return True  # 视为已处理
 
-            if not sync and msg.is_aggregable():
+            # target_channels 指定分通道投递时绕过聚合：聚合桶 flush 不带目标通道，
+            # 会落回默认路由/广播到未请求通道，违反"只向这些通道投递"。
+            if not sync and target_channels is None and msg.is_aggregable():
                 added = self._aggregator.add(msg)
                 if added:
                     with self._lock:
@@ -154,10 +174,11 @@ class PushHub:
 
             # R2: 异步 fire-and-forget (主线 0 阻塞), 同步模式仅测试用
             if self._async_mode and self._executor is not None and not sync:
-                self._async_send(msg, dedup_key)
+                self._async_send(msg, dedup_key, target_channels=target_channels)
                 return True
             # DEB-20260903 #110: 同步路径发送成功后才确认占窗 (sync 模式本不走 dedup)
-            return self._send_and_mark(msg, dedup_key if not sync else None)
+            return self._send_and_mark(
+                msg, dedup_key if not sync else None, target_channels=target_channels)
         except Exception as e:
             logger.warning(f"[PushHub·push] 异常: {e}")
             with self._lock:
@@ -220,37 +241,55 @@ class PushHub:
     # ─────────────────────────────────────────────────────────────
     # 内部
     # ─────────────────────────────────────────────────────────────
-    def _async_send(self, msg: PushMessage, dedup_key=None):
+    def _async_send(self, msg: PushMessage, dedup_key=None, target_channels=None):
         """R2 (2026-05-16): 异步提交 send 到线程池, 主线不阻塞"""
         try:
-            self._executor.submit(self._send_and_mark, msg, dedup_key)
+            self._executor.submit(self._send_and_mark, msg, dedup_key, target_channels)
         except Exception as e:
             # executor 关闭后 submit 异常 — 降级同步
             logger.debug(f"[PushHub·async] submit 失败, 降级同步: {e}")
             try:
-                self._send_and_mark(msg, dedup_key)
+                self._send_and_mark(msg, dedup_key, target_channels)
             except Exception:
                 logger.warning("sync fallback send failed", exc_info=True)
 
-    def _send_and_mark(self, msg: PushMessage, dedup_key=None) -> bool:
+    def _send_and_mark(self, msg: PushMessage, dedup_key=None, target_channels=None) -> bool:
         """发送并在成功后确认 dedup 占窗 (DEB-20260903 #110).
 
         失败时不 mark, 使同 key 重试不会被误判为重复.
         """
-        ok = self._immediate_send(msg)
+        ok = self._immediate_send(msg, target_channels=target_channels)
         if ok and dedup_key:
             self._dedup.mark_sent(dedup_key)
         return ok
 
-    def _immediate_send(self, msg: PushMessage) -> bool:
+    def _immediate_send(self, msg: PushMessage, target_channels=None) -> bool:
         """按优先级遍历 channels, 任一成功即停; 全失败时 flag 文件兜底"""
         sent_count = 0
+        requested = _normalize_target_channels(target_channels)
+        if requested is not None:
+            known_names = {ch.name for ch in self.channels}
+            unknown = sorted(requested - known_names)
+            if unknown:
+                # 目标通道名拼错/不存在时必须 fail-closed：静默跳过会让多目标调用
+                # 在只送达部分通道时仍返回 True，分通道回执说谎。
+                logger.warning(
+                    f"[PushHub·target_channels] 未知通道 {unknown} "
+                    f"(已知: {sorted(known_names)}) title={msg.title}"
+                )
+                with self._lock:
+                    self._failed += 1
+                if msg.level != Level.INFO:
+                    self._record_failure(msg, target_channels=requested)
+                return False
         # CRITICAL 走全通道 (主+备同推); 交易类 (成交/平仓) 按 2026-09-18 用户裁决同样全通道
         #   (消除"成交在飞书、平仓在钉钉"的平台盲区); 其余走主 channel 优先.
-        broadcast_all = msg.level == Level.CRITICAL or (
+        broadcast_all = requested is not None or msg.level == Level.CRITICAL or (
             self._broadcast_trade_events
             and msg.category in (Category.TRADE_ENTRY, Category.TRADE_EXIT))
         for ch in self.channels:
+            if requested is not None and ch.name not in requested:
+                continue
             try:
                 if not ch.is_available():
                     continue
@@ -276,20 +315,29 @@ class PushHub:
             except Exception as e:
                 logger.debug(f"[PushHub] channel {ch.name} 异常: {e}")
 
+        delivery_ok = sent_count > 0 if requested is None else sent_count == len(requested)
         with self._lock:
-            if sent_count > 0:
+            if delivery_ok:
                 self._sent += 1
             else:
                 self._failed += 1
 
-        if sent_count == 0:
-            logger.error(
-                f"[PushHub] 所有 channel 失败! title={msg.title} level={msg.level.value}"
-            )
+        if not delivery_ok:
+            if requested is None:
+                logger.error(
+                    f"[PushHub] 所有 channel 失败! title={msg.title} level={msg.level.value}"
+                )
+            else:
+                # 目标通道失败/部分失败 ≠ 全通道失败，回执必须能区分。
+                logger.error(
+                    f"[PushHub] 目标 channel 未全部送达! targets={sorted(requested)} "
+                    f"delivered={sent_count}/{len(requested)} "
+                    f"title={msg.title} level={msg.level.value}"
+                )
             # NORMAL 及以上失败 durable 落盘 (成交/平仓 async fire-and-forget 不再静默丢失)
             if msg.level != Level.INFO:
-                self._record_failure(msg)
-        return sent_count > 0
+                self._record_failure(msg, target_channels=requested)
+        return delivery_ok
 
     def _send_once_with_retry(self, ch, msg: PushMessage) -> bool:
         """单通道发送 + 轻量重试 (失败/异常均重试, 间隔 1s). 在 async worker 内执行, 不阻塞主线."""
@@ -305,8 +353,8 @@ class PushHub:
                 _t.sleep(1)
         return False
 
-    def _record_failure(self, msg: PushMessage):
-        """全通道失败时追加一条到 data/push_failures.jsonl (ops 可回溯). 绝不抛异常."""
+    def _record_failure(self, msg: PushMessage, target_channels=None):
+        """全通道/目标通道失败时追加一条到 data/push_failures.jsonl (ops 可回溯). 绝不抛异常."""
         try:
             import json
             import os
@@ -327,6 +375,8 @@ class PushHub:
                 "body": (msg.body or "")[:500],
                 "trace_id": msg.trace_id,
             }
+            if target_channels is not None:
+                rec["target_channels"] = sorted(str(c) for c in target_channels)
             with open(path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         except Exception as e:

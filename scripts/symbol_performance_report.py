@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ADR-004 (2026-06-04): 标的表现周报 — 自动生成 + 飞书推送
+ADR-004 (2026-06-04): 标的表现周报 — 自动生成、JSON归档，显式 --push 才独立通知
 
 分析最近 N 天 (默认 14) playbook 交易数据 (白名单 PLAYBOOK_SIM/PLAYBOOK_LIVE, 净口径)，
 按标的聚合统计：
@@ -202,6 +202,8 @@ def main(argv=None):
     ap.add_argument("--db", default=DB_PATH, help=f"SQLite 路径 (默认 {DB_PATH})")
     ap.add_argument("--out", default=REPORT_PATH, help=f"JSON 输出路径 (默认 {REPORT_PATH})")
     ap.add_argument("--no-push", action="store_true", help="只打印, 不推飞书/不写 JSON")
+    ap.add_argument("--push", action="store_true",
+                    help="显式独立推送；默认仅打印并保存 JSON，由综合周报统一交付")
     args = ap.parse_args(argv)
     days = resolve_days(args)
 
@@ -232,14 +234,18 @@ def main(argv=None):
         }, f, indent=2, ensure_ascii=False)
     print(f"\n💾 已保存: {args.out}")
 
-    # 尝试发送飞书通知
+    if not args.push:
+        return 0
+
+    # 仅人工显式 --push 才独立通知；独立 cron 默认只归档，由综合周报统一交付。
     try:
-        sys.path.insert(0, PROJECT_DIR)
-        from app.notifier.feishu import send_text
-        send_text(report)
-        print("📤 飞书推送成功")
+        from app.push import push_text_safe
+        from app.push.message import Category, Level
+        delivered = push_text_safe(report, level=Level.NORMAL,
+                                   category=Category.SYSTEM, sync=True)
+        print("📤 已推送 (PushHub)" if delivered else "📤 PushHub 未确认送达")
     except Exception as e:
-        print(f"📤 飞书推送失败 (不影响报告): {e}")
+        print(f"📤 推送失败 (不影响报告): {e}")
     return 0
 
 

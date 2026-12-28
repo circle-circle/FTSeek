@@ -296,6 +296,30 @@ class TestFactorAnalyzerUpdate:
         assert ov["above_ma20"]["total_trades"] == 1
         assert ov["above_ma20"]["losses"] == 1
 
+    def test_horizon_pools_share_one_limited_window(self, analyzer, db):
+        """[RFC-232] LIMIT 截断后两池仍是同一原始窗口的完整分区。"""
+        for i in range(9):
+            _save_result(db, f"US.WIN{i}", ["above_ma20"], "win", 100,
+                         date="2026-06-20",
+                         execution_time="2026-06-20T09:40:00-04:00",
+                         exit_time="2026-06-20T11:00:00-04:00")
+        _save_result(db, "US.OVERNIGHT", ["above_ma20"], "loss", -500,
+                     date="2026-06-19",
+                     execution_time="2026-06-19T09:40:00-04:00",
+                     exit_time="2026-06-20T09:45:00-04:00")
+        # 第 11 行在原 LIMIT=days_back*10 窗口之外；同日池不得因先过滤再 LIMIT 把它补入。
+        _save_result(db, "US.OLD", ["above_ma20"], "win", 100,
+                     date="2026-06-18",
+                     execution_time="2026-06-18T09:40:00-04:00",
+                     exit_time="2026-06-18T11:00:00-04:00")
+
+        analyzer.update_all_stats(days_back=1)
+
+        single = {s["factor_key"]: s for s in db.get_factor_stats(level="single")}
+        overnight = {s["factor_key"]: s for s in db.get_factor_stats(level="single_overnight")}
+        assert single["above_ma20"]["total_trades"] == 9
+        assert overnight["above_ma20"]["total_trades"] == 1
+
 
 class TestFactorReport:
     def test_generate_report_structure(self, analyzer, db):

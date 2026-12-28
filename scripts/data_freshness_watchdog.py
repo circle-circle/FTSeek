@@ -1241,17 +1241,20 @@ def main(push=False, dry=False, update_baseline=False):
             print("[cooldown] 告警内容与上次推送一致, 跳过 (内容变化即恢复推送)")
         else:
             try:
-                from app.notifier.feishu import send_text
-                send_text(msg)
-                print("[pushed] 飞书")
-                try:
-                    with open(_state_file, "w") as _f:
-                        json.dump({"ts": _now, "msg_hash": _hash_msg(msg)}, _f)
-                except Exception as _e_state:
-                    # 2026-09-10 (DEB-20260910-logging-observability §10.7, except:pass 清剿):
-                    # 冷却状态写失败 → 下一轮同内容告警**重复推** (本文件 2026-08-09 消除的
-                    # 告警风暴回归)。静默 pass 时值班人只看得到重复告警、看不到根因。
-                    print(f"[warn] 冷却状态写入失败 ({_state_file}): {_e_state!r} → 下轮可能重复推送")
+                from app.push import push_text_safe
+                from app.push.message import Category, Level
+                sent = push_text_safe(msg, level=Level.HIGH,
+                                      category=Category.HEALTH, sync=True)
+                if not sent:
+                    print("[warn] PushHub 未确认送达；不写内容冷却，下轮重试")
+                else:
+                    print("[pushed] PushHub")
+                    try:
+                        with open(_state_file, "w") as _f:
+                            json.dump({"ts": _now, "msg_hash": _hash_msg(msg)}, _f)
+                    except Exception as _e_state:
+                        # 冷却状态写失败 → 下一轮同内容告警可能重复，必须留痕。
+                        print(f"[warn] 冷却状态写入失败 ({_state_file}): {_e_state!r} → 下轮可能重复推送")
             except Exception as e:
                 print(f"[warn] 推送失败: {e}")
     elif not msg:

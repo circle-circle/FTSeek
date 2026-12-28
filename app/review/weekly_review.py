@@ -501,7 +501,13 @@ class WeeklyReviewGenerator:
         
         if trades:
             summary = self._generate_summary(trades, trades)
-            if summary.get('win_rate', 0) < 0.4:
+            pnl_net = summary.get('total_pnl_net')
+            if pnl_net is None and summary.get('net_unknown_count'):
+                plan.append({'action': '本周净收益待核，先补齐费用与成交证据', 'priority': 'high'})
+            elif pnl_net is not None and pnl_net < 0:
+                plan.append({'action': f'本周净收益 {pnl_net:+.2f}，先核查净亏损来源，不因高胜率放宽策略',
+                             'priority': 'high'})
+            elif summary.get('win_rate', 0) < 0.4:
                 plan.append({'action': '胜率低于 40%，建议重新评估策略', 'priority': 'high'})
             
             # 2026-11-01 拆除「止损执行率」建议: 判据读活跃库不存在的列 ⇒ 永不触发 (死规则)。

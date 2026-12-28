@@ -649,9 +649,11 @@ def main(date=None, days_back=1, push=False, dry=False, alert_only=False):
 
     if push and not dry:
         try:
-            from app.notifier.feishu import send_text
-            send_text(msg)
-            print("[pushed] 飞书")
+            from app.push import push_text_safe
+            from app.push.message import Category, Level
+            delivered = push_text_safe(msg, level=Level.NORMAL,
+                                       category=Category.REVIEW_WEEKLY, sync=True)
+            print("[pushed] PushHub" if delivered else "[warn] PushHub 未确认送达")
         except Exception as e:
             print(f"[warn] 推送失败: {e}")
 

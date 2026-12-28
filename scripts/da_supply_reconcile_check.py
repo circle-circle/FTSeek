@@ -199,11 +199,7 @@ def main():
 
     print(f"[判定] {status} {msg}".rstrip())
 
-    # 2026-08-26: 对账已完整执行 (含 RED 告警路径), 此处记当日幂等标记,
-    # 防双发 cron 短间隔内重复对账/重复告警; 仅真实运行写入, 回测不污染状态。
-    if args.date is None:
-        _mark_done(date)
-
+    delivered = False
     if status == "RED":
         if args.dry:
             print("[dry-run] 不推送")
@@ -211,10 +207,22 @@ def main():
             try:
                 from app.push import push_text_safe
                 from app.push.message import Level as _Lv, Category as _Ct
-                push_text_safe(f"[FTSeek-US告警] {msg}", level=_Lv.CRITICAL, category=_Ct.RISK_ALERT)
-                print("[ok] 已推送 (PushHub)")
+                delivered = push_text_safe(
+                    f"[FTSeek-US告警] {msg}", level=_Lv.CRITICAL,
+                    category=_Ct.RISK_ALERT, sync=True)
+                if delivered:
+                    print("[ok] 已推送 (PushHub)")
+                else:
+                    print("[warn] PushHub 未确认送达；不写当日完成标记")
             except Exception as e:
                 print(f"[warn] 钉钉推送失败: {e}")
+
+    # OK/YELLOW 无需推送即可结算；RED 必须真实送达后才消耗当日幂等。
+    # dry-run 与回测均不写生产状态。
+    if args.date is None and not args.dry and (status != "RED" or delivered):
+        _mark_done(date)
+
+    if status == "RED":
         sys.exit(1)
     sys.exit(0)
 

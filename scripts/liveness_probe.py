@@ -222,11 +222,15 @@ def main() -> int:
 
     if bad and args.feishu:
         try:
-            from app.notifier.feishu import send_text as _feishu_send
-            _feishu_send(
-                "🚨 活性探针异常\n" + "\n".join(f"[{p.status}] {p.name}: {p.detail}" for p in bad))
+            from app.push import push_text_safe
+            from app.push.message import Category, Level
+            delivered = push_text_safe(
+                "🚨 活性探针异常\n" + "\n".join(f"[{p.status}] {p.name}: {p.detail}" for p in bad),
+                level=Level.HIGH, category=Category.HEALTH, sync=True)
+            if not delivered:
+                print("[liveness_probe] PushHub 未确认送达", file=sys.stderr)
         except Exception as e:
-            print(f"[liveness_probe] 飞书推送失败: {e}", file=sys.stderr)
+            print(f"[liveness_probe] 推送失败: {e}", file=sys.stderr)
 
     return 1 if worst == 2 else 0
 

@@ -14,6 +14,15 @@
     每天变长)。**引用本脚本读数必须同时报缓存快照日期** (产物内 cache_snapshot 字段), 否则第三套数字。
   · 右删失: 事件已发生则可判定（无论窗口长短）; 未发生且窗口不足 k 日才删失 (印 n_eff)
 只读: sqlite mode=ro, 只写 bar 缓存 + 产物 json。零交易行为变更。
+
+[2026-12-27 DEB-20261227-smc-killzone-review P1] 新增 ⑤「按入场时段(session)分桶」:
+  · 分桶先写死 (见 SESSION_SCHEME), **禁事后改桶**; 最小格 n>=10 才出比率, 不足只列计数;
+  · 仅归因/探索口径, **禁作门**(峰值上界+事后量不进门前置); **只用本脚本多日窗口径**,
+    不得与当日 1m 瞬时口径(44%)混引;
+  · 不改 ①-④ 任何既有输出 (与原 55.6% 读数可比)。
+  · [2026-12-27 修正] 人群 SQL 增加上限 `date(exit_time)<=TODAY` — 原查询只有下界,
+    隔 3 个月重跑会把 9/28 之后新增的 70 笔亏损单也拉进来 (其 post-bar 未缓存 ⇒ win_avail=0),
+    使 n 132→202 且与缓存快照口径不一致。加上限后重跑逐笔与 9/28 原产物可比。
 已知偏差 (印在输出里, 不藏): ①9月大盘上行期回翻率天然偏高 ②BE/费用级小亏离场的回翻是平凡的
 (价格本来就在入场价附近) ⇒ 按亏损幅度分桶: small(<1%) / mid(1-3%) / deep(>3%)。
 ③LONG-only 偏差: 上行期 LONG 回翻天然高, SHORT 回翻天然低 ⇒ 聚合读数须按 direction 分层看。
@@ -37,6 +46,35 @@ BE_ARM_PAD = 0.004             # BE 武装垫: breakeven_at_pct=0.4 (config 实�
 # 已禁用策略标注 (config/unified_config.yaml 实值 + DB 最后出现日双源核):
 #   mfe_stall_exit_enabled: false (L1282, DEB-20260815 P0-B §15 重放否决), 最后离场 8/11
 DEAD_REASONS = {"MFE_STALL_EXIT": "已禁用 8/15 (config L1282=false), 仅历史样本"}
+# ── P1 (DEB-20261227) 入场时段分桶: 先写死, 禁事后改桶 ──
+SESSION_SCHEME = (
+    ("premarket(<09:30)", 0, 570),
+    ("open(09:30-10:00)", 570, 600),
+    ("mid(10:00-11:00)", 600, 660),
+    ("late(11:00-16:00)", 660, 960),
+    ("afterhours(>=16:00)", 960, 1440),
+)
+MIN_CELL_N = 10  # 最小格 n: 不足只列计数, 不出比率
+
+
+def session_of(entry_time):
+    """入场时段 (ET). entry_time 库内混存多偏移 → 一律转 America/New_York 再分桶。
+    不可解析返回 "?". 分桶方案见 SESSION_SCHEME (预注册, 禁事后改)."""
+    if not entry_time:
+        return "?"
+    try:
+        from zoneinfo import ZoneInfo
+        t = dt.datetime.fromisoformat(str(entry_time))
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=ZoneInfo("Asia/Shanghai"))  # naive 视为 CST (同 app.utils.timezone)
+        m = t.astimezone(ZoneInfo("America/New_York"))
+        mins = m.hour * 60 + m.minute
+    except Exception:
+        return "?"
+    for name, lo, hi in SESSION_SCHEME:
+        if lo <= mins < hi:
+            return name
+    return "?"
 _N_BAD = [0]                   # R5: 坏缓存/坏行计数留痕
 
 
@@ -79,10 +117,11 @@ def main():
     con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     rows = con.execute(
-        "SELECT id,symbol,direction,entry_price,exit_price,exit_time,exit_reason,"
+        "SELECT id,symbol,direction,entry_price,exit_price,entry_time,exit_time,exit_reason,"
         "COALESCE(pnl_net,realized_pnl,0) net FROM trade_records "
-        "WHERE date(exit_time)>=? AND COALESCE(pnl_net,realized_pnl,0)<0 "
-        "AND entry_price>0 ORDER BY exit_time", (SINCE,)).fetchall()
+        "WHERE date(exit_time)>=? AND date(exit_time)<=? "
+        "AND COALESCE(pnl_net,realized_pnl,0)<0 "
+        "AND entry_price>0 ORDER BY exit_time", (SINCE, TODAY.isoformat())).fetchall()
     print(f"═══ 亏损离场人群: n={len(rows)} ({SINCE} 起) ═══")
 
     # 每 symbol 一次取 bar (最早离场日 → 今天)
@@ -132,6 +171,7 @@ def main():
             reason=r["exit_reason"] or "?", net=round(float(r["net"]), 2),
             loss_pct=round(loss_pct, 2) if loss_pct is not None else None,
             bkt=bucket(loss_pct) if loss_pct is not None else "?",
+            session=session_of(r["entry_time"]),
             win_avail=len(post), ttr_close=ttr_c, ttr_touch=ttr_t, ttr_be_arm=ttr_be,
             max_close_gain_pct=round(sgn * (ext_close / ep - 1) * 100, 2) if ext_close else None,
             net_recov=bool(ttr_c is not None and any(
@@ -195,6 +235,26 @@ def main():
         if byd.get(dd):
             agg(byd[dd], dd)
 
+    print("\n═══ ⑤ 按入场时段 session (P1, DEB-20261227; 仅归因/探索, 禁作门) ═══")
+    print(f"  · 分桶方案(先写死): " + " | ".join(f"{nm}" for nm, _, _ in SESSION_SCHEME))
+    print(f"  · 最小格 n≥{MIN_CELL_N} 才出比率; 不足只列计数; 只用本脚本多日窗口径 (不与当日 1m 口径混引)")
+    bys = defaultdict(list)
+    for x in out:
+        bys[x["session"]].append(x)
+    for nm, _, _ in SESSION_SCHEME:
+        g = bys.get(nm, [])
+        if not g:
+            print(f"\n  【{nm}】 n=0")
+            continue
+        if len(g) < MIN_CELL_N:
+            print(f"\n  【{nm}】 n={len(g)} <{MIN_CELL_N} 不聚合 — 仅计数: "
+                  + ", ".join(f"{x['symbol']}({x['reason']})" for x in g))
+            continue
+        agg(g, f"{nm} (n={len(g)})")
+    other = bys.get("?", [])
+    if other:
+        print(f"\n  【session 不可解析】 n={len(other)} — 仅计数, 不入任何格")
+
     print("\n═══ ⚠️ 判读边界 ═══")
     print("  · 9月窗口大盘上行, 回翻率天然偏高 — 这是描述统计, 不构成'该扛不砍'的裁决依据")
     print("  · 三口径均**方向感知**: touch=盘中触碰入场价(long hi≥ep/short lo≤ep) /")
@@ -210,6 +270,9 @@ def main():
                                   be_arm_pad=BE_ARM_PAD, direction_aware=True,
                                   censor_rule="event_first_else_window",
                                   cache_snapshot=TODAY.isoformat(),
+                                  session_scheme=[nm for nm, _, _ in SESSION_SCHEME],
+                                  min_cell_n=MIN_CELL_N,
+                                  session_note="P1 DEB-20261227 · 仅归因/探索, 禁作门; 仅本脚本多日窗口径",
                                   n_short=sum(1 for x in out if x["direction"] == "SHORT"),
                                   r5_bad=_N_BAD[0], trades=out),
                              ensure_ascii=False, indent=1))

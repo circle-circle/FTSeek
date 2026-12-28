@@ -202,13 +202,20 @@ def test_push_dispatch_is_stateful_and_uses_push_hub_sync(monkeypatch, tmp_path)
     assert saved["last_status"] == first["report"]["status"]
 
 
-def test_weekly_checkpoint_reads_fee_gate_shadow_section():
+def test_weekly_checkpoint_excludes_killed_fee_gate_from_active_push():
+    import ast
     source = (
         Path(__file__).resolve().parents[1]
         / "ops/hermes/ftseek_weekly_checkpoint.py"
     ).read_text(encoding="utf-8")
-    assert "def check_fee_gate_shadow():" in source
-    assert "check_fee_gate_shadow()" in source
+    tree = ast.parse(source)
+    assert any(isinstance(node, ast.FunctionDef) and node.name == "check_fee_gate_shadow"
+               for node in tree.body), "历史核算函数可保留供复核"
+    main = next(node for node in tree.body
+                if isinstance(node, ast.FunctionDef) and node.name == "main")
+    calls = {node.func.id for node in ast.walk(main)
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+    assert "check_fee_gate_shadow" not in calls, "KILLED 项不得继续占现役周检推送"
 
 
 def test_push_guard_rereads_state_under_lock(monkeypatch, tmp_path):

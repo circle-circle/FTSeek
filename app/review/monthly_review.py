@@ -17,6 +17,30 @@ logger = logging.getLogger("ftseek_us.review.monthly")
 logger.propagate = False
 
 
+def build_next_month_plan(performance: Dict[str, Any]) -> List[str]:
+    """按当前净额与盈利因子生成行动项，兼容重渲染旧 JSON 时不继承陈旧建议。"""
+    if not performance.get('total_trades'):
+        return ["本月无已平仓交易，仅保留记录，不作策略优劣结论"]
+
+    plans = []
+    pnl_net = performance.get('total_pnl_net')
+    if pnl_net is None:
+        plans.append("🟠 本月净收益待核，先补齐费用与成交证据")
+    elif pnl_net < 0:
+        plans.append("🔴 本月净收益为负，先核查亏损来源；不得以高胜率为由放宽策略")
+    else:
+        plans.append("🟢 本月净收益为正，继续按预注册验证稳定性，不据单月结果扩量")
+
+    profit_factor = performance.get('profit_factor', 0)
+    if profit_factor < 1:
+        plans.append(f"⚠️ 毛盈利因子 {profit_factor:.2f}<1，毛盈亏尚未形成正期望")
+    else:
+        plans.append(f"毛盈利因子 {profit_factor:.2f}≥1，仍需结合净额与日聚类稳定性")
+
+    plans.append("判据：净收益与费用后持续性优先，胜率只作辅助，不设 60% 胜率目标")
+    return plans
+
+
 class MonthlyReviewGenerator:
     """每月复盘生成器 (美股版)"""
     
@@ -474,25 +498,8 @@ class MonthlyReviewGenerator:
         return actions
     
     def _generate_next_month_plan(self, trades: List[Dict]) -> List[str]:
-        """生成下月计划"""
-        plans = []
-        
-        performance = self._calculate_performance(trades)
-        
-        if performance.get('win_rate', 0) >= 0.6:
-            plans.append("✅ 胜率达标，继续保持当前策略")
-        else:
-            plans.append("⚠️ 胜率偏低，需要优化入场条件")
-        
-        if performance.get('sharpe_ratio', 0) >= 1.5:
-            plans.append("✅ 夏普比率达标，风险调整后收益良好")
-        else:
-            plans.append("⚠️ 夏普比率偏低，需要提高收益稳定性")
-        
-        plans.append(f"📌 目标胜率: 60%+ | 当前: {performance.get('win_rate', 0)*100:.1f}%")
-        plans.append(f"📌 目标盈利因子: 1.5+ | 当前: {performance.get('profit_factor', 0):.2f}")
-        
-        return plans
+        """生成下月计划（与旧 JSON 重渲染共用同一行动项逻辑）。"""
+        return build_next_month_plan(self._calculate_performance(trades))
     
     def _save_report(self, report: Dict, year: int, month: int):
         """保存报告"""

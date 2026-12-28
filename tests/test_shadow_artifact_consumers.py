@@ -226,9 +226,8 @@ def test_ack_does_not_hide_unclaimed_new_cases():
     升级条件 ⇒ KILLED; 采集不停 (🔒9/21), 日级产物 cron 引用实为写方/聚合刷新, 生产消费
     在分钟级原料喂 intraday_reentry ⇒ 逐条实测后认领 (停采另裁)。
     2026-11-29 新增 fee_gate_shadow (ask9层1 治理结案): 费用因果机制证伪+欠功效+高误杀 ⇒ KILLED;
-    采集不停 (collection_retired=False), cron 活跃引用 fee_gate_shadow_report.py (47 6 * * 2-6
-    --push) 是终点诊断报表+PushHub 推送器 (输出仅飞书推送+push_state, grep 全仓无生产读方),
-    _report 后缀逃过写者排除＝capital_flow _aggregate 同型 ⇒ 逐条实测后认领 (层2 staged 退役另裁)。
+    2026-12-07 staged停采已执行（采集与报告cron均注释）⇒ collection_retired=True，从本 ACK 面移除；
+    历史诊断数据留档，不再作为"终态但仍采集"事项认领。
     """
     expected = {"universe_expansion_shadow", "limit_entry", "da_glm_shadow",
                 "da_prompt_distill_shadow", "premarket_peer_shadow",
@@ -236,7 +235,7 @@ def test_ack_does_not_hide_unclaimed_new_cases():
                 "ue_short_boost_shadow", "p1_1_vwap_slope",
                 "ext_entry_exec_price_shadow", "ue_tier_gate",
                 "premarket_invalidation", "entry_anchor_dual",
-                "futu_channel_capital_flow", "fee_gate_shadow"}
+                "futu_channel_capital_flow"}
     assert set(sr._CONSUMER_ACK) == expected, (
         f"豁免表新增了未认领条目: {set(sr._CONSUMER_ACK) - expected} — "
         f"每条必须逐条实测 (消费者是终点报表还是生产门) 后才可加, 禁批量豁免")

@@ -97,6 +97,8 @@ def test_fee_gate_shadow_registry_contract():
     assert item.min_n == 30
     assert item.eval_script == "scripts/fee_gate_shadow.py"
     assert item.eval_on_demand is False
+    assert item.collection_retired is True, "2026-12-07 staged停采已执行，注册表必须反映真实状态"
+    assert "fee_gate_shadow" not in shadow_registry._CONSUMER_ACK
     assert item.intent == "fee_floor_cost_guard"
     warnings = shadow_registry.check_intent_uniqueness()
     assert not any("fee_floor_cost_guard" in warning for warning in warnings)

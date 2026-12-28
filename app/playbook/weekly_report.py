@@ -199,7 +199,7 @@ class WeeklyReportGenerator:
     def push_report(self, report: Dict[str, Any]) -> bool:
         """推送周报到飞书"""
         text = self.format_report(report)
-        return self.pusher._send(text)
+        return self.pusher._send(text, sync=True)
 
     # 旧管线退出标签 (2026-07-16 commit 9302339a 起 ExitDispatcher/dynamic_exit 全禁).
     #   这些 exit_reason 只会出现在禁用前的残留平仓中, 不再由 playbook 统一管线产生.

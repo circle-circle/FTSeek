@@ -1,5 +1,5 @@
 #!/usr/bin/env python3.11
-"""周六记分牌合集载体: `exit_scorecard.py` + `direction_hit_scorecard.py` → Hermes no_agent
+"""周六记分牌合集载体: `exit_scorecard.py` + `direction_hit_scorecard.py` + `exit_shadow_report.py` → Hermes no_agent
 (2026-09-19 用户裁「同意」, 见 docs/CONTROL-LOOP-LEDGER.md 对应行).
 
 为什么: 两个记分牌都是 `crontab … >> logs/*_cron.log 2>&1` 形态 —— 台账自己记过这类
@@ -10,6 +10,7 @@
   · 每个脚本一块; 单块 ≤ MAX_LINES 行时原样输出; 超长则保留 头 HEAD_LINES + 尾 TAIL_LINES
     行并在中间插一行 `… [截断 N 行, 全文见 logs/<name>] …` —— 防 10KB 级报告刷屏,
     同时不留任何"看不见的口径" (截断点显式标出, 全文仍在原日志)。
+  · rc=0 且 stdout 为空 → 该块静默；全块为空则本轮不输出，不再投递"(空输出)"占位。
   · 任一脚本 rc≠0 → 该块首行插载体级异常行, 整轮以最大 rc 退出 ⇒ Hermes 记 failed。
 取证面: 各子脚本输出仍**追加**到它原本的 `logs/<name>_cron.log` (与 crontab 载体同文件),
 另加 `[carrier …]` 头行供两载体对账。
@@ -78,9 +79,12 @@ def main() -> int:
         except Exception as e:                                # noqa: BLE001
             blocks.append(f"[载体级异常] {name} 取证日志写入失败 ({type(e).__name__})")
         worst = max(worst, rc)
-        body = _clip(out) if out.strip() else "(空输出)"
+        if not out.strip() and rc == 0:
+            continue  # 正常空产出=无料不推，不再渲染"(空输出)"占位。
+        body = _clip(out) if out.strip() else "(无 stdout，详见原日志)"
         blocks.append(f"── {name} (rc={rc}) ──\n{body}")
-    print("\n\n".join(blocks))
+    if blocks:
+        print("\n\n".join(blocks))
     if worst:
         print(f"\n[载体级异常] 本轮最大 rc={worst} ⇒ 至少一张记分牌未正常产出, 数字不可直接引用")
     return worst

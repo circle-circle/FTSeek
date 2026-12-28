@@ -171,7 +171,7 @@ def test_successful_push_is_once_per_date(tmp_path, monkeypatch):
         PUSH, "_instruction_summary",
         lambda date: {"status": "ok", "instruction_count": 5})
     pushes = []
-    monkeypatch.setattr("app.push.push_text_safe", lambda *args, **kwargs: pushes.append(args))
+    monkeypatch.setattr("app.push.push_text_safe", lambda *args, **kwargs: pushes.append(args) or True)
 
     PUSH.main(date="2026-10-07")
     PUSH.main(date="2026-10-07")
@@ -184,6 +184,29 @@ def test_successful_push_is_once_per_date(tmp_path, monkeypatch):
     ]
     assert [record["status"] for record in records] == ["pushed", "skipped"]
     assert records[1]["reason"] == "already_pushed"
+
+
+def test_failed_push_does_not_consume_daily_idempotency(tmp_path, monkeypatch):
+    monkeypatch.setattr(PUSH, "DATA", tmp_path)
+    (tmp_path / "opportunity_scan_2026-10-07.json").write_text(
+        json.dumps(_bridge()), encoding="utf-8")
+    monkeypatch.setattr(
+        PUSH, "_now_et",
+        lambda: PUSH.ET.localize(datetime(2026, 10, 7, 8, 55)))
+    monkeypatch.setattr(PUSH, "_build_message", lambda date, bridge: "message")
+    monkeypatch.setattr(
+        PUSH, "_instruction_summary",
+        lambda date: {"status": "ok", "instruction_count": 5})
+    pushes = []
+    monkeypatch.setattr("app.push.push_text_safe", lambda *args, **kwargs: pushes.append(args) or False)
+
+    PUSH.main(date="2026-10-07")
+    PUSH.main(date="2026-10-07")
+
+    assert len(pushes) == 2, "失败不得记 pushed 阻断下一窗口补发"
+    records = [json.loads(line) for line in
+               (tmp_path / "da_push_instruction_summary.jsonl").read_text().splitlines()]
+    assert [record["status"] for record in records] == ["push_failed", "push_failed"]
 
 
 def test_wait_fresh_event_done_when_batch_complete(tmp_path, monkeypatch):

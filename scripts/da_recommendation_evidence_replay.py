@@ -53,6 +53,7 @@ def replay(trade_date: str) -> dict:
             mutated_symbols.append(symbol)
 
         events = evidence["event_references"]
+        research = evidence["research_references"]
         lineage = evidence["claim_lineage"]
         timing = evidence["market_timing"]
         price = evidence["price_alignment"]
@@ -67,8 +68,12 @@ def replay(trade_date: str) -> dict:
         totals["news_time_missing"] += sum(item["published"]["status"] == "MISSING" for item in references)
         totals["news_time_unparsed"] += sum(
             item["published"]["status"] not in ("PARSED", "MISSING") for item in references)
+        totals["research_references"] += research["reference_count"]
+        totals["prompt_visible_research_references"] += research["prompt_visible_count"]
+        totals["possible_research_reposts"] += research["possible_repost_count"]
         totals["claims"] += lineage["claim_count"]
         totals["linked_claims"] += lineage["linked_claim_count"]
+        totals["research_linked_claims"] += lineage["research_linked_claim_count"]
         totals["unlinked_claims"] += lineage["unlinked_claim_count"]
         totals["vix_proxy_values"] += int(timing["vix"]["status"] == "AVAILABLE_PROXY")
         totals["vix_as_of_basis_present"] += int(bool(timing["vix"]["as_of_basis"]))
@@ -90,8 +95,12 @@ def replay(trade_date: str) -> dict:
             "prompt_visible_news_references": sum(bool(item["prompt_visible"]) for item in references),
             "visibility_basis": events["visibility_basis"],
             "news_time_parsed": sum(item["published"]["status"] == "PARSED" for item in references),
+            "research_references": research["reference_count"],
+            "prompt_visible_research_references": research["prompt_visible_count"],
+            "possible_research_reposts": research["possible_repost_count"],
             "claims": lineage["claim_count"],
             "linked_claims": lineage["linked_claim_count"],
+            "research_linked_claims": lineage["research_linked_claim_count"],
             "unlinked_claims": lineage["unlinked_claim_count"],
             "vix_status": timing["vix"]["status"],
             "vix_as_of_basis": timing["vix"]["as_of_basis"],

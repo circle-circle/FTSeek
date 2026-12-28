@@ -9,6 +9,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -70,23 +71,62 @@ def _push_once(
     state_path: Path,
     lock_path: Path,
     hub_factory: Callable[[], Any],
+    content_identity: str = None,
+    snapshot_seq: int = 0,
+    on_latest=None,
 ) -> bool | str:
-    from app.push import daily_review
+    from app.push import PushMessage, Level, Category
+    from app.push.reporting import report_content_sha256, versioned_report_text
 
+    content_sha256 = report_content_sha256(content_identity or push_text)
+    snapshot_seq = int(snapshot_seq or time.time_ns())
     state_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+", encoding="utf-8") as lock_file:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
         try:
+            state = {}
             if state_path.exists():
                 try:
                     state = json.loads(state_path.read_text(encoding="utf-8"))
                 except (OSError, ValueError):
+                    # 回执不可读时不能证明旧内容已送达；按未送达处理并保留异常日志。
                     state = {}
-                if state.get("pushed_at"):
+            previous_sha256 = state.get("content_sha256")
+            previous_seq = int(state.get("snapshot_seq") or 0)
+            if previous_seq and snapshot_seq < previous_seq:
+                return "stale"
+            if previous_seq and snapshot_seq == previous_seq and previous_sha256 != content_sha256:
+                return "conflict"
+            if on_latest is not None:
+                on_latest()
+            if state.get("pushed_at") and state.get("report_date") == report_date:
+                if previous_sha256 == content_sha256:
+                    return "already"
+                if not previous_sha256:
+                    # 旧回执只有日期。为避免迁移后重推，采用当前已保存内容为基线；
+                    # 后续真正发生内容变化时再按订正版投递。
+                    atomic_write_json(state_path, {
+                        **state,
+                        "content_sha256": content_sha256,
+                        "snapshot_seq": snapshot_seq,
+                        "legacy_receipt_adopted": True,
+                    })
                     return "already"
 
             hub = hub_factory()
-            sent = hub.push(daily_review(report_date, push_text), sync=True)
+            title, versioned_text = versioned_report_text(
+                f"FTSeek-US 每日复盘 {report_date}",
+                push_text,
+                content_sha256,
+                previous_sha256,
+            )
+            sent = hub.push(PushMessage(
+                title=title,
+                body=versioned_text,
+                level=Level.NORMAL,
+                category=Category.REVIEW_DAILY,
+                dedup_key=f"daily_review:{report_date}:{content_sha256[:16]}",
+            ), sync=True)
             if not sent:
                 return False
             atomic_write_json(
@@ -95,6 +135,10 @@ def _push_once(
                     "report_date": report_date,
                     "pushed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                     "category": "REVIEW_DAILY",
+                    "content_sha256": content_sha256,
+                    "snapshot_seq": snapshot_seq,
+                    "supersedes_sha256": (
+                        previous_sha256 if previous_sha256 != content_sha256 else None),
                 },
             )
             return True
@@ -111,6 +155,7 @@ def run(
     hub_factory: Callable[[], Any] = _default_hub_factory,
     print_push: bool = False,
 ) -> dict[str, Any]:
+    snapshot_seq = time.time_ns()
     bundle = build(connection, report_date)
     pending = pending_adjudications()
     today = now_et().date().isoformat()
@@ -144,21 +189,31 @@ def run(
     payload_text = json.dumps(
         payload, ensure_ascii=False, indent=2, sort_keys=True
     )
-    atomic_write_text(bundle_path, payload_text)
-    atomic_write_text(markdown_path, full_md)
-    atomic_write_text(latest_path, payload_text)
-
-    # N-4 (§26.2): 版本溯源 sidecar — 独立文件, 不进 bundle hash, 幂等不受影响
+    from app.push.reporting import report_content_sha256
+    push_content_sha256 = report_content_sha256(payload_text)
+    versioned_markdown_path = output_dir / (
+        f"REVIEW_{report_date}_{push_content_sha256[:12]}.md")
+    # 不可变版本证据可先写；canonical/latest 必须在 stale 顺序门之后更新。
+    atomic_write_text(versioned_markdown_path, full_md)
     meta_path = output_dir / f"bundle_{report_date}.meta.json"
-    atomic_write_text(meta_path, json.dumps({
-        "report_date": report_date,
-        "schema_note": "version provenance sidecar (DEB-20260919 §26.2 N-4); "
-                       "bundle body keeps git={} for hash idempotency",
-        **_git_provenance(),
-    }, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
 
-    if vault_dir is not None:
-        atomic_write_text(vault_dir / f"{report_date}_review.md", full_md)
+    def _write_canonical():
+        atomic_write_text(bundle_path, payload_text)
+        atomic_write_text(markdown_path, full_md)
+        atomic_write_text(latest_path, payload_text)
+        # N-4: 版本溯源 sidecar，不进 bundle hash，幂等不受影响。
+        atomic_write_text(meta_path, json.dumps({
+            "report_date": report_date,
+            "snapshot_seq": snapshot_seq,
+            "schema_note": "version provenance sidecar (DEB-20260919 §26.2 N-4); "
+                           "bundle body keeps git={} for hash idempotency",
+            **_git_provenance(),
+        }, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+        if vault_dir is not None:
+            atomic_write_text(vault_dir / f"{report_date}_review.md", full_md)
+
+    if not push:
+        _write_canonical()
 
     pushed = False
     if push:
@@ -168,6 +223,9 @@ def run(
             output_dir / f"bundle_{report_date}.push.json",
             output_dir / f"bundle_{report_date}.push.lock",
             hub_factory,
+            content_identity=payload_text,
+            snapshot_seq=snapshot_seq,
+            on_latest=_write_canonical,
         )
         if pushed is True and escalated:
             commit_escalation(
@@ -180,6 +238,9 @@ def run(
     result = {
         "bundle": str(bundle_path),
         "markdown": str(markdown_path),
+        "versioned_markdown": str(versioned_markdown_path),
+        "push_content_sha256": push_content_sha256,
+        "snapshot_seq": snapshot_seq,
         "latest": str(latest_path),
         "meta": str(meta_path),
         "pushed": pushed,

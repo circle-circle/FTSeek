@@ -3083,13 +3083,16 @@ class TradingScheduler:
                         if level in ("WARNING", "HIGH", "CRITICAL") and _should_send_vix_level_alert(level):
                             if self.notifier:
                                 try:
-                                    self.notifier.send_text(
+                                    delivered = self.notifier.send_text(
                                         f"[VIX 警报] {vix_data['message']}\n"
                                         f"建议: {vix_data.get('recommendation', 'N/A')}\n"
                                         f"口径: {vix_data.get('source') or '未知'} @ {vix_data.get('as_of') or '未知'}"
                                     )
-                                    self._last_vix_alert_level = level
-                                    _mark_vix_level_alert(level, delivered=True)
+                                    if delivered:
+                                        self._last_vix_alert_level = level
+                                        _mark_vix_level_alert(level, delivered=True)
+                                    else:
+                                        logger.warning("[VIX] 级别告警未确认送达，不进入24h冷却")
                                 except Exception as _silent_e:
                                     logger.warning(f"[silent_except:scheduler_core.py] {_silent_e}")
                         elif level == "NORMAL":

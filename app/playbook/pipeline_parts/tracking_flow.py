@@ -198,8 +198,12 @@ def run_playbook_track(
             if not force and _evening_push_already_sent(db, today, _fp):
                 logger.info(f"[playbook] 盘后追踪 {today} 已推送且内容无变化, 跳过重推")
             else:
-                PlaybookPusher(db).push_evening_tracking(today)
-                _evening_push_mark_sent(today, _fp)
+                delivered = PlaybookPusher(db).push_evening_tracking(today)
+                if delivered is not False:
+                    # None=非交易日/无内容，也属无需补发的完成态；False 才保留重试。
+                    _evening_push_mark_sent(today, _fp)
+                else:
+                    logger.warning("[playbook] 盘后追踪未确认送达，保留下轮补发")
         except Exception as e:
             logger.debug(f"[playbook] 盘后推送失败 (不影响追踪): {e}")
 
@@ -260,11 +264,13 @@ def run_playbook_weekly(
         generator = WeeklyReportGenerator(playbook_db=db)
         report = generator.generate(today_provider())
 
-        generator.format_report(report)
         try:
-            generator.push_report(report)
+            weekly_delivered = generator.push_report(report)
         except Exception as e:
-            logger.debug(f"[playbook] 周报推送失败 (不影响分析): {e}")
+            weekly_delivered = False
+            logger.exception(f"[playbook] 周报推送异常，保留下轮补发: {e}")
+        if not weekly_delivered:
+            logger.warning("[playbook] 周报未确认送达，保留周标与内存完成位供下轮补发")
 
         try:
             from app.decision.edge_weekly_report import push_edge_weekly_report
@@ -293,6 +299,9 @@ def run_playbook_weekly(
                     report["screener_adjustments_suggested"] = screener_adj
         except Exception as e:
             logger.debug(f"[playbook] 反馈学习失败 (不影响周报): {e}")
+
+        if not weekly_delivered:
+            return report
 
         logger.info(f"[playbook] ✅ 周度复盘完成: {report.get('week', week_end)}")
         scheduler._playbook_weekly_done = week_end

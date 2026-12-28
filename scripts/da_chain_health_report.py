@@ -171,10 +171,14 @@ def main(date=None, days=1, push=False):
     if push:
         last = reports[-1]
         try:
-            from app.notifier.feishu import send_text
-            send_text("📋 DA链路日检 " + _fmt(last))
+            from app.push import push_text_safe
+            from app.push.message import Category, Level
+            delivered = push_text_safe("📋 DA链路日检 " + _fmt(last),
+                                       level=Level.NORMAL, category=Category.HEALTH, sync=True)
+            if not delivered:
+                print("WARNING: DA链路日检未确认送达 (报告已打印)")
         except Exception as _e:
-            print(f"WARNING: DA链路日检飞书推送失败 (报告已打印未推送): {_e}")
+            print(f"WARNING: DA链路日检推送失败 (报告已打印未推送): {_e}")
 
 
 if __name__ == "__main__":

@@ -31,9 +31,12 @@ import sqlite3
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from statistics import median
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
+
+from app.playbook.price_ledger import calculate_net_risk_metrics
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CKPT_ROOT = ROOT / "data" / "da_checkpoint"
@@ -736,6 +739,39 @@ def _db_ro(path: Path) -> Optional[sqlite3.Connection]:
         return None
 
 
+def summarize_net_risk(fills: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
+    """汇总净R；valid_n/coverage只计费用已知行，provisional不混入净统计。"""
+    rows = list(fills)
+    statuses = [str((f.get("risk_metrics") or {}).get("status") or "") for f in rows]
+    valid = [f for f, status in zip(rows, statuses) if status == "OK"]
+    planned_rr = [f["risk_metrics"]["planned_net_rr"] for f in valid
+                  if f["risk_metrics"].get("planned_net_rr") is not None]
+    realized_r = [f["risk_metrics"]["realized_r"] for f in valid
+                  if f["risk_metrics"].get("realized_r") is not None]
+    winners = [f["risk_metrics"]["realized_r"] for f in valid
+               if (f.get("pnl_net") or 0) > 0 and f["risk_metrics"].get("realized_r") is not None]
+    fees_missing_n = statuses.count("FEES_MISSING_ASSUMED_ZERO")
+    return {
+        "schema": "da_net_risk_summary_v1",
+        "fills": len(rows),
+        "valid_n": len(valid),
+        "geometry_valid_n": len(valid) + fees_missing_n,
+        "coverage": round(len(valid) / len(rows), 4) if rows else None,
+        "geometry_invalid_n": statuses.count("INVALID_GEOMETRY"),
+        "quantity_invalid_n": statuses.count("INVALID_QUANTITY"),
+        "invalid_fees_n": statuses.count("INVALID_FEES"),
+        "fees_missing_n": fees_missing_n,
+        "planned_net_rr_median": round(median(planned_rr), 4) if planned_rr else None,
+        "realized_r_median": round(median(realized_r), 4) if realized_r else None,
+        "winner_capture_r_median": round(median(winners), 4) if winners else None,
+        "realized_r_lt_minus_1_n": sum(value < -1 for value in realized_r),
+        "planned_net_risk_usd_sum": round(sum(
+            f["risk_metrics"]["planned_net_risk_usd"] for f in valid
+            if f["risk_metrics"].get("planned_net_risk_usd") is not None), 6),
+        "units": {"planned_net_risk_usd_sum": "USD", "ratios": "dimensionless"},
+    }
+
+
 def stage_audit(
     analyses: Dict[str, Dict[str, Any]],
     db_path: Path,
@@ -814,6 +850,10 @@ def stage_audit(
         return {
             "trade_id": tr.get("id"), "entry": f_entry, "sl": f_sl, "tp": f_tp,
             "rr": compute_rr(tr.get("direction"), f_entry, f_sl, f_tp),
+            "risk_metrics": calculate_net_risk_metrics(
+                tr.get("direction"), f_entry, f_sl, f_tp, tr.get("quantity"),
+                tr.get("fees_est"), tr.get("pnl_net")),
+            "pnl_net": tr.get("pnl_net"),
             "tp_swallowed": bool(tp_gate.get("swallowed")),
             "tp_rr_at_execution": _f(tp_gate.get("rr_at_execution")),
             "qty": _f(tr.get("quantity")),
@@ -981,6 +1021,7 @@ def stage_audit(
         "plan_vs_filled_rr_mismatch_gt_0_05": len(rr_mismatch),
         "db_rr_vs_geometry_mismatch_gt_0_05": len(db_rr_mismatch),
         "tp_swallowed": sum(bool(fill.get("tp_swallowed")) for fill in fills),
+        "net_risk": summarize_net_risk(fills),
         **({"identity_conflicts_excluded": identity_conflicts} if strict_intent else {}),
         "rows": rows,
     }
@@ -1871,6 +1912,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "entry_gap_gt_1pct", "entry_gap_median_pct",
             "plan_vs_filled_rr_mismatch_gt_0_05",
             "db_rr_vs_geometry_mismatch_gt_0_05", "tp_swallowed")}, ensure_ascii=False))
+        print("net_risk:", json.dumps(stages.get("net_risk"), ensure_ascii=False))
     else:
         print("stages:", stages.get("status"))
     if memory.get("status") == "ok":

@@ -212,8 +212,7 @@ def _push(msg):
         print(f"[warn] hub 推送受理失败, 回退直连: {e}")
     try:
         from app.notifier.feishu import send_text
-        send_text(msg)
-        return True
+        return bool(send_text(msg))
     except Exception as e:
         print(f"[warn] 飞书推送失败: {e}")
         return False
@@ -229,9 +228,12 @@ def check_milestones(n_labeled):
         fired = []
     for m in MILESTONES:
         if n_labeled >= m and m not in fired:
-            _push(f"📈 穿透影子攒样里程碑: 带标签样本已达 {n_labeled} (≥{m})。"
-                  f"{'样本量达总量门 (是否毕业还看少数类是否达标/判据实测)' if m >= GRAD_N else '继续攒样'}。")
-            fired.append(m)
+            delivered = _push(f"📈 穿透影子攒样里程碑: 带标签样本已达 {n_labeled} (≥{m})。"
+                              f"{'样本量达总量门 (是否毕业还看少数类是否达标/判据实测)' if m >= GRAD_N else '继续攒样'}。")
+            if delivered:
+                fired.append(m)
+            else:
+                print(f"[warn] 里程碑 {m} 未确认送达，不消耗一次性通知状态")
     try:
         MILESTONE_STATE.write_text(json.dumps({"fired": fired}, ensure_ascii=False))
     except Exception as e:

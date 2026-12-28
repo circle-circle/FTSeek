@@ -255,9 +255,11 @@ def push_alert(msg: str, *, push: bool) -> str:
     if not pushed:
         try:
             from app.notifier.feishu import send_text
-            send_text(msg)
+            pushed = bool(send_text(msg))
         except Exception as exc:
             return f"push_failed {type(exc).__name__}: {exc}"
+    if not pushed:
+        return "push_failed: 所有已尝试通道均未确认送达"
     try:
         OUT_DIR.mkdir(parents=True, exist_ok=True)
         COOLDOWN_STATE.write_text(json.dumps({"ts": now, "msg_hash": _hash_msg(msg)}),

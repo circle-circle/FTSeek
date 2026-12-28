@@ -239,9 +239,11 @@ class FactorAnalyzer:
         Returns:
             {"single": N, "pair": N, "combo": N, "single_overnight": N} 更新数量
         """
-        results = self.db.get_instructions_with_outcome(days_back=days_back, same_day_only=True)
+        # 两池必须是同一 LIMIT 窗口的完整分区。若分别查询并在 SQL 过滤后再 LIMIT，
+        # 同日池会越过原窗口补进更旧记录，且两次查询之间的新写入也会破坏一致性。
         all_results = self.db.get_instructions_with_outcome(days_back=days_back)
         overnight = [r for r in all_results if _is_cross_day(r)]
+        results = [r for r in all_results if not _is_cross_day(r)]
         if not results and not overnight:
             logger.info("No results to analyze")
             return {"single": 0, "pair": 0, "combo": 0, "single_overnight": 0}

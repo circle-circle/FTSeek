@@ -93,11 +93,11 @@ def test_weekly_signal_funnel_reports_source_direction(tmp_path, monkeypatch):
     connection.execute(
         "CREATE TABLE playbook_instructions "
         "(date TEXT, direction TEXT, executed INTEGER, raw_instruction_json TEXT, "
-        "decision_id TEXT)"
+        "decision_id TEXT, row_kind TEXT)"
     )
     connection.execute(
         "INSERT INTO playbook_instructions VALUES "
-        "('2026-09-28', 'BUY', 1, '{\"source\":\"deep_analysis\",\"origin\":\"ue_candidate\"}', 'DA-y')"
+        "('2026-09-28', 'BUY', 1, '{\"source\":\"deep_analysis\",\"origin\":\"ue_candidate\"}', 'DA-y', 'instruction')"
     )
     connection.commit()
     connection.close()

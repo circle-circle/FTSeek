@@ -59,6 +59,12 @@ COLLECTED = {
 }
 
 
+class _FrozenDateTime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return NOW.astimezone(tz) if tz is not None else NOW.replace(tzinfo=None)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_direction_prompt_flags(monkeypatch):
     # 本文件验证 EventContext 基线；新 DA 定价/计划开关由专项文件覆盖。
@@ -66,6 +72,8 @@ def _isolate_direction_prompt_flags(monkeypatch):
     monkeypatch.setenv("DA_DIRECTION_PLAN_CONTRACT", "0")
     monkeypatch.setattr(L.config, "DA_PRICED_IN_UNKNOWN", False)
     monkeypatch.setattr(L.config, "DA_DIRECTION_PLAN_CONTRACT", False)
+    # 不用真实 now-1h 构造当日简报：ET 00:00–01:00 会跨日并误报 date_mismatch。
+    monkeypatch.setattr(injection, "datetime", _FrozenDateTime)
 
 
 def _brief(*, as_of: str, validation_errors=None):
@@ -158,9 +166,9 @@ def test_synthesize_reads_flag_from_env_file(monkeypatch, tmp_path):
     env_file = _write_env_file(tmp_path, "1")
     monkeypatch.setattr(L.config, "FTSEEK_ENV", str(env_file))
     monkeypatch.setattr(injection, "DEFAULT_ENV_FILE", env_file)
-    future_valid_until = datetime.now(timezone.utc) + timedelta(hours=2)
+    future_valid_until = NOW + timedelta(hours=2)
     path = _write_latest(tmp_path, _latest_doc(
-        as_of=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),
+        as_of=(NOW - timedelta(hours=1)).isoformat(),
         valid_until=future_valid_until.isoformat()))
     monkeypatch.setattr(injection, "DEFAULT_LATEST_PATH", path)
     monkeypatch.setattr(
@@ -288,9 +296,9 @@ def test_degraded_challenger_brief_still_injects_and_reports_warnings(tmp_path):
 
 @requires_llm
 def test_valid_injection_wires_prompt_contracts_and_hash(monkeypatch, tmp_path):
-    future_valid_until = datetime.now(timezone.utc) + timedelta(hours=2)
+    future_valid_until = NOW + timedelta(hours=2)
     path = _write_latest(tmp_path, _latest_doc(
-        as_of=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),
+        as_of=(NOW - timedelta(hours=1)).isoformat(),
         valid_until=future_valid_until.isoformat()))
     monkeypatch.setattr(injection, "DEFAULT_LATEST_PATH", path)
     monkeypatch.setattr(
@@ -494,9 +502,9 @@ def test_checkpoint_policy_invalidates_old_baseline(monkeypatch, tmp_path):
     monkeypatch.setenv("DA_EVENT_CONTEXT_INJECT", "0")
     off_policy = P._ckpt_policy_version()
 
-    future_valid_until = datetime.now(timezone.utc) + timedelta(hours=2)
+    future_valid_until = NOW + timedelta(hours=2)
     path = _write_latest(tmp_path, _latest_doc(
-        as_of=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),
+        as_of=(NOW - timedelta(hours=1)).isoformat(),
         valid_until=future_valid_until.isoformat()))
     monkeypatch.setattr(injection, "DEFAULT_LATEST_PATH", path)
     monkeypatch.setattr(

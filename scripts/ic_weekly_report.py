@@ -546,27 +546,29 @@ def generate_report():
     return "\n".join(lines)
 
 def main(argv=None):
-    # 2026-08-28: 本脚本有两个调用方 —— crontab (周日 17:00 CST 独立推送) 与 Hermes
-    # 「周日综合复盘」Step 3 (周日 10:00 CST, 其汇总消息本身会推一次)。无开关时同一份
-    # IC 周报每周推两遍, 故给合并路径加 --no-push: 只打印供 agent 取文, 不自己发。
+    # 2026-12-28: 独立 cron 与 Hermes 综合复盘同内容，默认只打印/归档；
+    # 仅人工显式 --push 才独立发送，且走 Hub 同步回执。
     import argparse
-    ap = argparse.ArgumentParser(description="IC 周报 (打印 + 可选飞书推送)")
+    ap = argparse.ArgumentParser(description="IC 周报 (默认只打印；--push 才独立推送)")
     ap.add_argument("--no-push", action="store_true",
                     help="只打印, 不推飞书 (供合并周报调用, 避免同内容重复推送)")
+    ap.add_argument("--push", action="store_true",
+                    help="显式独立推送 (默认关闭；常规交付由周日综合复盘统一负责)")
     args = ap.parse_args(argv)
 
     report = generate_report()
     print(report)
-    if args.no_push:
+    if args.no_push or not args.push:
         return
 
-    # 飞书推送
     try:
-        from app.notifier.feishu import send_text as feishu_send
-        feishu_send(report)
-        print("\n✅ 已推送飞书")
+        from app.push import push_text_safe
+        from app.push.message import Category, Level
+        delivered = push_text_safe(report, level=Level.NORMAL,
+                                   category=Category.SYSTEM, sync=True)
+        print("\n✅ 已推送 (PushHub)" if delivered else "\n🟡 PushHub 未确认送达")
     except Exception as e:
-        print(f"\n🟡 飞书推送失败: {e}")
+        print(f"\n🟡 推送失败: {e}")
 
 if __name__ == "__main__":
     main()

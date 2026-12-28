@@ -186,18 +186,23 @@ def test_main_cli_end_to_end(db, fixed_today, tmp_path, capsys):
 
 
 def test_main_writes_json_with_caliber(db, fixed_today, tmp_path, capsys, monkeypatch):
-    import app.notifier.feishu as feishu
+    import app.push as push_mod
     sent = []
-    monkeypatch.setattr(feishu, "send_text", lambda content: sent.append(content) or True)
+    monkeypatch.setattr(push_mod, "push_text_safe", lambda *args, **kwargs: sent.append(args) or True)
     out = tmp_path / "sym.json"
     _ins(db, "US.JSON", exit_time="2026-08-26T10:00:00-04:00", trade_date="2026-08-26", net=9.0)
-    assert spr.main(["--days", "7", "--db", str(db), "--out", str(out)]) == 0
-    assert len(sent) == 1, "推送桩应被调用一次 (真 send_text 不得在测试里发出去)"
+    assert spr.main(["--days", "7", "--db", str(db), "--out", str(out), "--push"]) == 0
+    assert len(sent) == 1, "显式 --push 必须经 PushHub 调用一次 (测试不真发消息)"
     data = json.loads(out.read_text())
     assert data["period_days"] == 7
     assert data["window"] == {"start": "2026-08-21", "end": "2026-08-27",
                               "caliber": "exit_et_day"}
     assert data["below_min_trades"][0]["trades"] == 1
+
+    out2 = tmp_path / "sym-default.json"
+    assert spr.main(["--days", "7", "--db", str(db), "--out", str(out2)]) == 0
+    assert out2.exists(), "默认仍须保存 JSON 归档"
+    assert len(sent) == 1, "默认独立运行不得再重复推送"
     capsys.readouterr()
 
 

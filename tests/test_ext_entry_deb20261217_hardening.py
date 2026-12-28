@@ -19,8 +19,9 @@
 import contextlib
 import json
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -131,7 +132,7 @@ def _read_jsonl(path):
 @pytest.fixture(autouse=True)
 def hardening_env(tmp_path, monkeypatch):
     # 时钟钉: 2026-12-17 08:50 EST (盘前窗口内, 小时 8 ⇒ 分档量闸不命中)。
-    fake_now = datetime(2026, 12, 17, 8, 50, tzinfo=timezone(timedelta(hours=-5)))
+    fake_now = datetime(2026, 12, 17, 8, 50, tzinfo=ZoneInfo("America/New_York"))
     monkeypatch.setattr(executor, "_now_et", lambda: fake_now)
 
     db_path = tmp_path / "entry.db"

@@ -130,25 +130,38 @@ def _diff(a: dict, b: dict, traded: set, allowlist: set) -> tuple:
     return drift, external
 
 
-def _alert(msg: str):
+def _alert(msg: str) -> bool:
     try:
         from app.push import get_push_hub
         from app.push.message import Level, Category
         # [RFC-085·续2 2026-09-21] sync=True 必须: __main__ 末尾 os._exit() 会在异步
         #   send worker 投递前杀掉进程 ⇒ 漂移告警静默丢失 (与 UE 推送同根因)。
-        get_push_hub().push_text(msg, level=Level.HIGH, category=Category.HEALTH,
-                                 sync=True)
-    except Exception:
-        pass
+        return bool(get_push_hub().push_text(
+            msg, level=Level.HIGH, category=Category.HEALTH, sync=True))
+    except Exception as exc:
+        print(f"[reconcile] 告警发送异常: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return False
 
 
 def _last_status() -> str:
-    """上一条审计记录的 status — 仅状态变化时告警 (30min cron 下 OpenD 长断不刷屏)."""
+    """最近一次无需告警或已确认告警的状态；失败/禁用记录不消耗后续补报。"""
     try:
         with open(OUT, encoding="utf-8") as f:
             lines = f.read().strip().splitlines()
-        return json.loads(lines[-1]).get("status", "") if lines else ""
-    except Exception:
+        for line in reversed(lines):
+            try:
+                rec = json.loads(line)
+            except (TypeError, ValueError):
+                rec = None
+            if not isinstance(rec, dict):
+                continue
+            if rec.get("alert_disabled"):
+                continue
+            if rec.get("alert_delivered") is False:
+                return ""  # 最新失败直接要求补报，不能回退到更早成功状态压制。
+            return rec.get("status", "")
+        return ""
+    except OSError:
         return ""
 
 
@@ -160,28 +173,39 @@ def main() -> int:
     try:
         broker, acct_label = _broker_positions()
     except Exception as e:
+        should_alert = not no_alert and prev != "broker_query_failed"
+        delivered = _alert(
+            f"⚠️ 对账检查: broker 持仓查询失败\n{e}\n内部持仓 {len(internal)} 个"
+        ) if should_alert else None
         rec = {"ts": ts, "status": "broker_query_failed", "error": str(e),
-               "internal_n": len(internal)}
+               "internal_n": len(internal), "alert_delivered": delivered,
+               "alert_disabled": no_alert}
         with open(OUT, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         print(f"[reconcile] broker 查询失败: {e} (内部 {len(internal)} 仓)")
-        if not no_alert and prev != "broker_query_failed":
-            _alert(f"⚠️ 对账检查: broker 持仓查询失败\n{e}\n内部持仓 {len(internal)} 个")
+        if delivered is False:
+            print("[reconcile] 告警未确认送达，下轮将重试", file=sys.stderr)
         return 0
 
     drift, external = _diff(internal, broker, _traded_symbols(), _external_allowlist())
     status = "drift" if drift else "ok"
+    should_alert = bool(drift) and not no_alert and prev != "drift"
+    delivered = None
+    if should_alert:
+        lines = "\n".join(f"  {d['symbol']}: {d['issue']}" for d in drift)
+        delivered = _alert(
+            f"🚨 对账漂移 {len(drift)} 项 (broker {len(broker)} vs 内部 {len(internal)})\n{lines}")
     rec = {"ts": ts, "status": status, "account": acct_label, "broker_n": len(broker),
            "internal_n": len(internal), "external_n": len(external),
-           "drift": drift, "external": external}
+           "drift": drift, "external": external, "alert_delivered": delivered,
+           "alert_disabled": no_alert}
     with open(OUT, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
     print(f"[reconcile] {status} [{acct_label}]: broker {len(broker)} vs 内部 {len(internal)} "
           f"· 漂移 {len(drift)} · 外部持仓 {len(external)} (不告警)")
-    if drift and not no_alert and prev != "drift":
-        lines = "\n".join(f"  {d['symbol']}: {d['issue']}" for d in drift)
-        _alert(f"🚨 对账漂移 {len(drift)} 项 (broker {len(broker)} vs 内部 {len(internal)})\n{lines}")
+    if delivered is False:
+        print("[reconcile] 告警未确认送达，下轮将重试", file=sys.stderr)
     return 0
 
 

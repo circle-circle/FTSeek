@@ -31,15 +31,20 @@ def test_christmas_halfday_holiday_and_monday_catchup_share_one_marker():
     assert triggers._weekly_review_due_window(at("2026-12-28T09:00:00")) == expected
 
 
-def test_check_weekly_review_uses_due_window_for_dedup(monkeypatch):
+def test_check_weekly_review_uses_due_window_for_dedup(monkeypatch, tmp_path):
     seen = []
     monkeypatch.setattr(triggers, "_weekly_review_due_window",
                         lambda now: ("2026-12-21", "2026-12-25"))
+    monkeypatch.setattr(triggers, "_WEEKLY_REVIEW_PUSH_STATE", tmp_path / "weekly.json")
+    monkeypatch.setattr("app.review.weekly_review.generate_weekly_review",
+                        lambda start, end: {"period_start": start, "period_end": end, "summary": {}})
+    monkeypatch.setattr(triggers, "_format_weekly_review", lambda report: "weekly")
     monkeypatch.setattr(triggers, "_weekly_review_already_sent",
-                        lambda week_end: seen.append(week_end) or True)
+                        lambda week_end, content_sha256=None: seen.append(
+                            (week_end, content_sha256 is not None)) or True)
     scheduler = SimpleNamespace()
     triggers.check_weekly_review(scheduler)
-    assert seen == ["2026-12-25"]
+    assert seen == [("2026-12-25", True)]
 
 
 def test_weekly_check_runs_before_weekend_sleep_branch():

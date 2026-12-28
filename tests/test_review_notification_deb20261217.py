@@ -200,13 +200,14 @@ def test_delivery_retry_loads_saved_report_without_regeneration(monkeypatch):
     pushes, receipts = [], []
     monkeypatch.setattr(triggers, "datetime", _Datetime)
     monkeypatch.setattr(triggers, "_check_recommendation_accuracy", lambda _scheduler: None)
-    monkeypatch.setattr(triggers, "_daily_review_already_sent", lambda _date: False)
-    monkeypatch.setattr(triggers, "_daily_review_mark_sent", receipts.append)
+    monkeypatch.setattr(triggers, "_daily_review_already_sent", lambda *_args: False)
+    monkeypatch.setattr(triggers, "_daily_review_mark_sent",
+                        lambda _date, *_args, **_kwargs: receipts.append(_date))
     monkeypatch.setattr("app.review.daily_review.DailyReviewGenerator", _Generator)
     monkeypatch.setattr(triggers, "_format_daily_review", lambda report: "saved-report")
     monkeypatch.setattr(
         triggers, "_push_review_text",
-        lambda _scheduler, text, _label: pushes.append(text) or len(pushes) > 1,
+        lambda _scheduler, text, _label, **_kwargs: pushes.append(text) or len(pushes) > 1,
     )
     scheduler = SimpleNamespace(_last_review_date=None, notifier=None)
     triggers.check_daily_review(scheduler)
@@ -235,7 +236,7 @@ def test_generation_failure_does_not_mark_delivery(monkeypatch):
 
     monkeypatch.setattr(triggers, "datetime", _Datetime)
     monkeypatch.setattr(triggers, "_check_recommendation_accuracy", lambda _scheduler: None)
-    monkeypatch.setattr(triggers, "_daily_review_already_sent", lambda _date: False)
+    monkeypatch.setattr(triggers, "_daily_review_already_sent", lambda *_args: False)
     monkeypatch.setattr("app.review.daily_review.DailyReviewGenerator", _Generator)
     monkeypatch.setattr(
         triggers, "_push_review_text",
@@ -243,7 +244,7 @@ def test_generation_failure_does_not_mark_delivery(monkeypatch):
     )
     monkeypatch.setattr(
         triggers, "_daily_review_mark_sent",
-        lambda _date: (_ for _ in ()).throw(AssertionError("失败生成不得记送达")),
+        lambda _date, *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("失败生成不得记送达")),
     )
     scheduler = SimpleNamespace(_last_review_date=None, notifier=None)
     triggers.check_daily_review(scheduler)

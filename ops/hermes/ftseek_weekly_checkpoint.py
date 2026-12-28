@@ -428,14 +428,8 @@ def main():
             out.append(f"  余量 {_tm['net_bps']:+.2f}bps (本月, n={_tm['n']}; 净edge<0 即系统亏损)"
                        f"{_r3_txt} — 月内读数随迟结算漂移, 月末后再引用")
 
-    # 2c. T3 费用门影子 (2026-09-20 三周计划): 净利诊断与现行生产门对照
-    fee_gate = check_fee_gate_shadow()
-    if fee_gate.get("error"):
-        out.append(f"⚠️ T3费用门影子: {fee_gate['error']}")
-    else:
-        out.append(f"✓ T3费用门影子: n={fee_gate['n']}/{fee_gate['min_n']} "
-                    f"status={fee_gate['status']} excluded={fee_gate['excluded_rows']}")
-        out.extend(f"  {line}" for line in fee_gate["lines"][1:3])
+    # 2c. fee_gate_shadow 已于 2026-11-29 KILLED；历史数据留档，不再占现役周检推送。
+    # check_fee_gate_shadow() 保留供历史报表/测试复核，不在此调用。
 
     # 3. 证伪门
     g = check_gate()

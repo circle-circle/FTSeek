@@ -249,3 +249,12 @@ venv/bin/python scripts/deb20261210_da_research_age_shadow.py --from 2026-12-10 
 - 用户令「请合并main」后，先验证`origin/main`为修复分支祖先，再执行`git push origin fix/20261225-source-quality-observability:main`。
 - `origin/main`由`8af6b036c` fast-forward至`60c817e05`，无merge commit；包含实现提交`b2096d47d`与两份部署回执`f773bb130`、`60c817e05`。
 - 本合并回执另行提交后，再次以fast-forward同步`origin/main`与修复分支。仓外DA Skill仍只有本地提交`afceb6f`，无remote。
+
+### 7.6 文档一致性与残余时间炸弹修正（2026-12-28）
+
+- §7.3 的「没有夹带重启」只描述当时尚未激活的边界，已被 §7.4 的实际重启回执取代；最终事实以
+  §7.4 的 MainPID=2118579、启动冒烟8/8为准，不再把两段并读成相互矛盾的部署状态。
+- §7.1.7 虽消除了固定日期过期问题，但三处 `now-1h` 仍在 ET 00:00–01:00 跨日，可能误报
+  `brief_date_mismatch`。现把 `tests/test_da_prompt_injection.py` 的注入时钟统一冻结到固定
+  `NOW=2026-11-13T14:00:00Z`，三处简报时间也由同一 `NOW` 派生；生产日期/新鲜度校验未改。
+- 验证：`tests/test_da_prompt_injection.py` → **24 passed**。

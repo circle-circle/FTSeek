@@ -105,10 +105,24 @@ class TestFormatter:
 
     def test_three_columns_rendered(self):
         text = _format_monthly_review(self._report())
-        assert '毛 $+80.00 | 费 $36.00 | 净 $+44.00' in text
+        assert '毛 $+80.00 | 已记录费用 $36.00 | 全平净 $+44.00' in text
         assert '假盈利 1 笔' in text
         assert '平均每笔' in text and '净 $+14.67' in text
         assert '已平仓 3' in text
+
+    def test_stored_stale_plan_is_recomputed_from_current_performance(self):
+        report = self._report(total_pnl_net=-5.0)
+        report['next_month_plan'] = ['✅ 胜率达标，继续保持当前策略', '📌 目标胜率: 60%+']
+        text = _format_monthly_review(report)
+        assert '胜率达标' not in text and '目标胜率' not in text
+        assert '净收益为负' in text
+
+    def test_current_unknown_net_is_na_not_gross_fallback(self):
+        text = _format_monthly_review(self._report(
+            total_pnl_net=None, net_measurable_n=0, net_unknown_count=3))
+        assert '全平净：N/A' in text
+        assert '毛 $+80.00 不作最终收益' in text
+        assert '可核净胜率：N/A' in text
 
     def test_header_follows_net_not_gross(self):
         """毛赚净亏 ⇒ 头部必须是 🔴 —— 这正是税前视觉「假盈利」要防的。"""
