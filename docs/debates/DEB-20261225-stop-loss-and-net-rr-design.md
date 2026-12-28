@@ -142,3 +142,19 @@
 - 验证：`tests/test_playbook_price_ledger.py tests/test_da_chain_contract_audit.py
   tests/test_da_chain_source_quality.py` → **52 passed**。本修正只改只读测量与分类，
   未改交易、SL/TP、尺寸、REAL、数据库字段或任何实验判据。
+
+## 9. 逐成交与 outcome 净额同源（2026-12-28）
+
+- `stage_audit` 新增统一 `net_basis` 解析：`strict_intent` 下逐成交 fill 与 outcome 共用
+  `resolve_net_pnl`；未合并 canary 部分减仓标为 `net_basis_status=PROVISIONAL`，不得出现
+  outcome 已排除、净 R 却纳入的矛盾。resolved 行才可进入净 R 统计。
+- `da_net_risk_summary_v1` 新增 `provisional_n`；`geometry_valid_n` 只表达价格/数量几何有效，
+  可包含 `INVALID_FEES`，而 `valid_n/coverage` 仍只计费用已知且 resolved 的净额样本。
+- **验证**：`tests/test_da_chain_contract_audit.py tests/test_da_chain_source_quality.py`
+  → **52 passed**；主仓联合束 **159 passed**、棘轮/治理 **51 passed / 4 warnings**。
+  12-24 只读回放保持 `valid_n=1 / geometry_valid_n=2 / coverage=0.5`，
+  `planned_net_risk_usd_sum=$309.7845`，与 §8 纠正后的有效读数一致。
+  默认路径现与 strict 路径一致，将 PDD #2112 的费用缺失且未合并 canary 行标为
+  `PROVISIONAL`，故 `provisional_n=1`；该分类不改变有效净额样本与风险总额。
+- **边界**：仅修只读测量，未改交易、SL/TP、尺寸、REAL、数据库字段或实验判据；
+  未跑主仓全量 pytest，未重启、下单、推送、提交或生产回填。

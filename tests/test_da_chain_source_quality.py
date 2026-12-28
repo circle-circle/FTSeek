@@ -1,9 +1,13 @@
 """DA source-quality summary contracts."""
-from scripts.da_chain_contract_audit import source_quality_summary, summarize_net_risk
+import json
+
+from scripts.da_chain_contract_audit import audit_checkpoints, source_quality_summary, summarize_net_risk
 
 
 def _quality(setup, mode, status, *, timestamp="AVAILABLE", fresh=0):
     return {
+        "schema": "da_source_quality_v1",
+        "record_only": True,
         "setup_type": setup,
         "evidence_mode": mode,
         "quality_status": status,
@@ -70,6 +74,110 @@ def test_source_quality_summary_missing_timestamp_and_no_actionable_are_explicit
     assert summary["totals"]["market_timestamp_missing"] == 1
 
 
+def test_source_quality_malformed_cards_are_errors_not_legacy_or_crashes():
+    analyses = {
+        "US.OLD": {"recommendation_evidence": {}},
+        "US.BADSHAPE": {"recommendation_evidence": {"source_quality": "bad"}},
+        "US.VERSION": {"recommendation_evidence": {"source_quality": {
+            "schema": "da_source_quality_v2", "record_only": True,
+        }}},
+        "US.BADCOUNT": {"recommendation_evidence": {"source_quality": {
+            **_quality("EVENT", "EVENT_WITH_FRESH_LINK", "AUDITABLE"), "claim_count": "N/A",
+        }}},
+        "US.BADSUM": {"recommendation_evidence": {"source_quality": {
+            **_quality("EVENT", "EVENT_WITH_FRESH_LINK", "AUDITABLE"), "linked_claim_count": 0,
+        }}},
+        "US.BADSTATUS": {"recommendation_evidence": {"source_quality": {
+            **_quality("EVENT", "EVENT_WITH_FRESH_LINK", "AUDITABLE"), "quality_status": ["AUDITABLE"],
+        }}},
+        "US.BADERRORS": {"recommendation_evidence": {"source_quality": {
+            "schema": "da_source_quality_v1", "quality_status": "AUDIT_ERROR", "contract_errors": 123,
+        }}},
+        "US.PIPELINE": {"recommendation_evidence": {
+            "schema_version": "recommendation_evidence_v1", "status": "ERROR", "error": "builder failed",
+        }},
+    }
+    summary = source_quality_summary(analyses)
+    assert summary["quality_status_counts"] == {
+        "UNAVAILABLE": 1, "CONTRACT_ERROR": 4, "UNSUPPORTED_VERSION": 1, "AUDIT_ERROR": 2,
+    }
+    assert summary["verification_status"] == "UNVERIFIED"
+    assert summary["by_symbol"]["US.BADSHAPE"]["status"] == "CONTRACT_ERROR"
+    assert summary["by_symbol"]["US.BADSHAPE"]["quality_status"] == "CONTRACT_ERROR"
+    assert summary["by_symbol"]["US.VERSION"]["status"] == "UNSUPPORTED_VERSION"
+    assert summary["by_symbol"]["US.BADCOUNT"]["contract_errors"]
+    assert summary["totals"] == {}
+
+
+def test_source_quality_unknown_industry_does_not_create_concentration():
+    analyses = {
+        f"US.{i}": {
+            "direction": "LONG" if i == 0 else "BUY", "industry": "UNKNOWN",
+            "recommendation_evidence": {"source_quality": _quality(
+                "TECHNICAL", "TECHNICAL_WITH_MARKET_TIMESTAMP", "AUDITABLE")},
+        } for i in range(3)
+    }
+    summary = source_quality_summary(analyses)
+    assert summary["actionable_n"] == 3
+    assert summary["actionable_industry_classified_n"] == 0
+    assert summary["top_actionable_industry"] is None
+    assert summary["top_actionable_industry_share"] is None
+
+
+def test_checkpoint_artifact_identity_mismatch_and_rerun_conflict(tmp_path):
+    raw = {
+        "symbol": "US.X", "saved_at": "2026-12-28T08:00:00-05:00",
+        "user_prompt": "old-run", "_ckpt_identity": "da_checkpoint_identity_v1",
+        "_ckpt_policy": "old-policy", "prompt_hash": "old-prompt",
+        "event_context": {"injection_hash": "old-event"}, "collected": {},
+    }
+    analysis = {
+        "symbol": "US.X", "timestamp": 2, "_ckpt_policy": "new-policy",
+        "event_context": {"injection_hash": "new-event"},
+        "_llm_output": {"direction": "BUY", "_prompt_hash": "new-prompt"},
+    }
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    (ckpt / "US.X.raw.json").write_text(json.dumps(raw))
+    (ckpt / "US.X.json").write_text(json.dumps(analysis))
+    (ckpt / "ZZ_DUPLICATE.json").write_text(json.dumps(analysis))
+    base = audit_checkpoints(ckpt, "2026-12-28")
+    kinds = {issue["code"] for issue in base["artifact_issues"]}
+    assert "SYMBOL_MISMATCH" in kinds
+    assert "RUN_IDENTITY_MISMATCH" in kinds
+    assert base["artifact_status"] == "UNVERIFIED"
+    assert base["analysis_files"] == 2
+    assert len(base["analyses"]) == 1
+    assert len(base["artifact_manifest"]) == 3
+    assert all(item["sha256"] for item in base["artifact_manifest"])
+
+
+def test_checkpoint_invalid_json_is_explicit(tmp_path):
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    (ckpt / "US.BAD.json").write_text("{broken")
+    base = audit_checkpoints(ckpt, "2026-12-28")
+    assert base["artifact_status"] == "UNVERIFIED"
+    assert base["artifact_issues"][0]["code"] == "INVALID_JSON"
+
+
+def test_checkpoint_malformed_nested_types_do_not_crash(tmp_path):
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    (ckpt / "US.X.raw.json").write_text(json.dumps({"symbol": "US.X", "collected": [1]}))
+    (ckpt / "US.S.raw.json").write_text(json.dumps({
+        "symbol": "US.S", "collected": {"snapshot": {}, "sentiment": 1},
+    }))
+    (ckpt / "US.Y.json").write_text(json.dumps({"symbol": "US.Y", "_llm_output": ["bad"]}))
+    (ckpt / "US.Z.json").write_text(json.dumps({
+        "symbol": "US.Z", "_llm_output": {"direction": "BUY"}, "snapshot": [1],
+    }))
+    base = audit_checkpoints(ckpt, "2026-12-28", include_raw_research=True)
+    assert base["artifact_status"] == "UNVERIFIED"
+    assert {issue["code"] for issue in base["artifact_issues"]} == {"INVALID_NESTED_TYPE"}
+    assert base["analyses"] == {}
+
+
 def test_net_risk_summary_reports_median_capture_coverage_and_outliers():
     fills = [
         {"pnl_net": 20, "risk_metrics": {
@@ -99,3 +207,13 @@ def test_net_risk_summary_reports_median_capture_coverage_and_outliers():
     assert summary["winner_capture_r_median"] == 0.5
     assert summary["realized_r_lt_minus_1_n"] == 1
     assert summary["planned_net_risk_usd_sum"] == 80
+
+
+def test_net_risk_geometry_count_includes_invalid_fees_but_not_net_coverage():
+    summary = summarize_net_risk([
+        {"risk_metrics": {"status": "INVALID_FEES"}},
+    ])
+    assert summary["valid_n"] == 0
+    assert summary["geometry_valid_n"] == 1
+    assert summary["invalid_fees_n"] == 1
+    assert summary["coverage"] == 0

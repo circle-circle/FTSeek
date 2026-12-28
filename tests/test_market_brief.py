@@ -349,3 +349,50 @@ def test_challenger_call_failure_degrades_to_main_brief_not_silent_success():
     assert brief["transmissions"][0]["event_ids"] == ["event-1"]
     assert brief["challenger"]["opposition"] == "ABSTAIN"
     assert artifacts["challenger_raw"]["_error"] == "timeout"
+
+
+def test_non_object_main_transmission_fails_closed_instead_of_empty_success():
+    responses = [valid_main(), {"opposition": "ABSTAIN", "counter_transmissions": []}]
+    responses[0] = {"transmissions": ["not-an-object"], "unknowns": []}
+
+    def fake_call(system, user, **kwargs):
+        return responses.pop(0)
+
+    brief, _ = generate_market_event_brief(
+        build_brief_context(make_snapshot()), llm_call=fake_call,
+    )
+    assert "transmissions[0]:not_object" in brief["validation_errors"]
+    assert brief["degraded"] is True
+
+
+def test_non_object_challenger_transmission_degrades_with_visible_warning():
+    responses = [valid_main(), {
+        "opposition": "ABSTAIN", "counter_transmissions": ["not-an-object"],
+    }]
+
+    def fake_call(system, user, **kwargs):
+        return responses.pop(0)
+
+    brief, _ = generate_market_event_brief(
+        build_brief_context(make_snapshot()), llm_call=fake_call,
+    )
+    assert brief["validation_errors"] == []
+    assert "counter_transmissions[0]:not_object" in brief["warnings"]
+    assert brief["challenger_degraded"] is True
+
+
+def test_challenger_exception_degrades_instead_of_aborting_valid_main():
+    def fake_call(system, user, **kwargs):
+        if kwargs["model"].startswith("qwen"):
+            return valid_main()
+        raise RuntimeError("challenger unavailable")
+
+    brief, artifacts = generate_market_event_brief(
+        build_brief_context(make_snapshot()), llm_call=fake_call,
+    )
+    assert brief["validation_errors"] == []
+    assert any(item.startswith("challenger_call_failed:RuntimeError")
+               for item in brief["warnings"])
+    assert brief["challenger_degraded"] is True
+    assert brief["transmissions"][0]["event_ids"] == ["event-1"]
+    assert "challenger unavailable" in artifacts["challenger_raw"]["_error"]

@@ -127,7 +127,11 @@ KEYWORD_EVENT_MAP = {
     "FDA approval": ("FDA_APPROVAL", "HIGH", "LONG"),
     "FDA approved": ("FDA_APPROVAL", "HIGH", "LONG"),
     "新药获批": ("FDA_APPROVAL", "HIGH", "LONG"),
-    "获批": ("FDA_APPROVAL", "HIGH", "LONG"),
+    "药品获批": ("FDA_APPROVAL", "HIGH", "LONG"),
+    "药物获批": ("FDA_APPROVAL", "HIGH", "LONG"),
+    "疫苗获批": ("FDA_APPROVAL", "HIGH", "LONG"),
+    "医疗器械获批": ("FDA_APPROVAL", "HIGH", "LONG"),
+    "临床试验获批": ("FDA_APPROVAL", "HIGH", "LONG"),
     "FDA rejection": ("FDA_REJECTION", "CRITICAL", "SHORT"),
     "clinical trial failed": ("FDA_REJECTION", "CRITICAL", "SHORT"),
 
@@ -326,15 +330,9 @@ class CatalystClassifier:
     def _match_keywords(self, text: str,
                         item: UnifiedNewsItemV2) -> Tuple[Optional[str], Optional[tuple]]:
         """关键词匹配 — 返回 (matched_keyword, (event_type, severity, direction))"""
-        # 优先检查事件映射表 (精确分类)
+        # 优先检查事件映射表 (精确分类；普通“获批”不在 FDA 映射中)
         for kw, pattern, etype, sev, direction in self._event_map:
             if pattern.search(text):
-                # "获批" 不是 FDA 的同义词：机器人/产品/准入等普通批准不得
-                # 误标成医药审批。保留新药、药品、临床、疫苗、医疗器械等语境。
-                if kw == "获批" and not re.search(
-                    r"fda|新药|药品|药物|临床|疫苗|医药|医疗|器械", text, re.IGNORECASE,
-                ):
-                    continue
                 return kw, (etype, sev, direction)
         
         # 回退: 通用利空/利好关键词 (分类为 BREAKING)

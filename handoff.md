@@ -79,6 +79,13 @@
 - 2026-12-24 及以前流水、2026-12-28 精简前现役队列原文：`docs/archive/handoff-archive-2026-12.md`。
 - 2026-11-30 及以前流水：`docs/archive/handoff-archive-2026-11.md`；更早见同目录既有归档。
 
+## 2026-12-28 · 【用户「按照顺序执行修复」】来源质量与事件契约分层修复
+
+- **已落地**：真实 collector 故障不再冒充 EMPTY；评分输入故障单列 degraded；EVENT/TECHNICAL 与零 claim 分类纠正；审计坏卡不崩溃、版本/重跑身份显式 UNVERIFIED；主分析畸形 fail-closed、挑战者异常降级；retry-invalid 支持损坏/hash 异常 artifact；FDA 行业词误判收窄；R0 fill/outcome 净额同源。未改候选阈值、方向、仓位、REAL、退出参数或实验分配。
+- **凭据**：本批触及主仓5实现文件、5测试文件、2份DEB及本交接；仓外 Skill 4实现文件、4测试文件，均保留同文件既有WIP。主记录 `docs/debates/DEB-20261225-symbol-supply-and-source-validity-audit.md` §7.7、R0记录 `DEB-20261225-stop-loss-and-net-rr-design.md` §9；文件身份 `/tmp/ftseek-repair-sha256.txt`；未提交、未push。
+- **验证**：主仓联合束 **159 passed**；仓外完整套件 **198 passed / 1 skipped**；完整棘轮/根目录治理 **51 passed / 4 warnings**；py_compile、undefined-name、scoped diff-check通过。12-24旧checkpoint只读回放 `artifact=OK / UNAVAILABLE=24`，R0 `valid_n=1 / coverage=0.5 / provisional_n=1 / risk=$309.7845`；产物 `/tmp/ftseek-repair-audit-20261224.json`、日志 `/tmp/ftseek-repair-audit-20261224.log`；12-28复核产物 `/tmp/ftseek-repair-audit-20261228.json`。
+- **未执行/未验证**：未跑主仓全量pytest。12-28自然产物21:26 CST落盘后，最终审计器复核 `artifact=OK`、19卡无新契约错误，scanner `degraded=7`；但生成进程结束后仍有evidence/audit修复，不据此宣称全部修复已激活，待下一自然运行绑定文件身份。未重跑生产DA、重启、下单、推送或生产回填；主仓常驻进程激活另凭部署回执。
+
 ## 2026-12-28 · 【用户「按照建议执行」】上下文与自动记忆瘦身
 
 - **已落地**：现役队列压缩为执行/采样/待裁短行；12-01～12-24 流水及精简前队列原样归档，12-25/12-28 近期流水保留原文。Claude 自动记忆仅保留长期工程陷阱与用户偏好，事件型记忆移出自动加载目录。

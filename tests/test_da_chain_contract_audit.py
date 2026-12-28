@@ -657,6 +657,53 @@ def test_intent_net_requires_fees_or_net_and_confirmed_lifecycle_booking(tmp_pat
     assert M.compute_rr("SHORT", 120, 130, 0) is None
 
 
+def test_intent_fill_and_outcome_share_net_basis_and_provisional_exclusion(tmp_path):
+    db = tmp_path / "t.db"
+    _make_stage_db(db)
+    analyses = {"US.SNDK": {"decision_id": "DA-x", "direction": "BUY"}}
+    conn = sqlite3.connect(db)
+    conn.execute("ALTER TABLE trade_records ADD COLUMN source_type TEXT DEFAULT 'PLAYBOOK_SIM'")
+    _add_intent_clocks(conn)
+
+    def measure(meta, raw_net, strict=True):
+        conn.execute("UPDATE trade_records SET pnl_net=?, fees_est=4.06, metadata_json=? WHERE id=2",
+                     (raw_net, json.dumps(meta)))
+        conn.commit()
+        return M.stage_audit(analyses, db, "2026-10-22", strict_intent=strict)
+
+    base_meta = {"playbook_instruction_id": 1, "stop_loss": 1264.11, "take_profit": 1430.44}
+    resolved = measure(base_meta, None)
+    fill = resolved["rows"][0]["fills"][0]
+    assert resolved["rows"][0]["outcome"]["pnl_net"] == 11.01
+    assert fill["pnl_net"] == pytest.approx(11.01)
+    assert fill["net_basis_status"] == "RESOLVED"
+    assert fill["risk_metrics"]["realized_r"] is not None
+
+    canary = {**base_meta, "overnight_gap_budget_canary": {"events": [{"qty": 1}]}}
+    provisional = measure(canary, 11.01)
+    fill = provisional["rows"][0]["fills"][0]
+    assert provisional["rows"][0]["outcome"]["pnl_net"] is None
+    assert fill["net_basis_status"] == "PROVISIONAL"
+    assert provisional["net_risk"]["provisional_n"] == 1
+    assert provisional["net_risk"]["valid_n"] == 0
+    assert provisional["net_risk"]["realized_r_median"] is None
+    assert provisional["net_risk"]["geometry_valid_n"] == 1
+
+    canary["exit_telemetry"] = {"partial_reductions_combined": True}
+    combined = measure(canary, 11.01)
+    assert combined["rows"][0]["outcome"]["pnl_net"] == 11.01
+    assert combined["net_risk"]["provisional_n"] == 0
+    assert combined["net_risk"]["valid_n"] == 1
+
+    canary.pop("exit_telemetry")
+    default = measure(canary, 11.01, strict=False)
+    assert default["rows"][0]["fills"][0]["net_basis_status"] == "PROVISIONAL"
+    assert default["rows"][0]["outcome"]["pnl_net"] is None
+    assert default["net_risk"]["provisional_n"] == 1
+    assert default["net_risk"]["valid_n"] == 0
+    conn.close()
+
+
 def test_stage_audit_marks_duplicate_decision_ambiguous_but_keeps_exact_fill_outcome(tmp_path):
     db = tmp_path / "t.db"
     _make_stage_db(db)
@@ -837,7 +884,9 @@ def test_main_includes_feedback_clock_in_readonly_report(tmp_path, monkeypatch, 
     day = "2026-10-26"
     (tmp_path / day).mkdir()
     base = {"analyses": {}, "price": {}, "source_aggregate": {}, "sources": {},
-            "debate_states": {}, "partial_agreed_true": [], "debates": {}}
+            "debate_states": {}, "partial_agreed_true": [], "debates": {},
+            "artifact_status": "OK", "artifact_issues": [], "artifact_manifest": [],
+            "raw_files": 0, "analysis_files": 0}
     monkeypatch.setattr(M, "audit_checkpoints", lambda *_: base)
     monkeypatch.setattr(M, "stage_audit", lambda *_: {"status": "ok"})
     monkeypatch.setattr(M, "memory_audit", lambda *_: {"status": "ok"})

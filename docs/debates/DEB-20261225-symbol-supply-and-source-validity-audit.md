@@ -258,3 +258,14 @@ venv/bin/python scripts/deb20261210_da_research_age_shadow.py --from 2026-12-10 
   `brief_date_mismatch`。现把 `tests/test_da_prompt_injection.py` 的注入时钟统一冻结到固定
   `NOW=2026-11-13T14:00:00Z`，三处简报时间也由同一 `NOW` 派生；生产日期/新鲜度校验未改。
 - 验证：`tests/test_da_prompt_injection.py` → **24 passed**。
+
+### 7.7 分层复核后的真实性修复（2026-12-28）
+
+- **供给健康**：复用既有 `SourceResult` 的 list 兼容契约保留 `source_status/source_error`，真实 collector 故障不再被 scanner 归为 `EMPTY`；评分输入失败新增 `degraded/data_errors` 子集，保持 `attempted=succeeded+failed` 与原候选集合。本组触及的日期窗口改走 aware ET `ZoneInfo`，不再按月份硬编码 UTC-4/-5。
+- **证据契约**：EVENT 新鲜链接只统计 declared EVENT claims；零/未知 claim 不再默认 TECHNICAL/AUDITABLE；研报与新闻共用同一 72h 新鲜度窗口。`record_only` 与候选/交易门不变。
+- **审计契约**：畸形计数不再使审计崩溃；旧卡缺字段仍为 `UNAVAILABLE`，新卡违约/版本不支持分别为 `CONTRACT_ERROR/UNSUPPORTED_VERSION`。checkpoint 新增文件哈希清单、错名/重复/非法 JSON/嵌套类型与可检测的重跑身份冲突；新 raw 以 `_prompt_hash/_ckpt_policy` 对接 analysis，异常时 `artifact_status=UNVERIFIED`；UNKNOWN 行业不再形成 100% 集中度假象。
+- **事件链**：非 dict transmission 不再被规范化成合法空列表；挑战者抛出异常也进入 warnings/degraded，主分析异常仍 fail-closed。显式 `--execute --retry-invalid` 现可归档 JSON 损坏、非对象或 input_hash 不匹配的旧产物，回执记录归档路径；默认仍不自动重付。
+- **事件分类**：医药/医疗行业词本身不再足以把融资、上市或普通产品准入标成 `FDA_APPROVAL`；药品、疫苗、医疗器械及 FDA 正例保留，未改 `reverse_catalyst` 行为。
+- **凭据**：主仓改动位于 `app/catalyst/event_classifier.py`、`app/event_stream/market_brief.py`、`scripts/da_chain_contract_audit.py`、`scripts/da_event_context_shadow.py`、`scripts/data_freshness_watchdog.py` 及聚焦测试；仓外生产改动位于 `data_collector.py`、`market_scanner.py`、`pipeline.py`、`recommendation_evidence.py` 及聚焦测试。R0 净额另记 `DEB-20261225-stop-loss-and-net-rr-design.md` §9。文件 SHA256 以当次交接回执为准，未提交、未 push。
+- **验证**：主仓联合束 **159 passed**；仓外 Skill 完整套件 **198 passed / 1 skipped**；棘轮/根目录治理 **51 passed / 4 warnings**；`py_compile`、undefined-name、scoped `git diff --check` 均通过。12-24 真实旧 checkpoint 只读回放 `artifact_status=OK`、24 张旧卡 `UNAVAILABLE`，无误报新契约错误；输出 `/tmp/ftseek-repair-audit-20261224.json`。
+- **未执行/未验证**：未跑主仓全量 pytest。12-28 自然产物已于 21:26 CST 落盘（进程窗 21:02–21:26），最终审计器只读复核 `artifact_status=OK`、19 张卡无新契约错误，scanner 可见 `degraded=7`；但该进程结束后仍有 evidence/audit 修复，不能据此宣称全部修复已激活，须待下一自然运行并绑定文件身份。未主动重跑生产 DA、未重启、未下单、未推送；主仓常驻进程的实际激活状态须另凭部署回执确认。

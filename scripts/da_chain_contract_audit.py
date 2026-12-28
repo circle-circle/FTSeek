@@ -560,7 +560,7 @@ def _raw_research_evidence(raw, symbol, trade_date):
 
 
 def source_quality_summary(analyses: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    """汇总DA来源质量卡；旧checkpoint缺字段时显式UNAVAILABLE，不回填历史。"""
+    """Validate and summarize source-quality cards without hiding malformed artifacts."""
     setup_counts = Counter()
     mode_counts = Counter()
     status_counts = Counter()
@@ -568,51 +568,125 @@ def source_quality_summary(analyses: Dict[str, Dict[str, Any]]) -> Dict[str, Any
     actionable_industries = Counter()
     by_symbol = {}
     totals = Counter()
+    count_fields = (
+        "claim_count", "linked_claim_count", "unlinked_claim_count",
+        "declared_event_claim_count", "fresh_linked_event_claim_count",
+        "fresh_reference_count", "old_background_reference_count",
+    )
+    error_statuses = {"CONTRACT_ERROR", "UNSUPPORTED_VERSION", "AUDIT_ERROR"}
+    valid_quality_statuses = {"AUDITABLE", "NEEDS_REVIEW", "NOT_APPLICABLE", "UNKNOWN"}
+    actionable_n = 0
+
     for symbol, analysis in analyses.items():
-        evidence = analysis.get("recommendation_evidence") or {}
+        evidence = analysis.get("recommendation_evidence")
         quality = evidence.get("source_quality") if isinstance(evidence, dict) else None
-        direction = analysis.get("direction")
-        industry = analysis.get("industry") or "UNKNOWN"
-        industry_counts[industry] += 1
-        if direction in ("BUY", "SELL_SHORT"):
-            actionable_industries[industry] += 1
-        if not isinstance(quality, dict):
-            status_counts["UNAVAILABLE"] += 1
-            by_symbol[symbol] = {"status": "UNAVAILABLE"}
-            continue
-        setup = str(quality.get("setup_type") or "UNKNOWN")
-        mode = str(quality.get("evidence_mode") or "UNKNOWN")
-        status = str(quality.get("quality_status") or "UNKNOWN")
-        setup_counts[setup] += 1
-        mode_counts[mode] += 1
+        errors = []
+        status = "UNAVAILABLE"
+        counts = {}
+
+        if evidence is not None and not isinstance(evidence, dict):
+            status = "CONTRACT_ERROR"
+            errors.append("recommendation_evidence:not_object")
+        elif isinstance(evidence, dict) and evidence.get("status") == "ERROR":
+            status = "AUDIT_ERROR"
+            errors.append(str(evidence.get("error") or "evidence producer ERROR"))
+        elif quality is None:
+            status = "UNAVAILABLE"
+        elif not isinstance(quality, dict):
+            status = "CONTRACT_ERROR"
+            errors.append("source_quality:not_object")
+        elif "schema" not in quality:
+            status = "CONTRACT_ERROR"
+            errors.append("schema:MISSING")
+        elif quality.get("schema") != "da_source_quality_v1":
+            status = "UNSUPPORTED_VERSION"
+            errors.append(f"schema:{quality.get('schema')}")
+        elif not isinstance(quality.get("quality_status"), str):
+            status = "CONTRACT_ERROR"
+            errors.append("quality_status:not_string")
+        elif quality.get("quality_status") in error_statuses:
+            status = quality["quality_status"]
+            raw_errors = quality.get("contract_errors")
+            if isinstance(raw_errors, list):
+                errors.extend(str(item) for item in raw_errors)
+            elif raw_errors is not None:
+                errors.append(f"contract_errors:not_list:{raw_errors}")
+        else:
+            if quality.get("record_only") is not True:
+                errors.append("record_only:not_true")
+            quality_status = quality.get("quality_status")
+            if quality_status not in valid_quality_statuses:
+                errors.append(f"quality_status:{quality_status or 'MISSING'}")
+            for field in ("setup_type", "evidence_mode", "market_timestamp_status"):
+                if not isinstance(quality.get(field), str) or not quality.get(field):
+                    errors.append(f"{field}:missing_or_invalid")
+            for field in count_fields:
+                value = quality.get(field)
+                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                    errors.append(f"{field}:not_nonnegative_integer")
+                else:
+                    counts[field] = value
+            if not errors:
+                if counts["claim_count"] != counts["linked_claim_count"] + counts["unlinked_claim_count"]:
+                    errors.append("claim_count:linked_unlinked_mismatch")
+                if counts["fresh_linked_event_claim_count"] > counts["linked_claim_count"]:
+                    errors.append("fresh_linked_event_claim_count:exceeds_linked")
+                if counts["declared_event_claim_count"] > counts["claim_count"]:
+                    errors.append("declared_event_claim_count:exceeds_claims")
+                if counts["fresh_linked_event_claim_count"] > counts["declared_event_claim_count"]:
+                    errors.append("fresh_linked_event_claim_count:exceeds_event_claims")
+            if errors:
+                status = "CONTRACT_ERROR"
+            else:
+                status = quality_status
+                setup = quality["setup_type"]
+                mode = quality["evidence_mode"]
+                setup_counts[setup] += 1
+                mode_counts[mode] += 1
+                for field, value in counts.items():
+                    totals[field] += value
+                if quality.get("market_timestamp_status") == "MISSING":
+                    totals["market_timestamp_missing"] += 1
+
         status_counts[status] += 1
-        for field in ("claim_count", "linked_claim_count", "unlinked_claim_count",
-                      "declared_event_claim_count", "fresh_linked_event_claim_count",
-                      "fresh_reference_count", "old_background_reference_count"):
-            totals[field] += int(quality.get(field) or 0)
-        if quality.get("market_timestamp_status") == "MISSING":
-            totals["market_timestamp_missing"] += 1
-        by_symbol[symbol] = {
-            "setup_type": setup,
-            "evidence_mode": mode,
+        industry = str(analysis.get("industry") or "UNKNOWN")
+        industry_counts[industry] += 1
+        if (_norm_dir(analysis.get("direction")) in ("BUY", "SELL_SHORT")
+                and status not in error_statuses):
+            actionable_n += 1
+            if industry != "UNKNOWN":
+                actionable_industries[industry] += 1
+        item = {
+            "status": status,
             "quality_status": status,
             "industry": industry,
-            "fresh_linked_event_claim_count": int(quality.get("fresh_linked_event_claim_count") or 0),
         }
-    actionable_n = sum(actionable_industries.values())
+        if errors:
+            item["contract_errors"] = errors or [status]
+        if status not in error_statuses | {"UNAVAILABLE"}:
+            item.update({
+                "setup_type": quality["setup_type"],
+                "evidence_mode": quality["evidence_mode"],
+                "fresh_linked_event_claim_count": counts["fresh_linked_event_claim_count"],
+            })
+        by_symbol[symbol] = item
+
+    classified_n = sum(actionable_industries.values())
     top_industry, top_n = (actionable_industries.most_common(1)[0]
                            if actionable_industries else (None, 0))
     return {
         "schema": "da_source_quality_summary_v1",
+        "verification_status": "UNVERIFIED" if any(status_counts[s] for s in error_statuses) else "OK",
         "analyses": len(analyses),
         "actionable_n": actionable_n,
+        "actionable_industry_classified_n": classified_n,
         "setup_type_counts": dict(setup_counts),
         "evidence_mode_counts": dict(mode_counts),
         "quality_status_counts": dict(status_counts),
         "industry_counts": dict(industry_counts),
         "actionable_industry_counts": dict(actionable_industries),
         "top_actionable_industry": top_industry,
-        "top_actionable_industry_share": round(top_n / actionable_n, 4) if actionable_n else None,
+        "top_actionable_industry_share": round(top_n / classified_n, 4) if classified_n else None,
         "totals": dict(totals),
         "by_symbol": by_symbol,
     }
@@ -621,6 +695,37 @@ def source_quality_summary(analyses: Dict[str, Dict[str, Any]]) -> Dict[str, Any
 def audit_checkpoints(ckpt_dir: Path, trade_date: str, *, include_raw_research: bool = False) -> Dict[str, Any]:
     raw_files = sorted(ckpt_dir.glob("*.raw.json"))
     analysis_files = sorted(p for p in ckpt_dir.glob("*.json") if not p.name.endswith(".raw.json"))
+    artifact_issues = []
+    artifact_manifest = []
+
+    def _issue(code, path, symbol=None, detail=None):
+        item = {"severity": "ERROR", "code": code, "file": path.name}
+        if symbol:
+            item["symbol"] = symbol
+        if detail:
+            item["detail"] = detail
+        artifact_issues.append(item)
+
+    def _manifest(path, kind, symbol, obj):
+        raw = path.read_bytes()
+        event = obj.get("event_context") or obj.get("_event_context") or {}
+        artifact_manifest.append({
+            "file": path.name, "kind": kind, "symbol": symbol,
+            "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw),
+            "saved_at": obj.get("saved_at"), "timestamp": obj.get("timestamp"),
+            "input_version": obj.get("input_version") or obj.get("_input_version"),
+            "prompt_hash": obj.get("prompt_hash"),
+            "checkpoint_policy": obj.get("_ckpt_policy"),
+            "identity_schema": obj.get("_ckpt_identity"),
+            "event_injection_hash": event.get("injection_hash") if isinstance(event, dict) else None,
+        })
+
+    def _dict_value(obj, key, path, symbol):
+        value = obj.get(key)
+        if value is not None and not isinstance(value, dict):
+            _issue("INVALID_NESTED_TYPE", path, symbol, f"{key}:not_object")
+            return None
+        return value or {}
 
     price: Dict[str, Dict[str, Any]] = {}
     sources: Dict[str, Dict[str, Any]] = {}
@@ -628,86 +733,175 @@ def audit_checkpoints(ckpt_dir: Path, trade_date: str, *, include_raw_research: 
     raw_context: Dict[str, Dict[str, Any]] = {}
     raw_research = {}
     for raw_path in raw_files:
-        raw = _read_json(raw_path) or {}
-        if include_raw_research:
-            archive_symbol = raw_path.name.removesuffix(".raw.json")
-            raw_research[archive_symbol] = _raw_research_evidence(raw, archive_symbol, trade_date)
-        collected = raw.get("collected") or {}
-        symbol = str(raw.get("symbol") or raw_path.name.replace(".raw.json", ""))
-        snap = collected.get("snapshot") or {}
+        raw = _read_json(raw_path)
+        expected_symbol = raw_path.name.removesuffix(".raw.json")
+        if not isinstance(raw, dict):
+            _issue("INVALID_JSON", raw_path, expected_symbol)
+            continue
+        symbol = str(raw.get("symbol") or expected_symbol)
+        _manifest(raw_path, "raw", symbol, raw)
+        if symbol != expected_symbol:
+            _issue("SYMBOL_MISMATCH", raw_path, symbol, f"filename={expected_symbol}")
+            continue
+        if symbol in raw_context:
+            _issue("DUPLICATE_SYMBOL", raw_path, symbol, "duplicate raw artifact")
+            continue
+        collected = _dict_value(raw, "collected", raw_path, symbol)
+        if collected is None:
+            continue
+        snap = _dict_value(collected, "snapshot", raw_path, symbol)
+        if snap is None:
+            continue
+        invalid_collection = False
+        for field in ("news", "news_v2", "research", "sentiment", "kline"):
+            value = collected.get(field)
+            if value is not None and not isinstance(value, list):
+                _issue("INVALID_NESTED_TYPE", raw_path, symbol, f"{field}:not_list")
+                invalid_collection = True
+                break
+        if invalid_collection:
+            continue
         kline = collected.get("kline") or []
-        price[symbol] = classify_price_basis(snap, kline, trade_date)
-        sources[symbol] = source_stats(collected, trade_date)
         user_prompt = str(raw.get("user_prompt") or "")
         event = raw.get("event_context") or raw.get("_event_context") or {}
-        event = event if isinstance(event, dict) else {}
-        visibility[symbol] = input_visibility(collected, user_prompt, event)
-        raw_context[symbol] = {
-            "raw_saved_at": raw.get("saved_at"),
-            "event_as_of": event.get("as_of"),
-            "event_injection_hash": event.get("injection_hash"),
-            "input_version": raw.get("input_version") or raw.get("_input_version"),
-            "user_prompt_sha256": hashlib.sha256(user_prompt.encode("utf-8")).hexdigest(),
-            "user_prompt_chars": len(user_prompt),
-        }
+        if not isinstance(event, dict):
+            _issue("INVALID_NESTED_TYPE", raw_path, symbol, "event_context:not_object")
+            continue
+        try:
+            if include_raw_research:
+                raw_research[symbol] = _raw_research_evidence(raw, symbol, trade_date)
+            price[symbol] = classify_price_basis(snap, kline, trade_date)
+            sources[symbol] = source_stats(collected, trade_date)
+            visibility[symbol] = input_visibility(collected, user_prompt, event)
+            raw_context[symbol] = {
+                "raw_saved_at": raw.get("saved_at"),
+                "event_as_of": event.get("as_of"),
+                "event_injection_hash": event.get("injection_hash"),
+                "input_version": raw.get("input_version") or raw.get("_input_version"),
+                "raw_prompt_hash": raw.get("prompt_hash"),
+                "checkpoint_policy": raw.get("_ckpt_policy"),
+                "identity_schema": raw.get("_ckpt_identity"),
+                "user_prompt_sha256": hashlib.sha256(user_prompt.encode("utf-8")).hexdigest(),
+                "user_prompt_chars": len(user_prompt),
+            }
+        except (TypeError, AttributeError) as exc:
+            for mapping in (price, sources, visibility, raw_context, raw_research):
+                mapping.pop(symbol, None)
+            _issue("INVALID_NESTED_TYPE", raw_path, symbol, str(exc)[:200])
+            continue
 
     debates: Dict[str, Dict[str, Any]] = {}
     analyses: Dict[str, Dict[str, Any]] = {}
     for path in analysis_files:
-        obj = _read_json(path) or {}
-        symbol = str(obj.get("symbol") or path.name.replace(".json", ""))
-        llm = obj.get("_llm_output") or {}
-        debate = llm.get("_debate") or {}
-        if llm:
-            snapshot = obj.get("snapshot") or {}
-            analyses[symbol] = {
-                "decision_id": obj.get("_ic_decision_id") or llm.get("_decision_id"),
-                "direction": llm.get("direction"),
-                "analysis_price": _f(snapshot.get("effective_price")) or _f(snapshot.get("price")),
-                "analysis_started_epoch": obj.get("timestamp"),
-                "recommendation_evidence": obj.get("recommendation_evidence"),
-                "score": llm.get("score"),
-                "plan": llm.get("execution_plan") or {},
-                "gate": obj.get("_signal_gate") or {},
-                "checkpoint_model": obj.get("_ckpt_model"),
-                "reported_model": llm.get("_model_reported"),
-                "prompt_hash": llm.get("_prompt_hash"),
-                "industry": next((str(p.get("name")) for p in (obj.get("plates") or [])
-                                  if isinstance(p, dict) and p.get("type") == "industry" and p.get("name")), "UNKNOWN"),
-                **raw_context.get(symbol, {}),
-                "event_as_of": (raw_context.get(symbol, {}).get("event_as_of")
-                                or (obj.get("_event_context") or {}).get("as_of")),
-            }
-        if llm:
-            available = bool(debate) and bool(debate.get("challenger_direction"))
-            cls = classify_debate(
-                llm.get("direction"),
-                debate.get("challenger_direction"),
-                debate.get("challenger_verdict"),
-                available,
+        obj = _read_json(path)
+        expected_symbol = path.name.removesuffix(".json")
+        if not isinstance(obj, dict):
+            _issue("INVALID_JSON", path, expected_symbol)
+            continue
+        symbol = str(obj.get("symbol") or expected_symbol)
+        _manifest(path, "analysis", symbol, obj)
+        if symbol != expected_symbol:
+            _issue("SYMBOL_MISMATCH", path, symbol, f"filename={expected_symbol}")
+            continue
+        if symbol in analyses:
+            _issue("DUPLICATE_SYMBOL", path, symbol, "duplicate analysis artifact")
+            continue
+        llm = _dict_value(obj, "_llm_output", path, symbol)
+        if llm is None:
+            continue
+        if not llm:
+            _issue("MISSING_LLM_OUTPUT", path, symbol)
+            continue
+        debate = _dict_value(llm, "_debate", path, symbol)
+        if debate is None:
+            continue
+        raw_meta = raw_context.get(symbol, {})
+        event = obj.get("event_context") or obj.get("_event_context") or {}
+        if not isinstance(event, dict):
+            _issue("INVALID_NESTED_TYPE", path, symbol, "event_context:not_object")
+            continue
+        mismatches = []
+        event_hash = event.get("injection_hash")
+        if raw_meta.get("identity_schema") == "da_checkpoint_identity_v1":
+            identity_pairs = (
+                ("prompt_hash", raw_meta.get("raw_prompt_hash"), llm.get("_prompt_hash")),
+                ("checkpoint_policy", raw_meta.get("checkpoint_policy"), obj.get("_ckpt_policy")),
+                ("event_injection_hash", raw_meta.get("event_injection_hash"), event_hash),
             )
-            # 2026-10-23 起 llm_synth 落 challenger_verdict_state; 有则优先读,
-            # 同时保留本地复算作交叉核验 (旧 checkpoint 无此字段).
-            _recorded_state = str(debate.get("challenger_verdict_state") or "").upper()
-            if _recorded_state:
-                cls["state_recorded"] = _recorded_state
-                cls["state_match"] = (_recorded_state == cls["state"])
-            cls.update({
-                "symbol": symbol,
-                "challenger_available": available,
-                "challenger_agreed": debate.get("challenger_agreed"),
-                "challenger_agreed_raw": debate.get("challenger_agreed_raw",
-                                                     debate.get("challenger_agreed")),
-                "challenger_verdict": debate.get("challenger_verdict"),
-                "challenger_direction": debate.get("challenger_direction"),
-                "challenger_self_debate": bool(debate.get("challenger_self_debate")),
-                "debate_outcome": llm.get("debate_outcome"),
-                "raw_consistent": not (
-                    str(debate.get("challenger_verdict") or "").upper() == "PARTIAL_AGREE"
-                    and debate.get("challenger_agreed") is True
-                ),
-            })
-            debates[symbol] = cls
+            for name, raw_value, analysis_value in identity_pairs:
+                if raw_value != analysis_value:
+                    mismatches.append(name)
+        else:
+            # Legacy artifacts have no complete identity sidecar; compare only when both exist.
+            input_version = obj.get("input_version") or obj.get("_input_version")
+            if raw_meta.get("input_version") and input_version and raw_meta["input_version"] != input_version:
+                mismatches.append("input_version")
+            if raw_meta.get("event_injection_hash") and event_hash and raw_meta["event_injection_hash"] != event_hash:
+                mismatches.append("event_injection_hash")
+            user_prompt = llm.get("_user_prompt")
+            if raw_meta.get("user_prompt_sha256") and user_prompt:
+                prompt_hash = hashlib.sha256(str(user_prompt).encode("utf-8")).hexdigest()
+                if raw_meta["user_prompt_sha256"] != prompt_hash:
+                    mismatches.append("user_prompt")
+        if mismatches:
+            _issue("RUN_IDENTITY_MISMATCH", path, symbol, ",".join(mismatches))
+        snapshot = _dict_value(obj, "snapshot", path, symbol)
+        if snapshot is None:
+            continue
+        plan = _dict_value(llm, "execution_plan", path, symbol)
+        gate = _dict_value(obj, "_signal_gate", path, symbol)
+        plates = obj.get("plates")
+        if plan is None or gate is None:
+            continue
+        if plates is not None and not isinstance(plates, list):
+            _issue("INVALID_NESTED_TYPE", path, symbol, "plates:not_list")
+            continue
+        analyses[symbol] = {
+            "decision_id": obj.get("_ic_decision_id") or llm.get("_decision_id"),
+            "direction": llm.get("direction"),
+            "analysis_price": _f(snapshot.get("effective_price")) or _f(snapshot.get("price")),
+            "analysis_started_epoch": obj.get("timestamp"),
+            "recommendation_evidence": obj.get("recommendation_evidence"),
+            "score": llm.get("score"),
+            "plan": plan,
+            "gate": gate,
+            "checkpoint_model": obj.get("_ckpt_model"),
+            "reported_model": llm.get("_model_reported"),
+            "prompt_hash": llm.get("_prompt_hash"),
+            "industry": next((str(p.get("name")) for p in (obj.get("plates") or [])
+                              if isinstance(p, dict) and p.get("type") == "industry" and p.get("name")), "UNKNOWN"),
+            **raw_meta,
+            "event_as_of": (raw_meta.get("event_as_of") or event.get("as_of")),
+        }
+        available = bool(debate) and bool(debate.get("challenger_direction"))
+        cls = classify_debate(
+            llm.get("direction"),
+            debate.get("challenger_direction"),
+            debate.get("challenger_verdict"),
+            available,
+        )
+        # 2026-10-23 起 llm_synth 落 challenger_verdict_state; 有则优先读,
+        # 同时保留本地复算作交叉核验 (旧 checkpoint 无此字段).
+        _recorded_state = str(debate.get("challenger_verdict_state") or "").upper()
+        if _recorded_state:
+            cls["state_recorded"] = _recorded_state
+            cls["state_match"] = (_recorded_state == cls["state"])
+        cls.update({
+            "symbol": symbol,
+            "challenger_available": available,
+            "challenger_agreed": debate.get("challenger_agreed"),
+            "challenger_agreed_raw": debate.get("challenger_agreed_raw",
+                                                 debate.get("challenger_agreed")),
+            "challenger_verdict": debate.get("challenger_verdict"),
+            "challenger_direction": debate.get("challenger_direction"),
+            "challenger_self_debate": bool(debate.get("challenger_self_debate")),
+            "debate_outcome": llm.get("debate_outcome"),
+            "raw_consistent": not (
+                str(debate.get("challenger_verdict") or "").upper() == "PARTIAL_AGREE"
+                and debate.get("challenger_agreed") is True
+            ),
+        })
+        debates[symbol] = cls
 
     state_counts = Counter(v["state"] for v in debates.values())
     partial_true = [v for v in debates.values()
@@ -724,6 +918,9 @@ def audit_checkpoints(ckpt_dir: Path, trade_date: str, *, include_raw_research: 
         "debate_states": dict(state_counts),
         "partial_agreed_true": partial_true,
         "analyses": analyses,
+        "artifact_status": "UNVERIFIED" if artifact_issues else "OK",
+        "artifact_issues": artifact_issues,
+        "artifact_manifest": artifact_manifest,
         **({"raw_research": raw_research} if include_raw_research else {}),
     }
 
@@ -743,7 +940,9 @@ def summarize_net_risk(fills: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
     """汇总净R；valid_n/coverage只计费用已知行，provisional不混入净统计。"""
     rows = list(fills)
     statuses = [str((f.get("risk_metrics") or {}).get("status") or "") for f in rows]
-    valid = [f for f, status in zip(rows, statuses) if status == "OK"]
+    provisional = [f.get("net_basis_status") == "PROVISIONAL" for f in rows]
+    valid = [f for f, status, is_provisional in zip(rows, statuses, provisional)
+             if status == "OK" and not is_provisional]
     planned_rr = [f["risk_metrics"]["planned_net_rr"] for f in valid
                   if f["risk_metrics"].get("planned_net_rr") is not None]
     realized_r = [f["risk_metrics"]["realized_r"] for f in valid
@@ -755,8 +954,12 @@ def summarize_net_risk(fills: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
         "schema": "da_net_risk_summary_v1",
         "fills": len(rows),
         "valid_n": len(valid),
-        "geometry_valid_n": len(valid) + fees_missing_n,
+        "geometry_valid_n": sum(
+            status in {"OK", "FEES_MISSING_ASSUMED_ZERO", "INVALID_FEES"}
+            for status in statuses
+        ),
         "coverage": round(len(valid) / len(rows), 4) if rows else None,
+        "provisional_n": sum(provisional),
         "geometry_invalid_n": statuses.count("INVALID_GEOMETRY"),
         "quantity_invalid_n": statuses.count("INVALID_QUANTITY"),
         "invalid_fees_n": statuses.count("INVALID_FEES"),
@@ -841,19 +1044,34 @@ def stage_audit(
         if linked or str(tr.get("decision_id") or "").startswith("DA-"):
             da_sources.append(source)
 
+    def net_basis(tr):
+        meta = tr.get("_meta") or {}
+        canary = meta.get("overnight_gap_budget_canary")
+        exit_telemetry = meta.get("exit_telemetry")
+        combined = (isinstance(exit_telemetry, dict)
+                    and exit_telemetry.get("partial_reductions_combined") is True)
+        if isinstance(canary, dict) and canary.get("events") and not combined:
+            return None, True
+        if not strict_intent:
+            return _f(tr.get("pnl_net")), False
+        from app.review.net_basis import resolve_net_pnl
+        return _f(resolve_net_pnl(tr)), False
+
     def fill_view(tr):
         meta = tr.get("_meta") or {}
         tp_gate = meta.get("_tp_rr_gate") or {}
         f_entry = _f(tr.get("entry_price"))
         f_sl = _f(tp_gate.get("initial_sl")) or _f(meta.get("stop_loss"))
         f_tp = _f(tp_gate.get("tp")) or _f(meta.get("take_profit"))
+        pnl_net, provisional = net_basis(tr)
         return {
             "trade_id": tr.get("id"), "entry": f_entry, "sl": f_sl, "tp": f_tp,
             "rr": compute_rr(tr.get("direction"), f_entry, f_sl, f_tp),
             "risk_metrics": calculate_net_risk_metrics(
                 tr.get("direction"), f_entry, f_sl, f_tp, tr.get("quantity"),
-                tr.get("fees_est"), tr.get("pnl_net")),
-            "pnl_net": tr.get("pnl_net"),
+                tr.get("fees_est"), pnl_net),
+            "pnl_net": pnl_net,
+            "net_basis_status": "PROVISIONAL" if provisional else "RESOLVED",
             "tp_swallowed": bool(tp_gate.get("swallowed")),
             "tp_rr_at_execution": _f(tp_gate.get("rr_at_execution")),
             "qty": _f(tr.get("quantity")),
@@ -870,18 +1088,12 @@ def stage_audit(
             return round(sum(values), 6) if values and all(v is not None for v in values) else None
 
         net = complete_sum("pnl_net")
-        if strict_intent:
-            from app.review.net_basis import resolve_net_pnl
-
+        provisional_found = any(net_basis(tr)[1] for tr in closed)
+        if strict_intent or provisional_found:
             values = []
             for tr in closed:
-                meta = tr["_meta"]
-                canary = meta.get("overnight_gap_budget_canary")
-                exit_telemetry = meta.get("exit_telemetry")
-                combined = (isinstance(exit_telemetry, dict)
-                            and exit_telemetry.get("partial_reductions_combined") is True)
-                uncombined = isinstance(canary, dict) and canary.get("events") and not combined
-                values.append(None if uncombined else resolve_net_pnl(tr))
+                value, provisional = net_basis(tr)
+                values.append(None if provisional else value)
             net = (round(sum(values), 6) if values and len(closed) == len(fills)
                    and all(v is not None for v in values) else None)
         return {
@@ -1819,6 +2031,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     feedback_clock = feedback_clock_audit(Path(args.db), args.date)
     findings = summarize(base["price"], base, stages, memory)
     source_quality = source_quality_summary(base["analyses"])
+    for status in ("CONTRACT_ERROR", "UNSUPPORTED_VERSION", "AUDIT_ERROR"):
+        count = source_quality["quality_status_counts"].get(status)
+        if count:
+            findings.append({
+                "severity": "high", "area": "source_quality_contract",
+                "message": f"来源质量卡{status}；本批验收UNVERIFIED",
+                "count": count,
+            })
+    if base["artifact_status"] != "OK":
+        source_quality["verification_status"] = "UNVERIFIED"
+        findings.append({
+            "severity": "high", "area": "checkpoint_artifacts",
+            "message": "checkpoint身份/完整性异常；禁止跨重跑拼接验收",
+            "count": len(base["artifact_issues"]),
+        })
     if source_quality["quality_status_counts"].get("NEEDS_REVIEW"):
         findings.append({
             "severity": "medium", "area": "source_quality",
@@ -1831,7 +2058,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "message": "旧checkpoint缺da_source_quality_v1字段；不回填、不冒充已验收",
             "count": source_quality["quality_status_counts"]["UNAVAILABLE"],
         })
-    if (source_quality["actionable_n"] >= 3
+    if (source_quality["actionable_industry_classified_n"] >= 3
             and (source_quality["top_actionable_industry_share"] or 0) >= 0.5):
         findings.append({
             "severity": "info", "area": "source_concentration",
@@ -1868,6 +2095,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         "sources": base["source_aggregate"],
         "source_by_symbol": base["sources"],
         "source_quality": source_quality,
+        "artifact_status": base["artifact_status"],
+        "artifact_files": {"raw": base["raw_files"], "analysis": base["analysis_files"]},
+        "artifact_issues": base["artifact_issues"],
+        "artifact_manifest": base["artifact_manifest"],
         "input_visibility": visibility,
         "input_visibility_summary": visibility_summary,
         "debate_states": base["debate_states"],

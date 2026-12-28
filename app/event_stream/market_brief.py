@@ -279,12 +279,21 @@ def _string_list(value: Any) -> List[str]:
     return [str(item).strip() for item in value if str(item).strip()]
 
 
-def _normalize_transmissions(value: Any) -> List[Dict[str, Any]]:
+def _normalize_transmissions(
+    value: Any,
+    *,
+    prefix: str,
+    errors: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
     if not isinstance(value, list):
+        if errors is not None and value is not None:
+            errors.append(f"{prefix}:not_list")
         return []
     output = []
-    for item in value:
+    for index, item in enumerate(value):
         if not isinstance(item, dict):
+            if errors is not None:
+                errors.append(f"{prefix}[{index}]:not_object")
             continue
         raw_sign = str(item.get("sign") or "UNKNOWN").upper()
         sign = ({"NEUTRAL": "UNKNOWN", "UNCLEAR": "UNKNOWN", "UNCERTAIN": "UNKNOWN"}
@@ -305,15 +314,16 @@ def _normalize_transmissions(value: Any) -> List[Dict[str, Any]]:
     return output
 
 
-def normalize_main_payload(value: Any) -> Dict[str, Any]:
+def normalize_main_payload(value: Any, errors: Optional[List[str]] = None) -> Dict[str, Any]:
     payload = value if isinstance(value, dict) else {}
     return {
-        "transmissions": _normalize_transmissions(payload.get("transmissions")),
+        "transmissions": _normalize_transmissions(
+            payload.get("transmissions"), prefix="transmissions", errors=errors),
         "unknowns": _string_list(payload.get("unknowns")),
     }
 
 
-def normalize_challenger_payload(value: Any) -> Dict[str, Any]:
+def normalize_challenger_payload(value: Any, errors: Optional[List[str]] = None) -> Dict[str, Any]:
     payload = value if isinstance(value, dict) else {}
     fatal = payload.get("fatal_flaw")
     normalized_fatal = None
@@ -340,7 +350,8 @@ def normalize_challenger_payload(value: Any) -> Dict[str, Any]:
         "detail": detail,
         "evidence_ids": evidence_ids,
         "fatal_flaw": normalized_fatal,
-        "counter_transmissions": _normalize_transmissions(payload.get("counter_transmissions")),
+        "counter_transmissions": _normalize_transmissions(
+            payload.get("counter_transmissions"), prefix="counter_transmissions", errors=errors),
         "missing_queries": _string_list(payload.get("missing_queries")),
     }
 
@@ -422,6 +433,7 @@ _CHALLENGER_ERROR_CODES = frozenset({
     "fatal_flaw_requires_evidence",
     "challenger_invalid_payload",
     "challenger_missing_opposition",
+    "counter_transmissions:not_list",
 })
 
 
@@ -513,7 +525,7 @@ def generate_market_event_brief(
             *main_prompt, model=main_model, max_tokens=max_tokens, timeout=timeout,
         )
         artifacts["main_raw"] = raw_main
-        main_payload = normalize_main_payload(raw_main)
+        main_payload = normalize_main_payload(raw_main, errors=errors)
         if not isinstance(raw_main, dict):
             errors.append("main_invalid_payload")
             raw_main = {"_error": "invalid_payload"}
@@ -531,12 +543,15 @@ def generate_market_event_brief(
         artifacts["challenger_user"] = challenger_prompt[1]
         if not main_error:
             started = time.monotonic()
-            raw_challenger = llm_call(
-                *challenger_prompt, model=challenger_model,
-                max_tokens=max_tokens, timeout=timeout,
-            )
+            try:
+                raw_challenger = llm_call(
+                    *challenger_prompt, model=challenger_model,
+                    max_tokens=max_tokens, timeout=timeout,
+                )
+            except Exception as exc:
+                raw_challenger = {"_error": f"{type(exc).__name__}: {exc}"[:300]}
             artifacts["challenger_raw"] = raw_challenger
-            challenger_payload = normalize_challenger_payload(raw_challenger)
+            challenger_payload = normalize_challenger_payload(raw_challenger, errors=errors)
             if not isinstance(raw_challenger, dict):
                 errors.append("challenger_invalid_payload")
                 raw_challenger = {"_error": "invalid_payload"}

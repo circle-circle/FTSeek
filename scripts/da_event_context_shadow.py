@@ -724,29 +724,35 @@ def _run(args: argparse.Namespace) -> Dict[str, Any]:
         return _summary(updated, status="ALREADY_CURRENT")
 
     # 2) latest 丢失/损坏但不可变 run 还在 ⇒ 复用证据，仍不付费；无效则失败关闭。
+    archived_invalid = None
     if artifact_path.exists():
         artifact = read_json(artifact_path)
-        if not isinstance(artifact, dict) or artifact.get("input_hash") != input_hash:
-            raise ValueError(
-                f"run artifact exists with different payload (no overwrite): {artifact_path}"
-            )
-        errors = validate_brief_record(artifact.get("brief"), date_et=date_et)
-        if errors:
-            # [RFC-229] 默认仍不可变 fail-closed (不重付); 显式 --retry-invalid 才
-            # 把无效产物归档到 <date>/invalid/ 后重新生成 (人工恢复入口, 每次最多 2 次 LLM)。
+        identity_valid = isinstance(artifact, dict) and artifact.get("input_hash") == input_hash
+        if not identity_valid:
+            # 显式人工恢复也覆盖 JSON 损坏、非对象和 input_hash 不匹配；默认仍不重付。
             if not (args.retry_invalid and args.execute):
                 raise ValueError(
-                    "existing run artifact is invalid; refusing to overwrite or re-pay: "
-                    f"{errors[:8]}"
+                    f"run artifact exists with different payload (no overwrite): {artifact_path}"
                 )
             archived_invalid = _archive_invalid_artifact(artifact_path, input_hash=input_hash)
         else:
-            doc = _latest_document(
-                artifact, artifact_path=artifact_path,
-                status="ALREADY_CURRENT", checked_at=now, check_count=1,
-            )
-            atomic_write_json(latest_path, doc)
-            return _summary(doc, status="ALREADY_CURRENT")
+            errors = validate_brief_record(artifact.get("brief"), date_et=date_et)
+            if errors:
+                # [RFC-229] 默认仍不可变 fail-closed (不重付); 显式 --retry-invalid 才
+                # 把无效产物归档到 <date>/invalid/ 后重新生成 (人工恢复入口, 每次最多 2 次 LLM)。
+                if not (args.retry_invalid and args.execute):
+                    raise ValueError(
+                        "existing run artifact is invalid; refusing to overwrite or re-pay: "
+                        f"{errors[:8]}"
+                    )
+                archived_invalid = _archive_invalid_artifact(artifact_path, input_hash=input_hash)
+            else:
+                doc = _latest_document(
+                    artifact, artifact_path=artifact_path,
+                    status="ALREADY_CURRENT", checked_at=now, check_count=1,
+                )
+                atomic_write_json(latest_path, doc)
+                return _summary(doc, status="ALREADY_CURRENT")
 
     # 3) 零付费 dry-run：只预览，不落任何文件。
     if not args.execute:
@@ -835,6 +841,7 @@ def _run(args: argparse.Namespace) -> Dict[str, Any]:
             "artifact_path": _display_path(artifact_path),
             "validation_errors": errors,
             "llm_calls": brief.get("llm_calls"),
+            **({"archived_invalid_path": _display_path(archived_invalid)} if archived_invalid else {}),
             **base,
         }
 
@@ -843,7 +850,10 @@ def _run(args: argparse.Namespace) -> Dict[str, Any]:
         status="OK", checked_at=now, check_count=1,
     )
     atomic_write_json(latest_path, doc)
-    return _summary(doc, status="OK")
+    summary = _summary(doc, status="OK")
+    if archived_invalid:
+        summary["archived_invalid_path"] = _display_path(archived_invalid)
+    return summary
 
 
 def build_parser() -> argparse.ArgumentParser:

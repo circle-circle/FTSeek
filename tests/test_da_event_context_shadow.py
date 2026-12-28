@@ -469,6 +469,29 @@ def test_retry_invalid_archives_and_regenerates(sandbox, fake_llm, capsys):
     assert latest["brief_id"] == retried["brief_id"]
 
 
+@pytest.mark.parametrize("corruption", ["broken", "wrong_hash"])
+def test_retry_invalid_can_archive_unreadable_or_mismatched_artifact(
+        sandbox, fake_llm, capsys, corruption):
+    first = _run(capsys, sandbox, "--execute")
+    assert first["status"] == "OK"
+    artifact = _artifact_files(sandbox)[0]
+    if corruption == "broken":
+        artifact.write_text("{broken", encoding="utf-8")
+    else:
+        doc = json.loads(artifact.read_text(encoding="utf-8"))
+        doc["input_hash"] = "different-payload"
+        artifact.write_text(json.dumps(doc), encoding="utf-8")
+    (sandbox.out / "latest.json").unlink()
+
+    retried = _run(capsys, sandbox, "--execute", "--retry-invalid")
+    assert retried["status"] == "OK", retried
+    archived = list((sandbox.out / DATE / "invalid").glob("*.invalid.json"))
+    assert len(archived) == 1
+    assert retried["archived_invalid_path"].endswith(archived[0].name)
+    if corruption == "broken":
+        assert archived[0].read_text(encoding="utf-8") == "{broken"
+
+
 def test_supplemental_limit_is_capped_at_48(sandbox, fake_llm, capsys):
     report = _run(capsys, sandbox, "--execute", "--supplemental-limit", "1")
     assert report["status"] == "OK"

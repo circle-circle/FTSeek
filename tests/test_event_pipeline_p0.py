@@ -66,6 +66,29 @@ def test_new_drug_approval_remains_fda_event():
     assert events[0].tickers == ["US.PFE"]
 
 
+def test_medical_sector_alone_does_not_turn_ordinary_approval_into_fda():
+    cases = [
+        ("某医药公司定向增发获批", ""),
+        ("某医疗集团获批上市", ""),
+        ("某医疗器械公司获批上市", ""),
+        ("某医疗器械公司IPO获批", ""),
+        ("某临床阶段生物科技公司定向增发获批", ""),
+        ("某临床阶段生物科技公司并购获批", ""),
+        ("机器人公司获批进入美国", "产品包括医疗机器人和工业机器人"),
+    ]
+    for title, content in cases:
+        events = CatalystClassifier().classify(
+            [_news(title, content=content, related_stocks=["US.PFE"])], use_llm=False)
+        assert all(event.event_type != "FDA_APPROVAL" for event in events), title
+
+
+def test_specific_drug_and_vaccine_approvals_remain_fda_events():
+    for title in ("公司药品获批", "公司疫苗获批", "公司医疗器械获批", "FDA approved"):
+        events = CatalystClassifier().classify(
+            [_news(title, related_stocks=["US.PFE"])], use_llm=False)
+        assert any(event.event_type == "FDA_APPROVAL" for event in events), title
+
+
 def test_regulatory_event_map_contains_both_directions():
     directions = {
         direction

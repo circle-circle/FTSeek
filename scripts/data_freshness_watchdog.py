@@ -128,15 +128,6 @@ def _age_hours(path: Path) -> float:
     return (time.time() - path.stat().st_mtime) / 3600.0
 
 
-def _is_weekend() -> bool:
-    """周末按 ET 判定, 与 {today} 占位符同口径 (_now_et 2026-08-26 审计修复).
-
-    host CST 周六 06:25 = ET 周五 17:25, 盘后源刚写完仍属工作日;
-    按 host 判周末会把周五盘后的停更盲区化 (2026-11-14 edge shadow 复核实锤)。
-    """
-    return _now_et().weekday() >= 5  # 5=周六 6=周日
-
-
 def _is_non_trading_day() -> bool:
     """`weekday_only` 的判定口径: 周末 OR 美股假日 (holiday_calendar SSOT, 只读缓存, 不发网络).
 
