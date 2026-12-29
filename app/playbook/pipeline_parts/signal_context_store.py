@@ -54,6 +54,56 @@ def _load_theme_context_cached(tc_path, *, cache: Optional[Dict[str, Any]] = Non
         return None
 
 
+def persist_da_supply_contexts(db, date: str, logger) -> int:
+    """RFC-196 供给完整跳过分支：从真实 DA 指令恢复有限 brief，不伪造信息层数据。"""
+    import json
+    written = 0
+    for inst in db.get_instructions_by_date(date):
+        decision_id = str(inst.get("decision_id") or "")
+        if not decision_id.startswith("DA-"):
+            continue
+        if str(inst.get("row_kind") or "instruction") != "instruction":
+            continue
+        thesis = str(inst.get("thesis") or "").strip()
+        if not thesis:
+            continue
+        conditions = inst.get("conditions_json") or []
+        if isinstance(conditions, str):
+            try:
+                conditions = json.loads(conditions)
+            except (TypeError, ValueError):
+                conditions = []
+        if not isinstance(conditions, list):
+            conditions = []
+        direction = str(inst.get("direction") or "UNKNOWN")
+        entry = float(inst.get("entry_price") or 0)
+        stop = float(inst.get("stop_loss") or 0)
+        target = float(inst.get("take_profit") or 0)
+        raw_data = {
+            "source": "da_supply_skip",
+            "instruction_id": inst.get("id"),
+            "brief_conclusion": thesis,
+            "brief_reasons": conditions,
+            "brief_risks": [],
+            "entry_strategy": f"{direction} @{entry:.2f}" if entry > 0 else direction,
+            "stop_trigger": f"SL @{stop:.2f}" if stop > 0 else None,
+            "key_levels": ({
+                "support": [round(stop, 2)] if stop > 0 else [],
+                "resistance": [round(target, 2)] if target > 0 else [],
+            } if direction == "BUY" else {
+                "support": [round(target, 2)] if target > 0 else [],
+                "resistance": [round(stop, 2)] if stop > 0 else [],
+            }),
+            "data_quality": ["context:da_instruction_only", "news_fundamental:unavailable"],
+        }
+        try:
+            db.save_signal_context({"date": date, "symbol": inst.get("symbol"), "raw_data": raw_data})
+            written += 1
+        except Exception as exc:
+            logger.warning(f"[playbook] DA供给 brief 恢复失败 {inst.get('symbol')}: {exc}", exc_info=True)
+    return written
+
+
 def _persist_signal_context(
     date: str,
     symbol: str,

@@ -207,7 +207,7 @@ def roundtrip_section(start: str, end: str) -> Dict[str, Any]:
             open_rows = [dict(r) for r in conn.execute(
                 """SELECT symbol, direction, quantity, entry_price, entry_time, source_type
                    FROM trade_records
-                   WHERE trade_mode='live' AND (exit_price IS NULL OR exit_price = 0)
+                   WHERE trade_mode='live' AND COALESCE(exit_time,'')=''
                    ORDER BY entry_time DESC""").fetchall()]
             all_live = conn.execute(
                 "SELECT COUNT(*), MIN(substr(entry_time,1,10)), MAX(substr(entry_time,1,10)) "
@@ -458,7 +458,7 @@ def _render_market(market: str, deals: Dict[str, Any], pos: Dict[str, Any],
         else:
             out.append(f"回合台账: {rt['state']} {rt.get('detail','')}")
         if rt.get("open_rows"):
-            out.append(f"  未闭环台账行(exit_price=0): {len(rt['open_rows'])} 笔 "
+            out.append(f"  未平仓台账行(exit_time为空): {len(rt['open_rows'])} 笔 "
                        f"→ {', '.join(r['symbol'] for r in rt['open_rows'][:6])}")
 
     # 回合 (券商真值派生, 批 D) — **港美两段都有**, 与上面的决策级台账并列且标明来源

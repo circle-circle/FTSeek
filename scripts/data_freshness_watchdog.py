@@ -260,7 +260,9 @@ def _repo_write_targets() -> dict:
     return out
 
 
-def _pick_time_col(cols):
+def _pick_time_col(cols, table_name=None):
+    if str(table_name or "").lower() == "cb_shadow_blocked" and "computed_at" in cols:
+        return "computed_at"  # 被挡笔是事件行；重建时刻才是生产者活性，不能看最后事件日。
     lows = {str(c).lower(): c for c in cols}
     for h in _TIME_COL_HINTS:
         if h in lows:
@@ -321,7 +323,7 @@ def _check_table_liveness(baseline: dict):
                     _log.warning("_check_table: COUNT query failed for %s", t, exc_info=True)
                     continue
                 w = sorted(writers.get(t.lower(), ()))
-                col = _pick_time_col(cols) if n else None
+                col = _pick_time_col(cols, t) if n else None
                 age = -1
                 if col:
                     try:

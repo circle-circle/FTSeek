@@ -97,5 +97,15 @@
    失败回退可以保留，但必须补真实回执，不应一刀切删除安全兜底。
 4. **报告哈希尾换行**：未做全局规范化迁移，避免改变已持久回执并制造一次性伪订正版。
 5. **部署与自然窗**：实现提交 `3e56ae457` 已推送至 `origin/fix/20261225-source-quality-observability`；
-   未主动重启、未改 crontab/Hermes jobs、未做真实投递，本回执文档另行提交。
+   未改 crontab/Hermes jobs、未做真实投递，本回执文档另行提交；§7 已重启激活并冒烟8/8。
    scripts/cron 新进程可加载新代码；主服务最终补丁激活与自然日报/周报/月报回执仍待验。
+
+## 7. 重启激活回执（2026-12-28 12:54 CST）
+
+- 重启前：CAT SHORT 3、AVGO LONG 6、PDD LONG 31 未平；633 条出场意图全部 BOOKED、
+  972 条腿全部 TERMINAL；`git status --porcelain -- app/ scripts/` 为空。
+- 执行 `systemctl restart ftseek-us && PYTHONPATH=. ./venv/bin/python scripts/startup_smoke_check.py --wait 90`：
+  **8/8 通过**。MainPID **2356505**、NRestarts=0、Dashboard 8901 LISTEN、启动优先级错误 0。
+- 重启后三仓与 633/972 账本不变，启动对账一致；日志可见 PushHub 路由、入出场快循环、
+  VIX/订阅与持仓对账正常。当前 `AUTO_TRADE_ACCOUNT=sim`、`ALLOW_REAL_TRADING=False`。
+- 未手工触发推送或下单；下一自然报告/投递窗仍待验。

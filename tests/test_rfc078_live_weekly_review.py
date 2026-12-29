@@ -323,6 +323,26 @@ def test_gaps_flag_orphan_ledger_rows(env):
     assert "US.AAPL" in report and "平仓未落账" in report
 
 
+def test_closed_zero_price_rows_are_not_open_positions(env):
+    """有 exit_time 的历史坏行不得因 exit_price=0 被误算为当前未平仓。"""
+    conn = sqlite3.connect(str(env["db"]))
+    try:
+        conn.execute("INSERT INTO trade_records (symbol, direction, entry_time, exit_time,"
+                     " entry_price, exit_price, quantity, realized_pnl, trade_mode, source_type)"
+                     " VALUES ('US.NVDA','LONG','2026-06-11T13:20:57','2026-06-15T21:59:55',"
+                     "205.17,0,30,0,'live','MANUAL')")
+        conn.execute("INSERT INTO trade_records (symbol, direction, entry_time, exit_time,"
+                     " entry_price, exit_price, quantity, realized_pnl, trade_mode, source_type)"
+                     " VALUES ('US.MU','LONG','2026-11-02T21:18:38',NULL,958.5,0,10,0,'live','MANUAL')")
+        conn.commit()
+    finally:
+        conn.close()
+
+    result = lwr.roundtrip_section("2026-06-01", "2026-12-29")
+    assert [row["symbol"] for row in result["open_rows"]] == ["US.MU"]
+    assert all(row["symbol"] != "US.NVDA" for row in result["open_rows"])
+
+
 def test_cli_defaults_to_shadow_no_push(env, capsys, monkeypatch):
     """默认**不推送** (影子模式) —— 首次上线不得直接往飞书发未经核对的实盘数字."""
     pushed = []

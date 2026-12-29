@@ -1308,6 +1308,19 @@ def _format_daily_review(report: dict) -> str:
     suggestions = report.get('improvement_suggestions') or []
     if total == 0 and closed == 0:
         suggestions = []  # 无交易不是需要每日提醒的异常，不推"系统正常/等待信号"套话。
+    realized_known = summary.get('realized_known_net')
+    if realized_known is None:
+        realized_known = summary.get('total_pnl_net')
+    if realized_known is not None and realized_known < 0:
+        suggestions = [
+            f"合计已实现可核 {realized_known:+.2f}，先核查净亏损来源，不因高胜率放宽策略",
+            *[s for s in suggestions if '执行正常' not in str(s) and '胜率达标' not in str(s)],
+        ]
+    elif realized_known is not None and realized_known > 0:
+        suggestions = [
+            f"合计已实现可核 {realized_known:+.2f}，按既定策略继续" if '执行正常' in str(s) else s
+            for s in suggestions
+        ]
     suggestions_text = chr(10).join(['• ' + str(s) for s in suggestions[:3]])
     action_text = f"\n📝 下一步\n{suggestions_text}" if suggestions_text else ""
     funnel_section = f"\n📈 指令与来源\n{funnel_text}" if (

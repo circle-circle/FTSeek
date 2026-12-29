@@ -229,6 +229,13 @@ def test_age_days_parses_valid_formats_without_intermediate_warnings(caplog):
     assert "timestamp unparseable" in caplog.records[0].getMessage()
 
 
+def test_cb_shadow_blocked_uses_rebuild_time_not_last_event_day():
+    cols = ["trade_date", "exit_time", "computed_at"]
+    assert wf._pick_time_col(cols, "cb_shadow_blocked") == "computed_at"
+    assert wf._pick_time_col(cols, "cb_shadow_daily") == "trade_date"
+    assert wf._pick_time_col(cols, "other") == "trade_date"
+
+
 def test_missing_authoritative_db_is_flagged(tmp_path, monkeypatch):
     monkeypatch.setattr(wf, "_main_db", lambda: tmp_path / "nope.db")
     monkeypatch.setattr(wf, "_repo_write_targets", lambda: {})

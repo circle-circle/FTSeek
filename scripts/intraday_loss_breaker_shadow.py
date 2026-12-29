@@ -22,12 +22,17 @@
   偏保守 (低估节损); 被挡笔结局视为独立 (剔除不影响其余成交)。
 
 持久化 (既有库 ftseek_us.db, 派生表全量重建幂等):
-  cb_shadow_daily   — 每触发日一行
-  cb_shadow_blocked — 每被挡笔一行
+  cb_shadow_daily   — 每个有事件 ET 日一行 (triggered=1 为触发日; 0=未触发, 仅刷新日期)
+  cb_shadow_blocked — 每被挡笔一行 (computed_at 记录本次重建时刻)
   data/shadow/cb_shadow_latest.json — 汇总 (shadow_registry 计数 + 04:00 报告段消费)
 
-PYTEST_CURRENT_TEST 守卫: 测试环境下若目标库解析为生产库, 自动复制到临时文件,
-绝不写生产库。
+2026-12-29 停更排查: 两表原本只落触发日/被挡事件行; latest 每次刷新 last_run 而
+表 MAX(trade_date) 在无触发日期间恒停在上个触发日 (12-07), 被看门狗判成"生产者死亡"。
+现 daily 表补未触发日行 (triggered=0, 不参与任何判据计数), blocked 表补 computed_at;
+阈值/判据/经济行为逐字不变。
+
+PYTEST_CURRENT_TEST 守卫: 测试环境下目标库解析为生产库时自动复制到临时文件,
+且默认输出 JSON 也重定向到临时文件, 绝不写生产库/生产 JSON。
 """
 from __future__ import annotations
 
@@ -104,8 +109,13 @@ def load_trades(conn: sqlite3.Connection):
     return trades, skipped
 
 
-def replay(trades):
-    """事件流回放。返回 (daily_rows, blocked_rows)。"""
+def replay(trades, include_untriggered=False):
+    """事件流回放。返回 (daily_rows, blocked_rows)。
+
+    include_untriggered=True 时 daily_rows 额外包含未触发 ET 日 (triggered=0),
+    仅用于让 cb_shadow_daily 的 trade_date 随行情推进、不改变判据统计
+    (summarize 只对 triggered!=0 的行计数; 默认 False 保持历史调用语义)。
+    """
     days: dict[str, list] = {}
     for t in trades:
         # entry 事件归入 entry 日; exit 事件归入 exit 日 (隔夜仓出场计出场日, 实盘口径)
@@ -149,22 +159,46 @@ def replay(trades):
                     exit_time=t["exit_time"], pnl_net=t["pnl_net"],
                     cum_at_entry=round(cum_at_entry, 2),
                     settled=1 if t["pnl_net"] is not None else 0))
+        elif include_untriggered:
+            daily_rows.append(dict(
+                trade_date=day, trigger_time=None, cum_at_trigger=None,
+                n_blocked=0, n_blocked_settled=0, blocked_pnl_net=0.0,
+                day_pnl_net_actual=round(day_realized, 2), triggered=0))
     return daily_rows, blocked_rows
 
 
-def persist(conn: sqlite3.Connection, daily_rows, blocked_rows):
-    """派生表全量重建 (幂等); 单事务。"""
+def _utc_now() -> str:
+    """UTC 墙钟, 与 SQLite datetime('now') 同格式, 供 computed_at 显式落盘。"""
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def persist(conn: sqlite3.Connection, daily_rows, blocked_rows, *, computed_at=None):
+    """派生表全量重建 (幂等); 单事务。
+
+    旧库 schema 兼容: 缺 triggered / computed_at 列时按需 ALTER ADD COLUMN,
+    不 DROP 旧表; 全量重建会把新列写满。
+    """
+    computed_at = computed_at or _utc_now()
     conn.execute("""CREATE TABLE IF NOT EXISTS cb_shadow_daily (
         trade_date TEXT PRIMARY KEY,
         trigger_time TEXT, cum_at_trigger REAL,
         n_blocked INTEGER, n_blocked_settled INTEGER,
         blocked_pnl_net REAL, day_pnl_net_actual REAL,
-        threshold REAL, computed_at TEXT DEFAULT (datetime('now')))""")
+        threshold REAL, computed_at TEXT DEFAULT (datetime('now')),
+        triggered INTEGER NOT NULL DEFAULT 1)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS cb_shadow_blocked (
         trade_date TEXT, trade_record_id INTEGER,
         symbol TEXT, direction TEXT, entry_time TEXT, exit_time TEXT,
         pnl_net REAL, cum_at_entry REAL, settled INTEGER,
-        threshold REAL, PRIMARY KEY (trade_date, trade_record_id))""")
+        threshold REAL, computed_at TEXT DEFAULT (datetime('now')),
+        PRIMARY KEY (trade_date, trade_record_id))""")
+    daily_cols = {r[1] for r in conn.execute("PRAGMA table_info(cb_shadow_daily)")}
+    if "triggered" not in daily_cols:
+        conn.execute("ALTER TABLE cb_shadow_daily "
+                     "ADD COLUMN triggered INTEGER NOT NULL DEFAULT 1")
+    blocked_cols = {r[1] for r in conn.execute("PRAGMA table_info(cb_shadow_blocked)")}
+    if "computed_at" not in blocked_cols:
+        conn.execute("ALTER TABLE cb_shadow_blocked ADD COLUMN computed_at TEXT")
     with conn:
         conn.execute("DELETE FROM cb_shadow_daily")
         conn.execute("DELETE FROM cb_shadow_blocked")
@@ -172,23 +206,28 @@ def persist(conn: sqlite3.Connection, daily_rows, blocked_rows):
             conn.execute(
                 """INSERT INTO cb_shadow_daily
                    (trade_date, trigger_time, cum_at_trigger, n_blocked,
-                    n_blocked_settled, blocked_pnl_net, day_pnl_net_actual, threshold)
-                   VALUES (?,?,?,?,?,?,?,?)""",
+                    n_blocked_settled, blocked_pnl_net, day_pnl_net_actual,
+                    threshold, computed_at, triggered)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
                 (r["trade_date"], r["trigger_time"], r["cum_at_trigger"],
                  r["n_blocked"], r["n_blocked_settled"], r["blocked_pnl_net"],
-                 r["day_pnl_net_actual"], THRESHOLD))
+                 r["day_pnl_net_actual"], THRESHOLD, computed_at,
+                 r.get("triggered", 1)))
         for r in blocked_rows:
             conn.execute(
                 """INSERT INTO cb_shadow_blocked
                    (trade_date, trade_record_id, symbol, direction, entry_time,
-                    exit_time, pnl_net, cum_at_entry, settled, threshold)
-                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                    exit_time, pnl_net, cum_at_entry, settled, threshold, computed_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                 (r["trade_date"], r["trade_record_id"], r["symbol"], r["direction"],
                  r["entry_time"], r["exit_time"], r["pnl_net"], r["cum_at_entry"],
-                 r["settled"], THRESHOLD))
+                 r["settled"], THRESHOLD, computed_at))
 
 
 def summarize(daily_rows, blocked_rows):
+    # daily_rows 可能含未触发日占位行 (triggered=0, 仅用于表新鲜度);
+    # 所有判据统计只认触发日, 与改造前逐位一致 (缺键视为触发行, 兼容旧调用)。
+    trigger_days = [d for d in daily_rows if d.get("triggered", 1) != 0]
     settled = [r for r in blocked_rows if r["settled"] == 1]
     n = len(settled)
     total = round(sum(r["pnl_net"] for r in settled), 2)
@@ -214,10 +253,10 @@ def summarize(daily_rows, blocked_rows):
         "era_clean": {"n": era_n, "n_trigger_days": era_days,
                       "blocked_pnl_net_total": era_total,
                       "blocked_expectancy": era_expect},
-        "n_trigger_days": len(daily_rows),
+        "n_trigger_days": len(trigger_days),
         "last30d": {"n": len(last30), "blocked_pnl_net": l30_total},
         "graduation_ready": graduated_ready,
-        "recent_trigger_days": daily_rows[-10:],
+        "recent_trigger_days": trigger_days[-10:],
         "last_run": dt.datetime.now().isoformat(timespec="seconds"),
     }
 
@@ -226,23 +265,34 @@ def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description="GLM A' 熔断影子 (record-only)")
     ap.add_argument("--db", default=None, help="默认生产库; 测试请显式指定")
-    ap.add_argument("--out", default=str(OUT_JSON))
+    ap.add_argument("--out", default=None,
+                    help=f"默认 {OUT_JSON}; 测试请显式指定")
     args = ap.parse_args(argv)
 
     db = Path(args.db) if args.db else PROD_DB
-    if os.environ.get("PYTEST_CURRENT_TEST") and not args.db:
-        # PYTEST_CURRENT_TEST 守卫: 测试下绝不写生产库, 复制到临时文件
-        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-        tmp.close()
-        shutil.copy(PROD_DB, tmp.name)
-        db = Path(tmp.name)
-        out = Path(tempfile.mktemp(suffix=".json"))
-    else:
-        out = Path(args.out)
+    out = Path(args.out) if args.out else OUT_JSON
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        # PYTEST_CURRENT_TEST 守卫: 测试下绝不写生产库/生产 JSON。
+        # 显式 --db 若解析后仍是生产库也重定向; 未显式 --out 时输出一律进临时文件。
+        try:
+            same_prod = db.resolve() == PROD_DB.resolve()
+        except OSError:
+            same_prod = False
+        if not args.db or same_prod:
+            tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+            tmp.close()
+            shutil.copy(PROD_DB, tmp.name)
+            db = Path(tmp.name)
+        try:
+            out_is_prod = out.resolve() == OUT_JSON.resolve()
+        except OSError:
+            out_is_prod = False
+        if not args.out or out_is_prod:
+            out = Path(tempfile.mktemp(suffix=".json"))
 
-    conn = sqlite3.connect(db)
+    conn = sqlite3.connect(db, timeout=30)
     trades, skipped = load_trades(conn)
-    daily_rows, blocked_rows = replay(trades)
+    daily_rows, blocked_rows = replay(trades, include_untriggered=True)
     persist(conn, daily_rows, blocked_rows)
     conn.close()
 

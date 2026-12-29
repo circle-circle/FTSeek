@@ -73,11 +73,19 @@
 - RTH fade 已 FAIL 停采，fee_gate_shadow 已 KILLED；数据与历史核算代码留档，生产 fee_gate 不动。
 - RFC-232 已实施激活；DA 研报年龄/跨日标注已完成首轮报告。后续如有新行为变更须另批，不占当前执行队列。
 - FCX 部分减仓与 RIVN 生产修复已完成，仅保留 B 区自然经济观察。
+- 全链路异常首批闭环：REAL MU 回灌、Playbook FLAT_ALL 持久归属过滤、CB 活性、DA brief、日报净额建议及 REAL 周报开仓判据已修复；实现 244P、REAL 周报25P、棘轮106P，MainPID2480483 冒烟8/8。后续仅自然观察，证据见 `docs/debates/DEB-20261229-full-chain-and-records-review.md`。
 
 ## 历史归档指针
 
 - 2026-12-24 及以前流水、2026-12-28 精简前现役队列原文：`docs/archive/handoff-archive-2026-12.md`。
 - 2026-11-30 及以前流水：`docs/archive/handoff-archive-2026-11.md`；更早见同目录既有归档。
+
+## 2026-12-29 · 【用户「完成修复闭环」】全链异常首批修复与激活
+
+- **已闭环**：REAL MU 按可信快照回灌为 LONG10@958.5/synced；旧组合止损按持久归属排除已平 Playbook 仓；CB 表以 triggered/computed_at 表达活性且经济汇总不变；DA 供给跳过分支恢复6条真实 brief；日报负收益改为先查亏损；REAL 周报不再把有 exit_time 的坏行算未平仓。两笔费用未知继续36/38披露，历史坏行不删改。
+- **凭据**：实现`app/risk/position_exit_monitor.py`、`app/web_dashboard/live_ledger.py`、`app/playbook/pipeline_parts/{generation_flow,signal_context_store}.py`、`app/core/scheduler_triggers.py`、`scripts/{intraday_loss_breaker_shadow,data_freshness_watchdog,live_weekly_review}.py`及专属测试；备份`/tmp/ftseek_us_live.pre_reconcile_20261229.db`、`/tmp/ftseek_us.pre_cb_reconcile_20261229.db`；主记录`docs/debates/DEB-20261229-full-chain-and-records-review.md` §6–7。
+- **验证**：联合244P、REAL周报25P、完整棘轮106P，py_compile/bash-n/undefined-names/diff-check通过。MainPID**2480483**、启动冒烟**8/8**、Dashboard 8901 LISTEN、启动err0；四笔SIM未平与639/981出场账本不变，CB findings空，`flat_all_close_calls=[]`。
+- **部署/未验证**：其他Agent WIP临时stash后已恢复；未提交/push、未真推/下单、未跑全仓pytest。第二次REAL幂等写复跑被Auto Mode拦截，未重试，随后只读核验。下一自然DA/周报/退出事件继续观察，不伪造经济PASS。
 
 ## 2026-12-28 · 【用户「按照顺序执行修复」】来源质量与事件契约分层修复
 

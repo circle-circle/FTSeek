@@ -722,6 +722,16 @@ class ExitMonitor:
             return False
         return False
 
+    @staticmethod
+    def _is_playbook_owned_position(position) -> bool:
+        """按持久化归属排除 Playbook 仓，即使其已平仓也不能回流到组合止损。"""
+        owner = str(getattr(position, "owner_strategy", "") or "").lower()
+        if owner.startswith("playbook") or owner.startswith("extended_hours_"):
+            return True
+        meta = getattr(position, "metadata", None) or {}
+        source_type = str(meta.get("source_type") or "").upper()
+        return source_type in {"PLAYBOOK_SIM", "PLAYBOOK_LIVE", "ORB_ENGINE"}
+
     # Broker-first (2026-06-03): broker-synced 仓位统一进入退出监控
     # 双重平仓防护下沉到 _close_position 的持仓校验
 
@@ -801,7 +811,10 @@ class ExitMonitor:
                 # 显式排除待平仓的位置 (避免重复触发)
                 if _meta.get('_pending_close'):
                     continue
-                # R-7c: Playbook 自管仓不进 managed_positions (组合层/逐仓层统一口径)
+                # R-7c: Playbook 自管仓不进 managed_positions (组合层/逐仓层统一口径)。
+                # 已平仓后 _pb_chk_r7 会立刻变 false，故必须先用持久归属排除陈旧内存仓。
+                if self._is_playbook_owned_position(p):
+                    continue
                 if _pb_filter_ok and _pb_chk_r7(p.symbol, _pb_syms_r7):
                     continue
                 # 幽灵仓过滤已由 PositionStore.managed() SSOT 网关统一处理 (2026-06-16)

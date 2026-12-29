@@ -180,6 +180,12 @@ def run_playbook_generate(
                                     f"[playbook] {today} 供给门跳过分支 regime 快照失败 "
                                     f"(跳过决策不变, F2-②): {_skip_regime_e}", exc_info=True
                                 )
+                            from app.playbook.pipeline_parts.signal_context_store import persist_da_supply_contexts
+                            _brief_n = persist_da_supply_contexts(db, today, logger)
+                            logger.info(
+                                f"[playbook] {today} 供给门跳过分支 brief 恢复: {_brief_n} 条 "
+                                f"(仅真实 DA 指令，不补新闻/基本面假数据)"
+                            )
                             scheduler._playbook_generated_date = today
                             mark_generate_done(today, source="da_supply")
                             return None

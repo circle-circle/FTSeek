@@ -572,6 +572,226 @@ def sync_position_snapshots(snapshot_date: Optional[str] = None) -> Dict[str, An
             "unavailable_legs": bad, "rows_today": total, "per_market": per_market}
 
 
+# ── REAL open_positions 对账 (券商快照真值 → 实盘账本) ───────────────
+# 病灶 (2026-12-29 生产核对): live 库 open_positions 只有一行 US.MU,
+# size=0 / avg_entry_price=0 / sync_status='pending_sync' / owner='manual';
+# 而 live_position_snapshots 最新快照 (REAL 券商口) 是 US.MU LONG 10 @ 958.5。
+# 根因不是券商数据缺失, 而是**两条链路分属不同 env/DB**:
+#   · position_sync 跟随 AUTO_TRADE_ACCOUNT=sim + TRADE_ENV=1 → 写 ftseek_us.db,
+#     永不触碰 live 库的 REAL open_positions;
+#   · 看板手动下单只能在 live 库留下 stub 行 (order/audit.py mark_position_manual);
+#   · live_ledger 一直落 REAL 快照, 但此前只写 live_position_snapshots, 没有把
+#     真值回灌 open_positions ⇒ stub 永远停在 size=0/pending_sync。
+# 修法: 以最新 REAL 持仓快照为唯一真值校正 open_positions 的数量/方向/成本与同步状态。
+# 边界 (刻意保守): 不碰 trade_records、不删除任何历史行、不写 entry_time/SL/TP/费用、
+# 不修改 owner；account_type='simulate' 的行因 PK=symbol 物理冲突只报异常不覆盖；
+# 快照缺失不当作平仓 (三态纪律: 没快照 ≠ 空仓)。
+_REAL_CLOSED_SYNC_STATUSES = (
+    "closed_by_daemon", "closed_by_scheduler", "closed_by_sync",
+    "closed_emergency", "stale_not_in_broker",
+)
+
+
+def _snapshot_symbol_direction(row: Dict[str, Any]) -> str:
+    side = str(row.get("position_side") or "").upper()
+    qty = _f(row, "qty")
+    if side == "SHORT" or (qty is not None and qty < 0):
+        return "SHORT"
+    return "LONG"
+
+
+def reconcile_real_open_positions(
+    snapshot_date: Optional[str] = None,
+    *,
+    market: str = "US",
+    dry_run: bool = False,
+    allow_empty_snapshot: bool = False,
+) -> Dict[str, Any]:
+    """用券商持仓快照校正 live 库 `open_positions` 的 REAL 持仓账本.
+
+    返回 `status`:
+      · ``OK`` / ``ANOMALIES``: 已按可信快照核对 (dry_run 时只出计划不落库)；
+      · ``NO_SNAPSHOT``: 没有可信快照 (区别于空仓, 不写任何行)；
+      · ``NO_OPEN_POSITIONS_TABLE``: 目标库没有 open_positions 表。
+
+    `allow_empty_snapshot=True` 仅由刚成功拉过券商腿的调用方使用 —— 此时“日存在但
+    0 行”是可信的真空仓, 仍只把遗留行标异常而不删除。
+    """
+    ensure_tables()
+    conn = _connect()
+    conn.row_factory = sqlite3.Row
+    try:
+        if snapshot_date:
+            day = snapshot_date
+            snap_rows = [dict(r) for r in conn.execute(
+                "SELECT * FROM live_position_snapshots "
+                "WHERE market=? AND snapshot_date=? ORDER BY symbol",
+                (market, day)).fetchall()]
+        else:
+            row = conn.execute(
+                "SELECT MAX(snapshot_date) FROM live_position_snapshots WHERE market=?",
+                (market,)).fetchone()
+            day = row[0] if row else None
+            snap_rows = [dict(r) for r in conn.execute(
+                "SELECT * FROM live_position_snapshots "
+                "WHERE market=? AND snapshot_date=? ORDER BY symbol",
+                (market, day)).fetchall()] if day else []
+
+        if not snap_rows and not (allow_empty_snapshot and day):
+            return {"status": "NO_SNAPSHOT", "market": market,
+                    "snapshot_date": day, "snapshot_synced_at": None,
+                    "repaired": [], "unchanged": [], "anomalies": [],
+                    "summary": {"repaired": 0, "unchanged": 0, "anomalies": 0},
+                    "detail": "无可信券商持仓快照 —— 不把“没同步/查询失败”当成空仓, 未写 open_positions"}
+
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='open_positions'"
+        ).fetchone()
+        if not exists:
+            return {"status": "NO_OPEN_POSITIONS_TABLE", "market": market,
+                    "snapshot_date": day, "snapshot_synced_at": None,
+                    "repaired": [], "unchanged": [], "anomalies": [],
+                    "summary": {"repaired": 0, "unchanged": 0, "anomalies": 0},
+                    "detail": "目标库无 open_positions 表, 未写任何东西"}
+
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(open_positions)")}
+        open_rows = {r["symbol"]: dict(r) for r in conn.execute(
+            "SELECT * FROM open_positions").fetchall()}
+
+        def _account_type(row: Dict[str, Any]) -> str:
+            return str(row.get("account_type") or "").strip().lower()
+
+        repaired: List[Dict[str, Any]] = []
+        unchanged: List[str] = []
+        anomalies: List[Dict[str, Any]] = []
+        snap_symbols = set()
+        snap_synced = [r.get("synced_at") for r in snap_rows if r.get("synced_at")]
+        snapshot_synced_at = max(snap_synced) if snap_synced else None
+        pending_updates: List[tuple] = []
+
+        for snap in snap_rows:
+            symbol = _s(snap, "symbol")
+            qty_raw = _f(snap, "qty")
+            if not symbol or qty_raw is None or qty_raw == 0:
+                anomalies.append({"kind": "INVALID_SNAPSHOT_ROW", "symbol": symbol,
+                                  "qty": qty_raw, "snapshot_date": day})
+                continue
+            snap_symbols.add(symbol)
+            qty = abs(qty_raw)
+            direction = _snapshot_symbol_direction(snap)
+            cost = _f(snap, "cost_price")
+            synced_at = _s(snap, "synced_at") or ""
+            cur = open_rows.get(symbol)
+
+            if cur is None:
+                # 不凭空造行: REAL 仓在 open_positions 缺失需要人工确认归属/止损,
+                # 只把差异明确标出 (旧逻辑会让它静默不可见)。
+                anomalies.append({"kind": "MISSING_OPEN_POSITION_ROW",
+                                  "symbol": symbol, "snapshot_qty": qty,
+                                  "snapshot_direction": direction,
+                                  "snapshot_cost": cost, "snapshot_date": day})
+                continue
+
+            if _account_type(cur) == "simulate":
+                anomalies.append({"kind": "SIM_ROW_CONFLICT", "symbol": symbol,
+                                  "open_positions_account_type": "simulate",
+                                  "snapshot_qty": qty, "snapshot_date": day,
+                                  "detail": "PK=symbol 冲突: 不覆盖 SIM 数据收集仓, 该 REAL 仓需人工裁决"})
+                continue
+
+            cur_size = _f(cur, "size") or 0.0
+            cur_direction = str(cur.get("direction") or "")
+            cur_cost = _f(cur, "avg_entry_price")
+            cur_status = str(cur.get("sync_status") or "")
+            cost_changed = (cost is not None and cost > 0
+                            and (cur_cost is None or abs(cur_cost - cost) > 1e-6))
+            needs_update = (
+                abs(cur_size - qty) > 1e-6
+                or cur_direction != direction
+                or cost_changed
+                or cur_status != "synced"
+            )
+            if not needs_update:
+                unchanged.append(symbol)
+                continue
+
+            set_parts = []
+            params: List[Any] = []
+            if "size" in cols:
+                set_parts.append("size=?")
+                params.append(qty)
+            if "direction" in cols:
+                set_parts.append("direction=?")
+                params.append(direction)
+            if "avg_entry_price" in cols and cost is not None and cost > 0:
+                set_parts.append("avg_entry_price=?")
+                params.append(cost)
+            if "sync_status" in cols:
+                set_parts.append("sync_status='synced'")
+            if synced_at and "last_sync_at" in cols:
+                set_parts.append("last_sync_at=?")
+                params.append(synced_at)
+            if synced_at and "updated_at" in cols:
+                # 审计时刻取券商快照自身的 synced_at (真实观测时间), 不用当前时刻冒充。
+                set_parts.append("updated_at=?")
+                params.append(synced_at)
+            if set_parts:
+                params.append(symbol)
+                pending_updates.append(
+                    ("UPDATE open_positions SET " + ", ".join(set_parts)
+                     + " WHERE symbol=?", tuple(params)))
+
+            repaired.append({
+                "symbol": symbol,
+                "before": {"size": cur_size, "direction": cur_direction,
+                           "avg_entry_price": cur_cost, "sync_status": cur_status},
+                "after": {"size": qty, "direction": direction,
+                          "avg_entry_price": (cost if (cost is not None and cost > 0)
+                                              else cur_cost),
+                          "sync_status": "synced"},
+                "snapshot_date": day, "snapshot_synced_at": synced_at or None,
+            })
+
+        # 反向差异: open_positions 仍挂着的 REAL 活行不在最新快照里 ⇒ 只报异常, 不删除。
+        for symbol, cur in open_rows.items():
+            if symbol in snap_symbols:
+                continue
+            if _account_type(cur) == "simulate":
+                continue
+            cur_size = _f(cur, "size") or 0.0
+            cur_status = str(cur.get("sync_status") or "")
+            if cur_size <= 0 and cur_status in _REAL_CLOSED_SYNC_STATUSES:
+                continue
+            anomalies.append({"kind": "NOT_IN_LATEST_SNAPSHOT", "symbol": symbol,
+                              "open_positions_size": cur_size,
+                              "open_positions_sync_status": cur_status,
+                              "snapshot_date": day,
+                              "detail": "最新券商快照无此仓；保留历史行并标记异常, 不自动删除或改平"})
+
+        if not dry_run and pending_updates:
+            for sql, params in pending_updates:
+                conn.execute(sql, params)
+            conn.commit()
+    finally:
+        conn.close()
+
+    for item in repaired:
+        logger.warning("[实盘台账] REAL open_positions 按快照校正 %s: %s→%s (snapshot=%s%s)",
+                       item["symbol"], item["before"], item["after"],
+                       item["snapshot_date"], ", DRY-RUN" if dry_run else "")
+    for item in anomalies:
+        logger.warning("[实盘台账] REAL 账本异常 %s: %s", item["kind"], item)
+
+    return {
+        "status": "ANOMALIES" if anomalies else "OK",
+        "market": market, "snapshot_date": day,
+        "snapshot_synced_at": snapshot_synced_at, "dry_run": bool(dry_run),
+        "repaired": repaired, "unchanged": unchanged, "anomalies": anomalies,
+        "summary": {"repaired": len(repaired), "unchanged": len(unchanged),
+                    "anomalies": len(anomalies)},
+    }
+
+
 def sync_all(days: int = 30) -> Dict[str, Any]:
     """成交 + 持仓快照 + **派生回合** 一并回补 (cron 入口 / POST 端点). 各腿各自三态, 互不掩盖.
 
@@ -596,6 +816,22 @@ def sync_all(days: int = 30) -> Dict[str, Any]:
         logger.warning("[实盘台账] 回合派生失败 (成交/快照回补不受影响): %s", exc)
         out["round_trips"] = {"status": "DERIVE_FAILED", "detail": str(exc),
                               "total_rows": None}
+    # REAL open_positions 校正: 只在美股快照腿本轮成功后做 (腿挂时绝不拿旧快照写账本)。
+    try:
+        pos = out["positions"]
+        if "US" in (pos.get("unavailable_legs") or []):
+            out["open_positions_reconcile"] = {
+                "status": "SKIPPED", "reason": "US_SNAPSHOT_UNAVAILABLE",
+                "detail": "US 持仓快照腿不可达, 不用旧快照修正 open_positions"}
+        else:
+            us_day = (pos.get("snapshot_dates") or {}).get("US")
+            out["open_positions_reconcile"] = reconcile_real_open_positions(
+                snapshot_date=us_day, market="US",
+                allow_empty_snapshot=bool(us_day and pos.get("status") in ("OK", "PARTIAL")))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[实盘台账] REAL open_positions 对账失败 (成交/快照/回合不受影响): %s",
+                       exc, exc_info=True)
+        out["open_positions_reconcile"] = {"status": "RECONCILE_FAILED", "detail": str(exc)}
     return out
 
 
