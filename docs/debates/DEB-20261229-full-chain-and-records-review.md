@@ -143,5 +143,5 @@ MU 平仓后组合止损读到旧仓并触发方向冲突。两项虽各有安�
 - `systemctl restart ftseek-us && PYTHONPATH=. ./venv/bin/python scripts/startup_smoke_check.py --wait 90`
   **8/8通过**。MainPID **2480483**、NRestarts=0、Dashboard 8901 LISTEN、启动err0；
   四笔 SIM 未平与 639 BOOKED/981 TERMINAL 不变，ALLOW_REAL_TRADING=False。
-- 未提交/push（用户本轮未要求），未做真实通知、未下单、未跑全仓 pytest。
+- 实现 `4ab9c26fa` 已 push 并 fast-forward 合入 `origin/main`，本回执文档另行提交；未做真实通知、未下单、未跑全仓 pytest。
 - 两笔费用未知记录仍按 36/38 可核披露，不补零或伪造；REAL 历史坏行保留，仅修正查询语义。
