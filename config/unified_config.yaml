@@ -2751,6 +2751,12 @@ universe_expansion:
   inject_reject_log: true
   # UE-A3: 8-K/13DG clue 噪声过滤 (商品信托/权证/优先股, 保守向宁漏不误杀)。回滚: false。
   clue_sec_noise_filter: true
+  # 2026-12-31 [RFC-234] clue 层交易所过滤: 剔除 SEC 注册表 exchange=OTC 的场外标的
+  #   (Futu 永久无行情 "暂不提供美股 OTC 市场行情", 混入 batch 快照还毒整批; 12-31
+  #   实测 edgar_8k_recent 100 条里 15 条 OTC, OTC 从未 tradeable)。真源=SEC
+  #   company_tickers_exchange.json (app/data/listing_exchange.py, 7 天 TTL, fail-open)。
+  #   回滚: 置 false (代码默认 true; 初筛 OTC→context_only 与取价语义层不随本键关)。
+  clue_exchange_filter: true
   # UE-B1影子: 全市场财报 clue 只记不喂 (ue_earnings_clue_shadow.jsonl)。回滚: false。
   #   2026-10-03 清理批 (REVIEW-20261003): write-only 38+ 天, 零判据/零 eval/零读方
   #   (唯一引用=写方自身) ⇒ 按 write-only 纪律退役停采, 数据留档。重开须先立预注册判据。

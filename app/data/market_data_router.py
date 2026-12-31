@@ -40,6 +40,7 @@ from datetime import datetime, timedelta
 import pandas as pd
 
 from app.data.futu_lv3_provider import FutuLV3Provider
+from app.data.listing_exchange import is_otc_unsupported
 from app.data.twelvedata_provider import TwelveDataProvider
 from app.data.finnhub_provider import FinnhubProvider
 from app.data.alphavantage_provider import AlphaVantageProvider
@@ -256,6 +257,13 @@ class MarketDataRouter:
         if not symbol:
             return None
 
+        # [RFC-234 2026-12-31] 美股 OTC 无行情源 (Futu 永久不支持): Futu/TwelveData
+        #   都拿不到日线 → 直接判无, 不请求 (修前 TwelveData 404 +
+        #   "[Router] get_daily_bars ... 所有数据源均失败" 每晚复发)。
+        if is_otc_unsupported(symbol):
+            logger.debug(f"[Router] get_daily_bars {symbol}: 美股 OTC 无行情源 (永久不支持), 跳过")
+            return None
+
         # [RFC-176] 缓存键从 f"{symbol}:{count}" 改为 symbol — 同一条日线被 5 类消费者
         #   以 count=10/25/30/40/50/60 分别请求, 按 count 分键 ⇒ 同一标的每条日线被解析
         #   多次(实测 10-29 21:08 一轮 NCLH 先 60 后 30 各打一次 Futu+TwelveData, 每轮
@@ -344,6 +352,13 @@ class MarketDataRouter:
         """
         # 2026-06-11: 跳过非美股标的，避免无效 API 调用和错误日志
         if not symbol.startswith('US.') or symbol.count('.') > 1:
+            return None
+
+        # [RFC-234 2026-12-31] 美股 OTC 无行情源 (Futu 永久不支持, 非故障):
+        #   不逐个源请求、不记 ERROR (修前: Futu ret=-1 → Finnhub 0 → TwelveData 404
+        #   → "[Router] ... 所有数据源均失败" ERROR → error_alert)。
+        if is_otc_unsupported(symbol):
+            logger.debug(f"[Router] {symbol} 美股 OTC 无行情源 (永久不支持), 跳过")
             return None
 
         errors = []
@@ -480,6 +495,13 @@ class MarketDataRouter:
         failed: List[str] = []
         errors = []
 
+        # [RFC-234 2026-12-31] 美股 OTC 无行情源(永久)提前剔出: 既不打 Futu 批量快照
+        #   (混入即整批 ret=-1), 也不落 Finnhub/TwelveData, 也不进 failed 的 ERROR 日志。
+        _otc_skipped = [s for s in symbols if is_otc_unsupported(s)]
+        if _otc_skipped:
+            logger.debug(f"[Router] 批量跳过美股 OTC 无行情源标的: {_otc_skipped}")
+            symbols = [s for s in symbols if s not in set(_otc_skipped)]
+
         # 0. Futu LV3 批量快照 (一次调用获取所有股票) — 2026-04-17 新增
         if self.futu:
             try:
@@ -537,7 +559,16 @@ class MarketDataRouter:
         # 不再用于个股行情轮询，仅保留 VIX 数据源功能
         
         if failed:
-            logger.error(f"[Router] 以下股票获取报价失败：{failed} | 错误：{'; '.join(errors)}")
+            # [RFC-234] 能力边界不是故障: OTC 无行情源(永久) 只记 WARNING (不触发 error_alert),
+            #   其它标的的失败仍照旧记 ERROR。
+            _otc_failed = [s for s in failed if is_otc_unsupported(s)]
+            _real_failed = [s for s in failed if s not in set(_otc_failed)]
+            if _real_failed:
+                logger.error(
+                    f"[Router] 以下股票获取报价失败：{_real_failed} | 错误：{'; '.join(errors)}")
+            if _otc_failed:
+                logger.warning(
+                    f"[Router] 美股 OTC 无行情源 (永久不支持, 已跳过): {_otc_failed}")
         
         return results
 

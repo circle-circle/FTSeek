@@ -45,6 +45,12 @@ from app.data.kline_error_policy import (
     daily_kline_after,
     daily_kline_before,
 )
+from app.data.listing_exchange import (
+    is_otc_error_message,
+    is_otc_unsupported,
+    note_otc_unsupported,
+    otc_error_ticker,
+)
 
 logger = logging.getLogger("ftseek_us.futu_lv3")
 
@@ -1280,6 +1286,14 @@ class FutuLV3Provider:
         is_option = self._is_option_code(symbol)
         futu_symbol = self._to_futu_symbol(symbol)
 
+        # [RFC-234 2026-12-31] 美股 OTC 无行情源 (Futu 永久不支持, 非故障):
+        #   直接短路 — 不打快照/不落 Finnhub/TwelveData, 也不记 ERROR。
+        #   修前: ret=-1 → Finnhub 价格为 0 → logger.error「所有数据源均失败」→
+        #   error_alert 每晚复发 (12-31 21:00 US.NWSLL 实录)。
+        if not is_option and is_otc_unsupported(symbol):
+            logger.debug(f"[FutuLV3] {symbol} 美股 OTC 无行情源 (永久不支持), 跳过")
+            return None
+
         # 1. Push 缓存检查 (实时推送，延迟 <100ms)
         push_data = self.get_push_quote(symbol)
         if push_data:
@@ -1416,6 +1430,16 @@ class FutuLV3Provider:
                         logger.debug(
                             f"[FutuLV3] {symbol} 快照返回 price=0, 可能非交易时段"
                         )
+                elif ret != 0 and is_otc_error_message(
+                        data if isinstance(data, str) else getattr(data, "msg", None)):
+                    # [RFC-234] Futu 对美股 OTC 永久拒答 — 记永久不可用, 跳过降级源(它们
+                    #   也拿不到可执行价: TwelveData 404 / Finnhub 价格 0), 不记 ERROR。
+                    if note_otc_unsupported(symbol, reason="quote_snapshot"):
+                        logger.warning(
+                            f"[FutuLV3] {symbol} 美股 OTC 无行情源 "
+                            f"(Futu 永久不支持: {data if isinstance(data, str) else getattr(data, 'msg', None)}), "
+                            f"已记永久不可用")
+                    return None
 
             except Exception as e:
                 self._fail_count += 1
@@ -1448,7 +1472,11 @@ class FutuLV3Provider:
             except Exception as e:
                 logger.warning(f"[FutuLV3] Finnhub 降级也失败: {e}")
 
-        logger.error(f"[FutuLV3] ❌ {symbol} 所有数据源均失败")
+        if is_otc_unsupported(symbol):
+            # [RFC-234] 能力边界不是故障: OTC 无行情源(永久) ⇒ WARNING, 不写 ERROR/不触发告警。
+            logger.warning(f"[FutuLV3] {symbol} 美股 OTC 无行情源 (永久不支持), 不记所有数据源均失败")
+        else:
+            logger.error(f"[FutuLV3] ❌ {symbol} 所有数据源均失败")
         return None
 
     def get_full_market_context(self, symbol: str) -> Optional[Dict[str, Any]]:
@@ -1500,6 +1528,14 @@ class FutuLV3Provider:
         """
         results = {}
         missing = []
+
+        # [RFC-234 2026-12-31] 美股 OTC 无行情源(永久): 提前剔出 — 它们混进
+        #   get_market_snapshot 会把**整批**请求一并拒掉 (ret=-1, 8/25 先例), 且降级
+        #   源也拿不到可执行价。剔出后同批主板票恢复正常批量路径。
+        _otc_skipped = [s for s in symbols if is_otc_unsupported(s)]
+        if _otc_skipped:
+            logger.debug(f"[FutuLV3] 批量跳过美股 OTC 无行情源标的: {_otc_skipped}")
+            symbols = [s for s in symbols if s not in set(_otc_skipped)]
 
         # 1. Push 缓存检查 (实时推送)
         for sym in symbols:
@@ -1590,6 +1626,15 @@ class FutuLV3Provider:
                     f"[FutuLV3] 批量快照失败: ret={ret}, msg={getattr(data, 'msg', None)} "
                     f"→ 逐只降级 (防单票毒死整批)"
                 )
+                # [RFC-234] data 可能是报错正文 str (不是带 .msg 的对象): 从中抠出
+                #   "暂不提供美股 OTC 市场行情 XXX" 的 ticker → 记永久不可用, 下一轮
+                #   起被上方 _otc_skipped 过滤, 不再毒化整批 / 不再每日 ERROR。
+                _snap_msg = data if isinstance(data, str) else getattr(data, "msg", None)
+                _bad_tk = otc_error_ticker(_snap_msg)
+                if _bad_tk and note_otc_unsupported(_bad_tk, reason="batch_snapshot"):
+                    logger.warning(
+                        f"[FutuLV3] {_bad_tk} 美股 OTC 无行情源 (Futu 永久不支持: "
+                        f"{_snap_msg}), 已记永久不可用")
 
         except Exception as e:
             self._fail_count += 1
@@ -2191,6 +2236,13 @@ class FutuLV3Provider:
                 return cached
             return None
 
+        # [RFC-234 2026-12-31] 美股 OTC 无行情源 (Futu 永久不支持): 直接用合格缓存/None,
+        #   不再发 request_history_kline (修前每轮 ret=-1 → 2s 退避重试 + 白等 K 线配额
+        #   ~10s; 12-31 21:01 NWSLL 实录 D::US.NWSLL 等待 10.6s 才拿到槽位)。
+        if is_otc_unsupported(symbol):
+            logger.debug(f"[FutuLV3·DailyK] {symbol} 美股 OTC 无行情源 (永久不支持), 跳过")
+            return _acceptable_cache()
+
         # 检查缓存 + 数据新鲜度 (2026-06-27 P0: 缓存里可能有过期数据/2025年bar)
         # [RFC-171] 判据从"24h TTL + 10天宽限"改为相位感知 (daily_cache_acceptable):
         #   盘前/盘中只要含上一交易日已收盘 bar 即命中 (跨进程重启落盘复用);
@@ -2260,6 +2312,17 @@ class FutuLV3Provider:
                 # 第三返回值是 page_req_key，不是错误正文；错误字符串在 data。
                 # 兼容旧fake/其他适配器才回落第三值，避免生产日志永远 msg=None。
                 error_text = data if isinstance(data, str) else _err
+                if is_otc_error_message(error_text):
+                    # [RFC-234 2026-12-31] Futu 对美股 OTC 永久拒答 (非配额/非故障):
+                    #   记永久不可用 → 本轮不 2s 退避重试/不计 strikes, 后续轮直接跳过。
+                    self._daily_quota_after(_quota_token, ret, error_text)
+                    if note_otc_unsupported(symbol, reason="daily_kline"):
+                        logger.warning(
+                            f"[FutuLV3·DailyK] {symbol} 美股 OTC 无行情源 "
+                            f"(Futu 永久不支持: {error_text}), 已记永久不可用")
+                    else:
+                        logger.debug(f"[FutuLV3·DailyK] {symbol} 美股 OTC 无行情源, 跳过")
+                    return _acceptable_cache()
                 quota_logged = classify_kline_error(error_text) == "quota"
                 if quota_logged:
                     logger.warning(

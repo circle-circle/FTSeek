@@ -330,6 +330,15 @@ _PRODUCTION_DATA_SEAMS = (
     #   tests/playbook/test_exit_compensation.py 等 21 例全红 (假失败, 非逻辑回归)。
     ("app.playbook.playbook_service", "_SYMBOL_LOCK_DIR", "path",
      "locks/symbol_orders"),
+    # D0 首日有限修复实臂结算输出；测试不得覆盖真实 canary 报告。
+    ("scripts.d0_first_day_recovery_report", "OUT", "path",
+     "shadow/d0_first_day_recovery_latest.json"),
+    # 2026-12-31 (RFC-234): SEC 交易所注册表 + OTC 无行情源负缓存 — 测试隔离到沙箱,
+    #   既不读生产表 (结果要可复现) 也不写生产 data/sec_cache (硬闸会拦)。
+    ("app.data.listing_exchange", "CACHE_FILE", "path",
+     "sec_cache/company_tickers_exchange.json"),
+    ("app.data.listing_exchange", "UNSUPPORTED_FILE", "path",
+     "sec_cache/otc_unsupported_symbols.json"),
 )
 
 
@@ -373,6 +382,15 @@ def _isolate_production_data_writes(monkeypatch, request, production_data_sandbo
                 _t.parent.mkdir(parents=True, exist_ok=True)
                 return _t
             monkeypatch.setattr(mod, attr, _resolver)
+
+    # [RFC-234] 交易所注册表: 测试默认禁网络刷新 + 清进程内缓存 (沙箱表与生产表隔离后
+    #   mtime 可能相同会导致缓存混用; 清一次最稳)。
+    try:
+        import app.data.listing_exchange as _listing_exchange
+        monkeypatch.setattr(_listing_exchange, "ALLOW_NETWORK_FETCH", False, raising=False)
+        _listing_exchange._reset_for_tests()
+    except Exception:
+        pass
 
     if request.node.get_closest_marker("allow_production_data_write"):
         yield

@@ -333,6 +333,11 @@ class TwelveDataProvider:
 
         try:
             price = float(data.get("close") or data.get("price") or 0)
+            if price <= 0:
+                # [RFC-234 2026-12-31] 与批量路径同口径 (原先只有批量有这条门):
+                #   非正价=无有效报价, 不得落缓存/返回 (否则调用方当有效价用)。
+                logger.debug(f"[TwelveData] {symbol} 报价 price<=0, 拒收")
+                return None
             prev_close = float(data.get("previous_close") or price)
             change_pct = float(data.get("percent_change") or 0) / 100
 

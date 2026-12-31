@@ -1147,6 +1147,53 @@ def _is_13dg_noise(ticker: str, company: str) -> bool:
     return _is_warrant_ticker(ticker, company)
 
 
+# ── [RFC-234 2026-12-31] clue 层交易所过滤 (OTC 剔除) ─────────────────────
+# 病灶 (12-31 21:00 CST 告警复盘): SEC EDGAR 8-K/13D-G 覆盖全部注册公司, 其中
+#   OTC 场外标的占比高 (实测 edgar_8k_recent 100 条里 15 条 OTC; 当轮
+#   corroboration 74 只里 14 只 OTC)。OTC 在 Futu 永久无行情 (ret=-1 "暂不提供美股
+#   OTC 市场行情"), TwelveData 404, Finnhub 价格 0 ⇒ 进 clue → 初筛 → 取价链每一环
+#   都只剩噪声: 12-31 21:00 "批量快照 ret=-1 → 逐只降级"、NWSLL ERROR×2 (error_alert
+#   推送)、日K 白等 10.6s 配额槽。
+# 只读实测 (近 486 条 scan 记录, 2026-07-14~12-31): OTC 从未 tradeable (PASS 0 /
+#   context_only 3 / unknown 169), surfaced 9 次全是 prescreen 上线前旧样本或 UNKNOWN
+#   ⇒ 在 source 处删掉, 不误伤任何真实候选 (根因删除, 优于下游补门)。
+# 判据: SEC 官方 company_tickers_exchange.json exchange == "OTC" (单一真源, 见
+#   app/data/listing_exchange.py)。查不到 exchange (表缺失/新票) ⇒ fail-open 保留。
+# 回滚: universe_expansion.clue_exchange_filter=false (键在 unified_config.yaml)。
+def _clue_exchange_filter_enabled() -> bool:
+    return bool(_cfg("universe_expansion.clue_exchange_filter", True))
+
+
+def _is_otc_symbol(ticker: Any) -> bool:
+    """True = 该 ticker 在场外市场 (OTC) 上市 (Futu 无行情, 结构性不可交易)。
+
+    查不到/表不可用 ⇒ False (fail-open: 绝不把"查不到"当"不可交易")。
+    """
+    try:
+        from app.data.listing_exchange import is_otc_ticker
+        return bool(is_otc_ticker(ticker))
+    except Exception:
+        return False
+
+
+def _filter_otc_unlisted(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """[RFC-234] 剔除 OTC 标的的 8-K/13DG clue 行 (不修改入参)。配置可关 (回滚)。"""
+    if not _clue_exchange_filter_enabled():
+        return rows
+    kept: List[Dict[str, Any]] = []
+    dropped: List[str] = []
+    for row in rows or []:
+        tk = str(row.get("ticker") or "") if isinstance(row, dict) else ""
+        if _is_otc_symbol(tk):
+            dropped.append(tk)
+        else:
+            kept.append(row)
+    if dropped:
+        print(f"  [clue] 剔除 OTC(场外/无行情)标的 {len(dropped)} 只: "
+              + ", ".join(dropped)[:200])
+    return kept
+
+
 # ── [U11 2026-08-26] 开盘确认门 (两段式: 盘前假设→开盘+10min代码裁决) ──
 # 设计: 21:10 CST scan 生成假设 (照旧, DA供料不断); 开盘+10min (EDT=21:40 / EST=22:40
 #   CST, 双季 cron 双挂) 用真实盘中价做 price-in 裁决。用户 8/25 裁"信息是否已被价格
@@ -2217,6 +2264,15 @@ def _prescreen_input_symbols(symbols, *, router=None, now=None, policy=None,
                  "price": scr.get("price"),
                  "screening_atr_ratio": scr.get("screening_atr_ratio"),
                  "atr_reason": scr.get("atr_reason")}
+        # [RFC-234 2026-12-31] 美股 OTC 无行情源 (Futu 永久不支持) ⇒ 结构性不可交易,
+        #   直接判 context_only (REJECT)。修前落 UNKNOWN (缺价/缺ATR) ⇒ 仍可被 LLM
+        #   surfaced: 12-31 GNVR (OTC, $0.13) 预筛 UNKNOWN 仍被 LONG conf=0.50 提名。
+        #   口径不变: 材料照旧保留 (context_only 可作产业链推导), 只是不得当直接候选。
+        if bare and _is_otc_symbol(bare):
+            status = "REJECT"
+            entry["status"] = "REJECT"
+            if "otc_unlisted" not in entry["reasons"]:
+                entry["reasons"].append("otc_unlisted")
         summary["checked"] += 1
         if status == "PASS":
             summary["tradeable"].append(bare)
@@ -2454,6 +2510,9 @@ def _build_clue_brief(manual_clue: str = "") -> str:
                 "universe_expansion.news_lookback_hours", 24)))
             # [UE-A3 2026-08-29] ETF/权证/商品信托例行文件剔除 (先过滤再取15, 不足不补凑)
             _8k = _filter_8k_noise(_8k)
+            # [RFC-234 2026-12-31] OTC(场外/无行情) 剔除 — Futu 永久不支持, 混入只产
+            #   ERROR 告警 + 白烧配额 (见 _filter_otc_unlisted 注释)
+            _8k = _filter_otc_unlisted(_8k)
             _8k_lines = [_sec_8k_clue_fact(r, reaction_ctx=reaction_ctx)
                          for r in _8k[:15]]
             hard += _8k_lines
@@ -2472,6 +2531,8 @@ def _build_clue_brief(manual_clue: str = "") -> str:
             # [UE-A3 2026-08-29] 权证/优先股举牌剔除 (对普通股发现无事件意义)
             _dg = [r for r in _dg
                    if not _is_13dg_noise(r.get("ticker", ""), r.get("company", ""))]
+            # [RFC-234 2026-12-31] OTC(场外/无行情) 剔除 (同 8-K 侧)
+            _dg = _filter_otc_unlisted(_dg)
             _dg_lines = [_sec_13dg_clue_fact(r, reaction_ctx=reaction_ctx)
                          for r in _dg[:10]]
             hard += _dg_lines
