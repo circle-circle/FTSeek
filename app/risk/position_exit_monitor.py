@@ -1047,10 +1047,12 @@ class ExitMonitor:
         # 避免跨策略双写入者误平其他策略仓位。
         try:
             from app.core.config_container import get_config
+            # RFC-236: 默认对齐 yaml SSOT true (原 False fail-open: 配置读取失败时
+            #   静默放宽 owner 校验)。
             _strict_owner = bool(get_config().get_dotted(
-                "risk.strategy_enforcement.strict_owner_validation", False))
+                "risk.strategy_enforcement.strict_owner_validation", True))
         except Exception:
-            _strict_owner = False
+            _strict_owner = True
 
         # 2026-08-22 audit: 循环外预载 playbook 未平仓集合 (原逐仓一连接 = N+1)
         # DEB-20260903 #107: 加 try/except 防护, 防止导入/加载异常导致整个退出监控崩溃

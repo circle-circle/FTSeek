@@ -138,6 +138,9 @@ def test_scheduler_same_content_skips_and_changed_content_is_correction(tmp_path
     hub = _Hub()
     monkeypatch.setattr(triggers, "datetime", _Datetime)
     monkeypatch.setattr(triggers, "_DAILY_REVIEW_PUSH_STATE", tmp_path / "daily.json")
+    # RFC-236: 订正版限流有独立用例; 本用例只钉版本/回执语义, 冷却置 0 保持原时序
+    from datetime import timedelta as _td
+    monkeypatch.setattr(triggers, "_REVIEW_CORRECTION_COOLDOWN", _td(0))
     monkeypatch.setattr(triggers, "_check_recommendation_accuracy", lambda _s: None)
     monkeypatch.setattr("app.review.daily_review.DailyReviewGenerator", _Generator)
     monkeypatch.setattr("app.push.get_push_hub", lambda: hub)
@@ -305,6 +308,9 @@ def test_scheduler_receipt_write_failure_does_not_repush_in_process(tmp_path, mo
     hub = _Hub()
     monkeypatch.setattr(triggers, "datetime", _Datetime)
     monkeypatch.setattr(triggers, "_DAILY_REVIEW_PUSH_STATE", tmp_path / "daily.json")
+    # RFC-236: 订正版限流有独立用例; 本用例只钉版本/回执语义, 冷却置 0 保持原时序
+    from datetime import timedelta as _td
+    monkeypatch.setattr(triggers, "_REVIEW_CORRECTION_COOLDOWN", _td(0))
     monkeypatch.setattr(triggers, "_check_recommendation_accuracy", lambda _s: None)
     monkeypatch.setattr("app.review.daily_review.DailyReviewGenerator", _Generator)
     monkeypatch.setattr("app.push.get_push_hub", lambda: hub)

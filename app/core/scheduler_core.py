@@ -558,10 +558,12 @@ class TradingScheduler:
         #   只打日志, immediate_scan enabled=false 配置级死亡全史零触发), 采集能力被
         #   UE 自有 finnhub 链 (llm_universe_scan clue_finnhub_news) 覆盖 → 默认关停.
         #   保留 app.news_v2.models (UE 引用 UnifiedNewsItemV2 数据模型). 改 true 复活.
-        _nv2_retired = False
+        # RFC-236: 默认值对齐 yaml SSOT (news_v2.enabled=false, DEB-20260731 C2 退役);
+        # 原 default=True + 异常保留 False ⇒ 配置读取失败会尝试复活已退役管线。
+        _nv2_retired = True
         try:
             from app.core.config import get_config as _gc_nv2
-            _nv2_retired = not bool(_gc_nv2().get_dotted("news_v2.enabled", True))
+            _nv2_retired = not bool(_gc_nv2().get_dotted("news_v2.enabled", False))
         except Exception:
             logger.warning("news v2 config read failed", exc_info=True)
         try:

@@ -1356,77 +1356,29 @@ class DailyReviewGenerator:
         }
     
     def _get_capital_state(self, date: str) -> Dict:
-        """资金状态 (从 ftseek_us.db capital_state)"""
+        """资金状态 — as-of ET 交易日**收盘快照** (源=capital_state_history, RFC-236)。
+
+        原实现读 `capital_state`（自 2026-06-21 起是 1 行/env 的当前态 UPSERT）并
+        `ORDER BY last_update DESC LIMIT 10` 当时间序列用：当日匹配到的是生成时刻的
+        实时值（盘后漂移），历史日期则 as-of 回退永不命中 → 恒返回 unavailable。
+        现统一走 app.review.capital_snapshots.latest_close_snapshot_on_or_before:
+        优先当日收盘快照，缺失时回溯 lookback 窗口内最近一个交易日收盘快照。
+        """
         try:
-            # DEB-20260903 #130: last_update 为 CST 裸时间戳 (capital_safety.py:174 datetime.now()),
-            # 服务器 CST 下美股盘中 12:00-16:00 ET 对应 CST 次日 00:00-04:00 →
-            # date(last_update)=ET交易日 系统性不匹配. 改为取最近 N 条后 Python 侧 CST→ET 转换匹配
-            rows = self._query(
-                "SELECT initial_capital, current_equity, peak_equity, cash, "
-                "buying_power, drawdown_pct, max_drawdown_pct, water_level, last_update "
-                "FROM capital_state ORDER BY last_update DESC LIMIT 10",
-                ()
-            )
-            rows = list(rows or [])
-            from datetime import timezone as _tz, timedelta as _td
-            from app.utils.timezone import ET as _ET
-            _cst = _tz(_td(hours=8))
-
-            def _et_date(_row):
-                _dt = datetime.fromisoformat(str(_row.get('last_update', '')).replace('Z', ''))
-                if _dt.tzinfo is None:
-                    _dt = _dt.replace(tzinfo=_cst)  # CST 裸时间戳
-                return _dt.astimezone(_ET).strftime("%Y-%m-%d")
-
-            _matched = None
-            if rows:
-                for _r in rows:
-                    try:
-                        if _et_date(_r) == date:
-                            _matched = _r
-                            break
-                    except Exception as _e:
-                        logger.debug(f"[DailyReview] 快照行时间戳解析失败, 跳过: {_e}")
-                        continue
-            # DEB-20260904 #210: 未匹配到当日时原静默回退 rows[:1](最新快照) —
-            # 历史日期复盘会把"今天"的回撤/水位当该日状态 → 风控维度/评分失真。
-            # 改为 as-of 口径: 取 ET 日 <= 复盘日 的最新快照; 一个都没有则记 warning
-            # 并标记维度不可用 (不带 drawdown_pct 键 → 下游按"数据不可用"处理),
-            # 不再静默挪用最新快照。
-            if _matched is None:
-                _cst_cutoff = (datetime.strptime(date, "%Y-%m-%d") + _td(days=1)
-                               ).strftime("%Y-%m-%dT13:00:00")  # 超集上限: ET D 23:59:59 ≤ CST D+1 12:59:59 (EST), 下方 _et_date <= date 精确过滤
-                _older = self._query(
-                    "SELECT initial_capital, current_equity, peak_equity, cash, "
-                    "buying_power, drawdown_pct, max_drawdown_pct, water_level, last_update "
-                    "FROM capital_state WHERE last_update <= ? "
-                    "ORDER BY last_update DESC LIMIT 10",
-                    (_cst_cutoff,)
-                )
-                for _r in (_older or []):
-                    try:
-                        if _et_date(_r) <= date:
-                            _matched = _r
-                            break
-                    except Exception as _e:
-                        logger.debug(f"[DailyReview] 快照行时间戳解析失败, 跳过: {_e}")
-                        continue
-            if _matched is None:
+            from app.review.capital_snapshots import latest_close_snapshot_on_or_before
+            snap = latest_close_snapshot_on_or_before(self._query, date, lookback_days=21)
+            if snap is None:
                 logger.warning(f"[DailyReview] {date} 无 as-of 资金快照, 风控维度标记不可用")
                 return {'note': f'No capital state as-of {date}',
                         'data_available': False, 'unavailable': True}
-            rows = [_matched]
-            if rows:
-                r = rows[0]
-                return {
-                    'current_equity': round(r.get('current_equity', 0), 0),
-                    'cash': round(r.get('cash', 0), 0),
-                    'buying_power': round(r.get('buying_power', 0), 0),
-                    'drawdown_pct': round(r.get('drawdown_pct', 0) * 100, 2),
-                    'max_drawdown_pct': round(r.get('max_drawdown_pct', 0) * 100, 2),
-                    'water_level': r.get('water_level', 'unknown'),
-                }
-            return {'note': 'No capital state for this date'}
+            return {
+                'current_equity': round(snap.get('current_equity', 0) or 0, 0),
+                'cash': round(snap.get('cash', 0) or 0, 0),
+                'buying_power': round(snap.get('buying_power', 0) or 0, 0),
+                'drawdown_pct': round((snap.get('drawdown_pct', 0) or 0) * 100, 2),
+                'max_drawdown_pct': round((snap.get('max_drawdown_pct', 0) or 0) * 100, 2),
+                'water_level': snap.get('water_level', 'unknown'),
+            }
         except Exception as e:
             return {'error': str(e)}
     

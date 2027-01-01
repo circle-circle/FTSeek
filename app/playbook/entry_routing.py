@@ -159,20 +159,23 @@ def chase_cap_anchor_headroom_pct(direction: str, generated_anchor, cap) -> Opti
 
 
 def chase_cap_enforce_enabled(cfg: Optional[Dict[str, Any]] = None) -> bool:
-    """chase_cap enforce 开关 (默认 false)。每轮读取 → 改 yaml 热重载即回滚。
+    """chase_cap enforce 开关 (默认 True — 与 yaml SSOT 对齐, 2027-01-01 RFC-236)。
+    每轮读取 → 改 yaml 热重载即回滚。
 
     [P0-A 2026-09-04, REVIEW-20260904 用户裁"按建议执行"] 违例从 record-only
     遥测升级为终态跳过; 同批 UE 指令补 chase_cap_price 字段 (此前 UE 通道
     无禁追线, 9/4 USAR 盘前追价 +2.16% 入场 8 分钟 SL_INITIAL -$158)。
+    RFC-236: 默认值原为 False (fail-open) 与 yaml true 矛盾 — 配置读取失败时
+    会静默丢掉保护门; 对齐为 True (配置真源缺失时保护门保持开启)。
     """
     if isinstance(cfg, dict) and "chase_cap_enforce_enabled" in cfg:
-        return bool(cfg.get("chase_cap_enforce_enabled", False))
+        return bool(cfg.get("chase_cap_enforce_enabled", True))
     try:
         from app.core.config_container import get_config
         return bool(get_config().get_dotted(
-            "playbook.chase_cap_enforce_enabled", False))
+            "playbook.chase_cap_enforce_enabled", True))
     except Exception:
-        return False
+        return True
 
 
 def resolve_route(raw_instruction_json: Any, direction: str,

@@ -1,6 +1,5 @@
 COST_MODEL:
   assumed_holding_days: 5.0
-  commission_per_share: 0.0
   default_adv_shares: 5000000
   default_borrow_rate: 0.02
   default_option_spread_bps: 80.0
@@ -3813,8 +3812,7 @@ futu_channels:
   # get_option_underlying_his_volatility (股票级 IV+HV 250日序列, 无需期权合约).
   # 目的: 影子攒样验证 IV/HV 在已落地 atr_pct vol_buckets 上有无桶内残存效应
   # (前瞻波动率补后视). 仅 AFTER_HOURS 每日1次, 按 (symbol, time) 去重防轮询放大.
-  # 独立回滚: iv_collect_enabled=false + 重启.
-  iv_collect_enabled: false
+  # (退役状态与停采理由见本节上方 2026-10-23 块; 键只定义一次, YAML 重复键会被后写静默覆盖)
   # 2026-09-21 停采: 判据结论=三个波动桶均无桶内残存效应 (medium 差 +$35.7 但日聚类 t=2.03 /
   #   MDE±52 不可分辨; high 无效应) ⇒ 就已注册的假设而言**无效**。32K 行数据保留不删。
   #   登记状态仍为 OBSERVING (终态留给 10/21 重看裁决), 但采集已停 ⇒ 状态不会自己前进。

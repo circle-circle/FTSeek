@@ -64,6 +64,8 @@ def _daily_review_mark_sent(report_date: str, content_sha256: str = None,
 
     previous = _daily_review_receipt(report_date)
     previous_sha256 = previous.get("content_sha256")
+    is_correction = bool(
+        content_sha256 and previous_sha256 and previous_sha256 != content_sha256)
     atomic_write_json(_DAILY_REVIEW_PUSH_STATE, {
         "report_date": report_date,
         "pushed_at": datetime.now(ET).isoformat(timespec="seconds"),
@@ -75,6 +77,8 @@ def _daily_review_mark_sent(report_date: str, content_sha256: str = None,
             if content_sha256 and previous_sha256 and previous_sha256 != content_sha256
             else None
         ),
+        "correction_count": int(previous.get("correction_count") or 0)
+        + (1 if is_correction else 0),
         "legacy_receipt_adopted": bool(previous and not previous_sha256 and content_sha256),
     })
 
@@ -126,17 +130,25 @@ def _weekly_review_mark_sent(week_end: str, content_sha256: str = None) -> None:
         logger.warning("[周报] 跨重启幂等状态写入失败（下轮可能重推）", exc_info=True)
 
 
-# 周报订正版限流 (2027-01-01 推送治理, RFC-235): 根因修复是资金曲线改收盘快照
-#   (weekly_review._get_weekly_capital_curve), 这里是第二道闸 —— 即使别的字段再抖动,
-#   同一 week_end 最多 3 次订正且两次间隔 ≥30 分钟; 超限只告警不推送, 防「每 tick 一条
-#   订正版」刷屏。首次投递不受限 (退避只约束 correction)。
-_WEEKLY_REVIEW_MAX_CORRECTIONS = 3
-_WEEKLY_REVIEW_CORRECTION_COOLDOWN = timedelta(minutes=30)
+# 报告订正版限流 (RFC-235 周报 / RFC-236 推广到日报·月报): 根因修复是正文只放
+#   已冻结的真值, 这里是第二道闸 —— 同一报告期最多 3 次订正且两次间隔 ≥30 分钟;
+#   超限只告警不推送, 防「每 tick 一条订正版」刷屏。首次投递不受限。
+_REVIEW_MAX_CORRECTIONS = 3
+_REVIEW_CORRECTION_COOLDOWN = timedelta(minutes=30)
+# 兼容既有引用/测试 (RFC-235 周报命名)
+_WEEKLY_REVIEW_MAX_CORRECTIONS = _REVIEW_MAX_CORRECTIONS
+_WEEKLY_REVIEW_CORRECTION_COOLDOWN = _REVIEW_CORRECTION_COOLDOWN
 
 
-def _weekly_review_correction_block_reason(receipt: dict, now: datetime = None):
-    """订正版是否被限流: None=允许, "cap"=次数用尽(本周不再推), "cooldown"=冷却中(稍后重试)。"""
-    if int(receipt.get("correction_count") or 0) >= _WEEKLY_REVIEW_MAX_CORRECTIONS:
+def _review_correction_block_reason(receipt: dict, now: datetime = None,
+                                    max_corrections: int = None,
+                                    cooldown: timedelta = None):
+    """订正版限流判定: None=允许, "cap"=次数用尽(本期不再推), "cooldown"=冷却中(稍后重试)."""
+    if max_corrections is None:
+        max_corrections = _REVIEW_MAX_CORRECTIONS
+    if cooldown is None:
+        cooldown = _REVIEW_CORRECTION_COOLDOWN
+    if int(receipt.get("correction_count") or 0) >= max_corrections:
         return "cap"
     pushed_at = receipt.get("pushed_at")
     if not pushed_at:
@@ -150,9 +162,17 @@ def _weekly_review_correction_block_reason(receipt: dict, now: datetime = None):
             last = ET.localize(last)
         except Exception:
             return None
-    if (now or datetime.now(ET)) - last < _WEEKLY_REVIEW_CORRECTION_COOLDOWN:
+    if (now or datetime.now(ET)) - last < cooldown:
         return "cooldown"
     return None
+
+
+def _weekly_review_correction_block_reason(receipt: dict, now: datetime = None):
+    """周报订正版限流 (RFC-235); 常量保留独立名以兼容既有调用/测试。"""
+    return _review_correction_block_reason(
+        receipt, now=now,
+        max_corrections=_WEEKLY_REVIEW_MAX_CORRECTIONS,
+        cooldown=_WEEKLY_REVIEW_CORRECTION_COOLDOWN)
 
 
 # Task #30 系统性问题周度归纳 kill switch (2026-09-03, DEB-20260903-trade-attribution-
@@ -534,6 +554,22 @@ def check_daily_review(scheduler: 'TradingScheduler'):
                         logger.error("[日报] 同序快照内容冲突，停止自动投递: %s", content_sha256[:12])
                         return
                     _done = _daily_review_already_sent(_report_date, content_sha256)
+                    if not _done and previous_sha256 and previous_sha256 != content_sha256:
+                        _block = _review_correction_block_reason(previous_receipt)
+                        if _block == "cap":
+                            scheduler._last_review_date = now_et.date()
+                            scheduler._last_review_content_sha256 = content_sha256
+                            logger.warning(
+                                "[日报] 订正版已达上限 %d 次/日，内容再变不再推送：%s / %s (已推 %s)",
+                                _REVIEW_MAX_CORRECTIONS, _report_date,
+                                content_sha256[:12], previous_sha256[:12])
+                            return
+                        if _block == "cooldown":
+                            logger.info(
+                                "[日报] 订正版冷却中(间隔≥%d分钟)，暂缓推送：%s / %s",
+                                int(_REVIEW_CORRECTION_COOLDOWN.total_seconds() // 60),
+                                _report_date, content_sha256[:12])
+                            return
                     if not _done:
                         pushed = _push_review_text(
                             scheduler, review_text, "日报",
@@ -1037,6 +1073,8 @@ def _monthly_review_mark_sent(review_key: str, content_sha256: str) -> None:
     from app.utils.atomic_write import atomic_write_json
     previous = _monthly_review_receipt(review_key)
     previous_sha256 = previous.get("content_sha256")
+    is_correction = bool(
+        previous_sha256 and previous_sha256 != content_sha256)
     atomic_write_json(_MONTHLY_REVIEW_PUSH_STATE, {
         "review_key": review_key,
         "pushed_at": datetime.now(ET).isoformat(timespec="seconds"),
@@ -1044,6 +1082,8 @@ def _monthly_review_mark_sent(review_key: str, content_sha256: str) -> None:
         "content_sha256": content_sha256,
         "supersedes_sha256": (
             previous_sha256 if previous_sha256 and previous_sha256 != content_sha256 else None),
+        "correction_count": int(previous.get("correction_count") or 0)
+        + (1 if is_correction else 0),
         "legacy_receipt_adopted": bool(previous and not previous_sha256),
     })
 
@@ -1088,6 +1128,22 @@ def check_monthly_review(scheduler: 'TradingScheduler'):
                 if previous_sha256 is None:
                     _monthly_review_mark_sent(review_key, content_sha256)
                 return
+            if previous_sha256 and previous_sha256 != content_sha256:
+                _block = _review_correction_block_reason(previous_receipt)
+                if _block == "cap":
+                    scheduler._last_monthly_review = review_key
+                    scheduler._last_monthly_review_content_sha256 = content_sha256
+                    logger.warning(
+                        "[月报] 订正版已达上限 %d 次/期，内容再变不再推送：%s年%s月 / %s (已推 %s)",
+                        _REVIEW_MAX_CORRECTIONS, year, month,
+                        content_sha256[:12], previous_sha256[:12])
+                    return
+                if _block == "cooldown":
+                    logger.info(
+                        "[月报] 订正版冷却中(间隔≥%d分钟)，暂缓推送：%s年%s月 / %s",
+                        int(_REVIEW_CORRECTION_COOLDOWN.total_seconds() // 60),
+                        year, month, content_sha256[:12])
+                    return
             pushed = _push_review_text(
                 scheduler, review_text, "月报", content_sha256=content_sha256,
                 supersedes_sha256=(previous_sha256 if previous_sha256 != content_sha256 else None))

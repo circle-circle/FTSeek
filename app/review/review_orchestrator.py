@@ -581,38 +581,22 @@ class RichContextBuilder:
         return result
     
     def _build_capital_trajectory(self, date: str) -> List[Dict]:
-        """构建资金轨迹 (最近 14 次记录, 截至复盘日)"""
-        # DEB-20260904 #216: 按复盘日截断 — 原 ORDER BY last_update DESC LIMIT 14 无日期
-        # 过滤, 历史复盘引入该日之后的资金状态 (前视)。last_update 为 CST 裸时间戳
-        # (同 #130): SQL 侧用 CST 截止取超集 (ET D 23:59:59 ≤ CST D+1 13:00),
-        # Python 侧再按 ET 日精确过滤。
-        from datetime import timezone as _tz, timedelta as _td
-        from app.utils.timezone import ET as _ET
-        _cst = _tz(_td(hours=8))
-        _cst_cutoff = (datetime.strptime(date, "%Y-%m-%d") + _td(days=1)
-                       ).strftime("%Y-%m-%dT13:00:00")
-        capital = self._query(
-            "SELECT current_equity, peak_equity, drawdown_pct, water_level, "
-            "cash, market_value, last_update "
-            "FROM capital_state WHERE last_update <= ? "
-            "ORDER BY last_update DESC LIMIT 100",
-            (_cst_cutoff,)
-        )
-        kept = []
-        for _r in capital:
-            try:
-                _dt = datetime.fromisoformat(str(_r.get('last_update', '')).replace('Z', ''))
-                if _dt.tzinfo is None:
-                    _dt = _dt.replace(tzinfo=_cst)  # CST 裸时间戳
-                if _dt.astimezone(_ET).strftime("%Y-%m-%d") > date:
-                    continue  # CST 截止超集中落入复盘日之后的行
-            except Exception as _e:
-                logger.debug(f"[RichContext] 资金轨迹行时间戳解析失败, 跳过: {_e}")
-                continue
-            kept.append(_r)
-            if len(kept) >= 14:
-                break
-        return list(reversed(kept))  # 旧→新
+        """资金轨迹: 截至复盘日的最近 14 个 ET 交易日**收盘快照** (RFC-236)。
+
+        原实现把 `capital_state`（自 2026-06-21 起 1 行/env 的当前态 UPSERT）当时间
+        序列读 `LIMIT 100` → 当日恒 1 个点、历史日恒 0 个点（实测 2026-12-30 → []）。
+        改走 app.review.capital_snapshots.close_snapshots (源=capital_state_history)。
+        """
+        from app.review.capital_snapshots import close_snapshots
+        from datetime import datetime as _dt, timedelta as _td
+        try:
+            end = _dt.strptime(str(date), "%Y-%m-%d").date()
+        except (TypeError, ValueError):
+            return []
+        # 14 个 ET 交易日 ≈ 20 个自然日; 取 30 日窗留足假日/停市余量, 再截最近 14 条。
+        start = end - _td(days=29)
+        rows = close_snapshots(self._query, start.isoformat(), end.isoformat())
+        return list(rows[-14:])
 
 
 # =====================================================================

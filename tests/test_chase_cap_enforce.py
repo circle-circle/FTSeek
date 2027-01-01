@@ -7,7 +7,7 @@
 本批锁住四件事:
   1. chase_cap_violated 纯函数: 方向感知 (BUY 越上沿 / SELL_SHORT 破下沿),
      缺 cap/坏值/非正价一律不判 (与无 cap 指令现状行为一致);
-  2. chase_cap_enforce_enabled 开关: 默认 False, dict 注入与 PlaybookConfig
+  2. chase_cap_enforce_enabled 开关: 默认 True (RFC-236 对齐 yaml), dict 注入与 PlaybookConfig
      对象 (非 dict) 两路行为正确 (2026-09-01 entry_routing 同型 bug 教训);
   3. UE inject 产出的指令自带 chase_cap_price = 入场带顺势沿
      (LONG=entry_high / SHORT=entry_low), 且 parse_raw_semantics 能读回
@@ -82,7 +82,7 @@ class TestChaseCapViolated:
 
 
 class TestEnforceSwitch:
-    """开关读取纪律: 默认 False; dict 注入优先; 非 dict (PlaybookConfig) 不炸。"""
+    """开关读取纪律: 默认 True (RFC-236 对齐 yaml); dict 注入优先; 非 dict (PlaybookConfig) 不炸。"""
 
     def test_dict_injection(self):
         assert chase_cap_enforce_enabled({"chase_cap_enforce_enabled": True}) is True
@@ -247,8 +247,9 @@ class TestPipelineEnforceContract:
 
     def test_enforce_reads_switch_hot(self):
         # get_dotted 热读取在 entry_routing.chase_cap_enforce_enabled (每轮读 → 热回滚)
+        # RFC-236: 降级默认值对齐 yaml SSOT (True, fail-closed), 不再允许 False 默认。
         er = _src(_SRC_ER)
-        assert '"playbook.chase_cap_enforce_enabled", False' in er
+        assert '"playbook.chase_cap_enforce_enabled", True' in er
         # pipeline 每轮经该函数取开关 (不缓存)
         assert "_cc_enforce = _cc_enforce_f()" in self.s
 
