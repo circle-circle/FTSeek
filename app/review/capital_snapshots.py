@@ -36,7 +36,7 @@ def _holiday_hooks():
         )
         return get_holiday_calendar().is_us_holiday, get_us_close_minutes_et
     except Exception as e:  # pragma: no cover - 依赖缺失时兜底
-        logger.warning(f"[capital_snapshots] 交易日历不可用，按周一至周五 16:00 兜底: {e}")
+        logger.warning(f"[capital_snapshots] 交易日历不可用，按周一至周五 16:00 兜底: {e}", exc_info=True)
         return (lambda _d: False), None
 
 
