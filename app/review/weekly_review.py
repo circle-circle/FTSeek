@@ -224,36 +224,92 @@ class WeeklyReviewGenerator:
             'note': '拒绝趋势已退役: rejections.db 停写于 2026-06-29 (playbook 路径不落拒绝)。',
         }
     
-    def _get_weekly_capital_curve(self, week_start: str, week_end: str) -> Dict:
-        """资金周曲线"""
+    # 周报资金曲线快照口径 (2027-01-01 推送治理, RFC-235):
+    #   · 只读 capital_state_history (时间序列), 不读 capital_state —— 后者是当前态单行
+    #     UPSERT (capital_safety._save_state), 区间查询恒返回 1 行 → 期初=期末=最新净值
+    #     (快照变动恒 $0), 且净值每 tick 被覆盖 → 周报正文 hash 每 tick 变 → 每 5 分钟
+    #     一条【订正版】。
+    #   · 每个 ET 交易日取「收盘时刻」快照: 收盘回写在 16:00:10~16:00:26 ET 才落盘, 下一
+    #     tick 已在 ~5 分钟后且价格转入盘后漂移 → 容差 2 分钟内的最后一条既覆盖收盘回写
+    #     又不吃盘后价; 收盘后冻结 ⇒ 期初/期末为真值且内容版本稳定。
+    #   · 日界/收盘时刻走 ET 交易日历 (含半日市 13:00 / 假日剔除), 不用 CST date() 切日。
+    _CLOSE_SNAPSHOT_GRACE = timedelta(minutes=2)
+
+    def _weekly_close_snapshots(self, week_start: str, week_end: str) -> List[Dict]:
+        """窗口内每个 ET 交易日「收盘快照」, 按日升序; 无数据的交易日跳过。"""
+        from app.utils.timezone import to_cst
         try:
-            rows = self._query(
-                "SELECT date(last_update) as day, current_equity, cash, drawdown_pct, water_level "
-                "FROM capital_state WHERE date(last_update) >= ? AND date(last_update) <= ? "
-                "ORDER BY last_update DESC",
-                (week_start, week_end)
+            from app.utils.holiday_calendar import (
+                get_holiday_calendar, get_us_close_minutes_et,
             )
-            
-            # 去重 (每天取最新)
-            seen = set()
-            unique = []
-            for r in rows:
-                day = r.get('day')
-                if day and day not in seen:
-                    seen.add(day)
-                    unique.append(r)
-            unique.reverse()  # 按时间正序
-            
+            is_holiday = get_holiday_calendar().is_us_holiday
+        except Exception as e:
+            logger.warning(f"[weekly_review] 交易日历不可用，按周一至周五 16:00 兜底: {e}")
+            is_holiday = lambda _d: False
+            get_us_close_minutes_et = None
+
+        try:
+            day = datetime.strptime(week_start, '%Y-%m-%d').date()
+            end_day = datetime.strptime(week_end, '%Y-%m-%d').date()
+        except (TypeError, ValueError):
+            return []
+
+        points = []
+        while day <= end_day:
+            if day.weekday() < 5 and not is_holiday(day):
+                close_minutes = 16 * 60
+                if get_us_close_minutes_et is not None:
+                    try:
+                        candidate = int(get_us_close_minutes_et(day))
+                        if 0 < candidate <= 24 * 60:
+                            close_minutes = candidate
+                    except Exception:
+                        pass
+                day_open_et = datetime.combine(day, datetime.min.time())
+                # snapshot_time 以 CST naive ISO 落库; to_cst(naive)=按 ET 解释后换算 CST。
+                # 下界整秒含 (>=)；上界补 .999999 让「恰好 close+容差」的当秒快照也算入。
+                start_cst = to_cst(day_open_et).strftime('%Y-%m-%dT%H:%M:%S')
+                cutoff_cst = to_cst(
+                    day_open_et + timedelta(minutes=close_minutes)
+                    + self._CLOSE_SNAPSHOT_GRACE
+                ).strftime('%Y-%m-%dT%H:%M:%S') + '.999999'
+                rows = self._query(
+                    "SELECT current_equity, cash, drawdown_pct, water_level "
+                    "FROM capital_state_history "
+                    "WHERE snapshot_time >= ? AND snapshot_time <= ? "
+                    "ORDER BY snapshot_time DESC, id DESC LIMIT 1",
+                    (start_cst, cutoff_cst),
+                )
+                if rows:
+                    r = rows[0]
+                    equity = r.get('current_equity') or 0
+                    dd = r.get('drawdown_pct') or 0
+                    points.append({
+                        'day': day.isoformat(),
+                        'current_equity': equity,
+                        'cash': r.get('cash') or 0,
+                        'drawdown_pct': dd,
+                    })
+            day += timedelta(days=1)
+        return points
+
+    def _get_weekly_capital_curve(self, week_start: str, week_end: str) -> Dict:
+        """资金周曲线 (每 ET 交易日收盘快照, 源=capital_state_history)"""
+        try:
+            unique = self._weekly_close_snapshots(week_start, week_end)
+
             if not unique:
                 return {'note': 'No capital state for this week'}
-            
+
             start_equity = unique[0].get('current_equity', 0)
             end_equity = unique[-1].get('current_equity', 0)
             weekly_pnl = end_equity - start_equity
             weekly_return = weekly_pnl / start_equity if start_equity else 0
-            
-            max_dd = max([r.get('drawdown_pct', 0) or 0 for r in unique], default=0)
-            
+
+            # drawdown_pct 为负值 (equity/peak-1): 最大回撤 = 最负的一条。
+            #   原 max() 在负值域取到的是「最浅」回撤 (标着最大实则最小), 同批修正。
+            max_dd = min([r.get('drawdown_pct', 0) or 0 for r in unique], default=0)
+
             return {
                 'start_equity': round(start_equity, 0),
                 'end_equity': round(end_equity, 0),

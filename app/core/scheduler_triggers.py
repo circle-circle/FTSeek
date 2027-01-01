@@ -104,6 +104,8 @@ def _weekly_review_mark_sent(week_end: str, content_sha256: str = None) -> None:
     try:
         previous = _weekly_review_receipt(week_end)
         previous_sha256 = previous.get("content_sha256")
+        is_correction = bool(
+            content_sha256 and previous_sha256 and previous_sha256 != content_sha256)
         path = Path(_WEEKLY_REVIEW_PUSH_STATE)
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps({
@@ -115,11 +117,42 @@ def _weekly_review_mark_sent(week_end: str, content_sha256: str = None) -> None:
                 if content_sha256 and previous_sha256 and previous_sha256 != content_sha256
                 else None
             ),
+            "correction_count": int(previous.get("correction_count") or 0)
+            + (1 if is_correction else 0),
             "legacy_receipt_adopted": bool(previous and not previous_sha256 and content_sha256),
         }, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, path)
     except Exception:
         logger.warning("[周报] 跨重启幂等状态写入失败（下轮可能重推）", exc_info=True)
+
+
+# 周报订正版限流 (2027-01-01 推送治理, RFC-235): 根因修复是资金曲线改收盘快照
+#   (weekly_review._get_weekly_capital_curve), 这里是第二道闸 —— 即使别的字段再抖动,
+#   同一 week_end 最多 3 次订正且两次间隔 ≥30 分钟; 超限只告警不推送, 防「每 tick 一条
+#   订正版」刷屏。首次投递不受限 (退避只约束 correction)。
+_WEEKLY_REVIEW_MAX_CORRECTIONS = 3
+_WEEKLY_REVIEW_CORRECTION_COOLDOWN = timedelta(minutes=30)
+
+
+def _weekly_review_correction_block_reason(receipt: dict, now: datetime = None):
+    """订正版是否被限流: None=允许, "cap"=次数用尽(本周不再推), "cooldown"=冷却中(稍后重试)。"""
+    if int(receipt.get("correction_count") or 0) >= _WEEKLY_REVIEW_MAX_CORRECTIONS:
+        return "cap"
+    pushed_at = receipt.get("pushed_at")
+    if not pushed_at:
+        return None
+    try:
+        last = datetime.fromisoformat(str(pushed_at))
+    except (TypeError, ValueError):
+        return None
+    if last.tzinfo is None:
+        try:
+            last = ET.localize(last)
+        except Exception:
+            return None
+    if (now or datetime.now(ET)) - last < _WEEKLY_REVIEW_CORRECTION_COOLDOWN:
+        return "cooldown"
+    return None
 
 
 # Task #30 系统性问题周度归纳 kill switch (2026-09-03, DEB-20260903-trade-attribution-
@@ -815,6 +848,22 @@ def check_weekly_review(scheduler: 'TradingScheduler'):
                 if previous_sha256 is None and previous_receipt:
                     _weekly_review_mark_sent(week_end, content_sha256)
                 return
+            if previous_sha256 and previous_sha256 != content_sha256:
+                block = _weekly_review_correction_block_reason(previous_receipt)
+                if block == "cap":
+                    scheduler._last_weekly_review = week_end
+                    scheduler._last_weekly_review_content_sha256 = content_sha256
+                    logger.warning(
+                        "[周报] 订正版已达上限 %d 次/周，内容再变不再推送：%s 至 %s / %s (已推 %s)",
+                        _WEEKLY_REVIEW_MAX_CORRECTIONS, week_start, week_end,
+                        content_sha256[:12], previous_sha256[:12])
+                    return
+                if block == "cooldown":
+                    logger.info(
+                        "[周报] 订正版冷却中(间隔≥%d分钟)，暂缓推送：%s 至 %s / %s",
+                        int(_WEEKLY_REVIEW_CORRECTION_COOLDOWN.total_seconds() // 60),
+                        week_start, week_end, content_sha256[:12])
+                    return
             if _push_review_text(
                     scheduler, review_text, "周报", content_sha256=content_sha256,
                     supersedes_sha256=(previous_sha256 if previous_sha256 != content_sha256 else None)):

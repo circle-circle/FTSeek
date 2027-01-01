@@ -1,6 +1,6 @@
 """周报按本周最后交易日及实际收盘点触发，节假日可补偿且不重复。"""
 import inspect
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import app.core.scheduler_triggers as triggers
@@ -52,3 +52,74 @@ def test_weekly_check_runs_before_weekend_sleep_branch():
     weekly = source.index("scheduler._check_weekly_review()")
     weekend = source.index("if phase in (MarketPhase.WEEKEND, MarketPhase.OVERNIGHT):")
     assert weekly < weekend
+
+
+def test_weekly_review_mark_sent_counts_corrections_only(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setattr(triggers, "_WEEKLY_REVIEW_PUSH_STATE", tmp_path / "weekly.json")
+    triggers._weekly_review_mark_sent("2026-11-13", "v1")
+    assert json.loads((tmp_path / "weekly.json").read_text())["correction_count"] == 0
+    triggers._weekly_review_mark_sent("2026-11-13", "v2")
+    assert json.loads((tmp_path / "weekly.json").read_text())["correction_count"] == 1
+    triggers._weekly_review_mark_sent("2026-11-13", "v2")
+    assert json.loads((tmp_path / "weekly.json").read_text())["correction_count"] == 1
+
+
+def test_weekly_review_correction_block_reason():
+    now = at("2027-01-01T10:00:00")
+    base = {"pushed_at": now.isoformat(timespec="seconds"), "correction_count": 0}
+    assert triggers._weekly_review_correction_block_reason(
+        base, now=now + timedelta(minutes=29)) == "cooldown"
+    assert triggers._weekly_review_correction_block_reason(
+        base, now=now + timedelta(minutes=30)) is None
+    capped = {"pushed_at": now.isoformat(timespec="seconds"),
+              "correction_count": triggers._WEEKLY_REVIEW_MAX_CORRECTIONS}
+    assert triggers._weekly_review_correction_block_reason(
+        capped, now=now + timedelta(days=3)) == "cap"
+
+
+def _wire_weekly_check(monkeypatch, tmp_path, current, pushes):
+    monkeypatch.setattr(triggers, "_weekly_review_due_window",
+                        lambda now: ("2026-12-28", "2027-01-01"))
+    monkeypatch.setattr(triggers, "_WEEKLY_REVIEW_PUSH_STATE", tmp_path / "weekly.json")
+    monkeypatch.setattr("app.review.weekly_review.generate_weekly_review",
+                        lambda start, end: {"x": current["text"]})
+    monkeypatch.setattr(triggers, "_format_weekly_review", lambda report: report["x"])
+    monkeypatch.setattr(triggers, "_push_review_text",
+                        lambda scheduler, text, label, **kw: pushes.append(text) or True)
+
+
+def test_weekly_review_corrections_wait_for_cooldown(monkeypatch, tmp_path):
+    current = {"text": "v1"}
+    pushes = []
+    _wire_weekly_check(monkeypatch, tmp_path, current, pushes)
+    scheduler = SimpleNamespace()
+    triggers.check_weekly_review(scheduler)
+    current["text"] = "v2"
+    triggers.check_weekly_review(scheduler)
+    assert pushes == ["v1"], "冷却期内不得立刻推订正版"
+    # 冷却时间归零 (等价于 30 分钟后) → 订正版补推
+    monkeypatch.setattr(triggers, "_WEEKLY_REVIEW_CORRECTION_COOLDOWN", timedelta(0))
+    triggers.check_weekly_review(scheduler)
+    assert pushes == ["v1", "v2"]
+
+
+def test_weekly_review_corrections_are_capped(monkeypatch, tmp_path):
+    import json
+    from app.push.reporting import report_content_sha256
+
+    current = {"text": "v1"}
+    pushes = []
+    _wire_weekly_check(monkeypatch, tmp_path, current, pushes)
+    monkeypatch.setattr(triggers, "_WEEKLY_REVIEW_CORRECTION_COOLDOWN", timedelta(0))
+    scheduler = SimpleNamespace()
+    triggers.check_weekly_review(scheduler)          # 首次投递
+    for text in ("v2", "v3", "v4", "v5", "v6"):
+        current["text"] = text
+        triggers.check_weekly_review(scheduler)
+    assert pushes == ["v1", "v2", "v3", "v4"], "最多 3 次订正版, 之后只告警不推送"
+    receipt = json.loads((tmp_path / "weekly.json").read_text())
+    assert receipt["correction_count"] == triggers._WEEKLY_REVIEW_MAX_CORRECTIONS
+    assert receipt["content_sha256"] == report_content_sha256("v4")
+
