@@ -23,6 +23,7 @@
 | P1-A 净额口径收敛：报告证据子项已修 | rejected/counterfactual-only 改为 N/A，daily latest/archive alias 已拒；冻结 snapshot 覆盖4/6=0.666667、净额+$35.94不变；scripts-only 待下一自然 tick，其余 V12/V13 不自动推进 | `docs/debates/DEB-20261229-layered-architecture-review.md` §17.3、§17.5 |
 | 批次 1 控制回执真实性 | 启用紧急令牌前，须真实券商历史单与最终回读验收 | `docs/debates/DEB-20261216-end-to-end-control-and-evidence.md` |
 | 全链优化实施批 | scripts-only 项待自然 tick；REAL 端到端另批 | `docs/debates/DEB-20261218-fulltrace-optimization-implementation.md` |
+| RFC-240 EOD 事件×资格只读留痕 | 快照/报告/注册表已实现，主会话安装建议 cron 并核下一 ET15:45 自然样本；覆盖率未达95%前仍 INSUFFICIENT，无资格门 | `docs/decisions/RFC-240-overnight-event-risk-eligibility-shadow.md` §10 |
 | `da_frequency_cap_pivot_shadow` | 原 12-28 死线结算；不追样、不改阈值 | `docs/debates/DEB-20261204-edge-gated-frequency-no-theory-trade-less.md` |
 | E3/E5 实臂 | 保留 RFC-225 首窗单变量验收；缺省关闭，不自动启用 | `docs/debates/DEB-20261204-audit-followup-batches.md` |
 | RFC-224 Playbook RTH 边界 | 下一 AFTER_HOURS 自然窗复核 | `docs/decisions/RFC-224-playbook-entry-rth-phase-boundary.md` |
@@ -61,8 +62,9 @@
 
 | 事项 | 待裁边界 | 证据 |
 |---|---|---|
+| 2027-01-02 数据正确性专项（价格基准/DA度量/ET日界） | **已落地**：日K显式 autype/source/as_of/fetched_at，旧条目与降级标UNKNOWN，NONE分离命名空间不主动拉取；IC/Shadow PnL/复盘MTM及多报告跨基输出UNKNOWN（SNDK假收益+87.5%已消除），实时ATR/prev_close/SL-TP未改；仓外DA度量拆分任务成功与有效覆盖、重发不计fresh、as_of带时区、fallback标UNAVAILABLE（212P/1S）；execution_flow按ET日逐行换算。主会话91P+106P，配额探测固定日期夹具超时已改动态9P。MainPID2988363冒烟8/8，4个未平仓一致。**未做**：实时取数口径另批影子、历史账本写库订正、候选/方向规则。未提交commit | `docs/debates/DEB-20270102-data-correctness-entry-chain.md` §一–§四 |
 | 2027-01-01 全链路策略与架构评审（多智能体） | **三轮已落地**：①损耗分解报告+组合风险口径（RFC-239）②Kimi复核发现的两个缺陷已修（缓存/明细错位、零名义额除零）并补净额未知行毛额披露(+161.98) ③复盘 ReviewSnapshot 同事务双投影，日报JSON逐键与正文逐字一致 ④报价 QuoteSnapshot 适配器仅接既有双源影子，确认/reprice/退出路径未改。主会话复跑16+193等测试通过，MainPID2965528冒烟8/8，4个未平仓一致。**待裁**：RFC-240 隔夜事件风险×隔夜资格（草案未激活）、SL_INITIAL TCA、反馈环毛净标签；架构项①–③须各自影子流程。**反直觉结论**：DA入场偏移与净bps非单调(r=0.032)，压回计划价不是已证实杠杆；费用9.74bps<MDE38.58。未提交commit | `docs/debates/DEB-20270101-chain-architecture-review.md` §七–§十、RFC-239、RFC-240草案；仅Kimi为独立模型，另两路与主会话同模型 |
-| 2027-01-01 链路减法评估（调度重复/影子存储/运行时空转/代码冗余） | **B1/B2/B4/C1 已落地并重启生效**（MainPID2952622，冒烟8/8，97 定向测试通过，4 个未平仓一致）：对账双跑合一、周报双载体合一、日K错峰（ensure 改 05:25 保住 05:47 replay 依赖）、da-feed 提前至 ET07:30；exit_staging 热文件 131MB→2.34MB、legacy 段冻结于 archive 且结算报告前后逐字节一致；周报生成前查重、日志状态化、101 行不可达块删除。**未做**：B3 裁停采集、R2 regime、C2 归档模块、D5 推送旁路、canonical 实际 DELETE 与 DROP INDEX。下一自然窗复核告警不双扫、replay no_bars 不增、周报订正版仍发 | `docs/debates/DEB-20270101-subtraction-and-duplication-audit.md` §9–§10；备份 `/tmp/crontab.bak-20270101-subtraction-b1`、`/tmp/exit_staging_shadow.jsonl.bak-20270101-pre-split`；未提交 commit |
+| 2027-01-01 链路减法评估（调度重复/影子存储/运行时空转/代码冗余） | **B1/B2/B4/C1/C2 已落地**：对账双跑合一、周报双载体合一、日K错峰（ensure 05:25 保住 replay 依赖）、da-feed 提前至 ET07:30；exit_staging 热文件 131MB→2.34MB 且结算逐字节一致；周报生成前查重、日志状态化、101 行不可达块删除；**C2 七模块归档** `archive/retired_modules_20270101/`（options_selector 因 commit-msg hook 引用跳过），遗产测试已设 collect_ignore 避免污染全仓。MainPID2970992 冒烟8/8，活跃相关68P+配置1P+ops3P，4个未平仓一致。**RFC-240 已结读数**：隔夜池121笔/59日净−9270.25；规则实为「盈利当日落袋、水下才豁免隔夜」，不需新增常驻任务（未装cron）。首个EOD平仓反事实 Δ=−168.09、t=0.06、误杀48.3%；标的/缺口/价格/名义额与净额无稳定关系，事前可识别子集未确认 ⇒ 不改筛选、不改W_WEEK，停止在当前样本挖子集（C14/C17）。**其余未做**：B3 裁停采集、R2 regime、D5 推送旁路、canonical 实际 DELETE 与 DROP INDEX。未提交commit | `docs/debates/DEB-20270101-subtraction-and-duplication-audit.md` §9–§11、`docs/decisions/RFC-240-overnight-event-risk-eligibility-shadow.md` §9；备份 `/tmp/crontab.bak-20270101-subtraction-b1`、`/tmp/exit_staging_shadow.jsonl.bak-20270101-pre-split`；报告 `/tmp/overnight_eligibility_20270101.json` |
 | 2027-01-01 智能体框架盘点与清理（已落地） | 用户裁「请执行落地并反馈」后已执行：13 个关闭任务删除（27/27 启用）、ERROR 告警四任务合并为 `*/15 0-8,16-23 * * 1-5`、5 个漂移脚本定向同步（对账测试 3 passed）、18 个无调用方脚本双侧归档（4 个因有测试依赖保留）、两个智能体模型名修复后注册零错误、失效 MCP 与过期定时任务移除、5 个技能失效引用修复＋`playbook-project` 归档、入口文档三处订正＋新建技能索引。**遗留待裁**：Qoder 729 篇自动记忆整体处置、是否立新 OKR、`financial-data-query` 与 `.bashrc` 明文密钥、两组重叠技能合并。未提交、未重启、未改交易链 | `docs/debates/DEB-20270101-agent-framework-inventory-and-cleanup.md` §六执行记录（含回滚方式）、`docs/references/agent-skills-index.md`；备份 `jobs.json.bak-20270101-framework-cleanup` 及各脚本同名备份；合并后 ERROR 告警自然触发窗尚未观察。**当日补修**：合并后系统 crontab 三条兜底仍指旧 job ID 导致同刻双扫，四条 `error_alert_fallback.py` 已统一指向 `9a97c815cf6a`（时间窗不变），台账与线上副本同步，对账测试 3 passed，备份 `/tmp/crontab.bak-20270101-error-alert-merge`，下一自然窗待复核 |
 | I4-4R 历史影子/预注册治理 | 实现反例已修并隔离验证，activation 见 A 区；原批是否补记影子/预注册知情破例仍待裁，不伪造事后影子 | `docs/debates/DEB-20261229-layered-architecture-review.md` §16.8、§17 |
 | L1/L7 执行权威例外矩阵 | 待裁自动/EXT/manual/HK/reduce-only/probe 的权威与共享不变量；queued-trim 已随 MainPID2512116 激活，不顺手迁移或合并 | `docs/debates/DEB-20261229-layered-architecture-review.md` §16.4、§17.8 |
@@ -92,6 +94,20 @@
 
 - 2026-12-24 及以前流水、2026-12-28 精简前现役队列原文：`docs/archive/handoff-archive-2026-12.md`。
 - 2026-11-30 及以前流水：`docs/archive/handoff-archive-2026-11.md`；更早见同目录既有归档。
+
+## 2027-01-01 · 【用户批准 RFC-240 下一机械点】EOD 事件×资格只读留痕
+
+- **实施**：新增 ET15:40–15:50 开放 SIM 仓快照，含全量事件 verdict（含 NO_CHANGE）、报价/龄、毛净浮盈、gap q99、EOD 输入与权威豁免器结果；不可复现如实 UNKNOWN。报告优先读取事前快照并过滤晚到标记，历史无快照仍 UNKNOWN。根因订正：121 笔中 107 笔早于事件影子启用；现役 cron 有 ET14:37 事前槽，持续缺口是 NO_CHANGE 不落 pairs，不是单纯调度晚。
+- **凭据**：`scripts/overnight_event_eligibility_snapshot.py`、`scripts/overnight_event_eligibility_report.py`、`app/playbook/shadow_registry.py`、对应 2 测试文件、RFC-240 §10；未改交易逻辑/config/DB/cron，未提交。
+- **验证**：事件/快照/报告/注册表/EOD 契约定向 **92 passed**；历史报告 `/tmp/overnight_eligibility_rfc240_after.json` 仍 121/59、双覆盖0、INSUFFICIENT；真实 `--dry-run` 非采集窗零写，夹具首行 `/tmp/rfc240_eod_snapshot_fixture.jsonl`。
+- **未验证/部署**：未跑全仓 pytest，未安装 cron、未重启、无自然窗样本。建议 cron 见 RFC §10；主会话安装后核下一 ET15:45 行，注册表常驻页面更新可随统一部署重启。
+
+## 2027-01-01 · 【用户批准 C2】7 个零生产消费模块归档
+
+- **实施**：7 个模块以 `git mv` 迁入 `archive/retired_modules_20270101/`，16 个专属用例随档；退役配置锚同步解除。`options_selector` 因活跃 `.git/hooks/commit-msg` 引用跳过，未改 hook。
+- **凭据**：归档 README、DEB §11、7 个原测试文件及 `config/unified_config.yaml`；六面审计命令与命中分类见 DEB §11。
+- **验证**：归档后定向/配置 14 文件 **142 passed, 1 warning**，日志 `/tmp/ftseek-c2-archive-tests-20270101.log`；`tests/test_ops_scripts_sync.py` 单跑 **3 passed**；25 个 Python 文件 py_compile、旧路径 import 复核与 diff-check 通过。复跑命令见 DEB §11.1。
+- **未验证/未做**：未跑全仓 pytest，未重启、未提交，主会话统一部署；其他 agent 的 RFC-240/隔夜事件资格 WIP 未触碰。
 
 ## 2027-01-01 · 【用户批准架构问题④】共享 QuoteSnapshot 零决策变更实施
 

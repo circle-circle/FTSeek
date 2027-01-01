@@ -45,6 +45,10 @@ from app.data.twelvedata_provider import TwelveDataProvider
 from app.data.finnhub_provider import FinnhubProvider
 from app.data.alphavantage_provider import AlphaVantageProvider
 from app.data.quote_cache_policy import DATA_CACHE_PUBLICATION_ALLOWED
+from app.data.daily_bar_basis import (
+    basis_from_bars,
+    normalize_basis,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -218,6 +222,8 @@ class MarketDataRouter:
         # key = f"{symbol}:{date_str}", TTL=当日有效 (跨日自动miss)
         # ic_tracker.backfill 和 scripts/backfill_forward_returns 共享此缓存
         self._daily_bars_cache: Dict[str, tuple] = {}
+        self._daily_bars_cache_meta: Dict[str, Dict[str, Any]] = {}
+        self._daily_bars_active_key: Dict[str, str] = {}
         self._daily_bars_cache_ttl = 300  # 5 分钟 (与 TwelveData provider 对齐)
 
         # 2026-11-30: 主服务受控预热 (单实例/可停止)，普通上下文允许缓存发布。
@@ -239,36 +245,34 @@ class MarketDataRouter:
     
     # ── 报价 ──────────────────────────────────────────────────────
 
+    @staticmethod
+    def _daily_bars_cache_key(symbol: str, basis: str) -> str:
+        """Basis-separated in-memory namespace; NONE is reserved, never fetched here."""
+        return f"{symbol}|{str(basis or 'UNKNOWN').upper()}"
+
     def get_daily_bars(self, symbol: str, count: int = 30) -> Optional[List[Dict[str, Any]]]:
-        """获取日K线历史 (供 IC 前瞻收益回填 / shadow tracker MFE-MAE 使用).
+        """Legacy list-only API; values, fallback order and request count are unchanged."""
+        bars, _basis = self.get_daily_bars_with_basis(symbol, count=count)
+        return bars
 
-        Fallback 链: Futu LV3 get_daily_kline (历史K线, 盘后可用) → Finnhub get_kline(D).
-        2026-06-23 修复 (OKR P0): 本方法此前缺失, 导致 ic_tracker.backfill_forward_returns
-        每次 AttributeError 被吞 → 前瞻收益永不回填 → IC 永远=None → 毕业门禁永不通过;
-        同时 shadow_tracker 的 hasattr 检查 False → MFE/MAE 永远 0.
+    def get_daily_bars_with_basis(self, symbol: str, count: int = 30):
+        """Return ``(bars, basis)`` without adding a market-data request.
 
-        2026-06-29: 新增 _daily_bars_cache, 消除双backfill重复API调用.
-        ic_tracker 和 scripts/backfill_forward_returns 共享同一router实例的缓存.
-
-        Returns:
-            List[{time, open, high, low, close, volume, turnover}] 升序; time 归一化为
-            "YYYY-MM-DD" (兼容 ic_tracker 精确匹配 + shadow_tracker [:10]). 失败返回 None.
+        ``basis``/``autype`` are QFQ/HFQ/NONE/UNKNOWN enums; ``source`` is the
+        provider, ``as_of`` the latest ET bar date, and ``fetched_at`` Unix
+        seconds.  OHLC remains USD/share.  Legacy unlabeled entries and the
+        TwelveData fallback are UNKNOWN rather than guessed unadjusted.
         """
         if not symbol:
-            return None
+            return None, normalize_basis()
 
-        # [RFC-234 2026-12-31] 美股 OTC 无行情源 (Futu 永久不支持): Futu/TwelveData
-        #   都拿不到日线 → 直接判无, 不请求 (修前 TwelveData 404 +
-        #   "[Router] get_daily_bars ... 所有数据源均失败" 每晚复发)。
+        # [RFC-234] Preserve the existing OTC no-request behavior.
         if is_otc_unsupported(symbol):
             logger.debug(f"[Router] get_daily_bars {symbol}: 美股 OTC 无行情源 (永久不支持), 跳过")
-            return None
+            return None, normalize_basis()
 
-        # [RFC-176] 缓存键从 f"{symbol}:{count}" 改为 symbol — 同一条日线被 5 类消费者
-        #   以 count=10/25/30/40/50/60 分别请求, 按 count 分键 ⇒ 同一标的每条日线被解析
-        #   多次(实测 10-29 21:08 一轮 NCLH 先 60 后 30 各打一次 Futu+TwelveData, 每轮
-        #   7 只无数据票 = 14 个 Futu 配额槽 + 2 次 TwelveData 解析)。改单键 + 取数地板
-        #   60 根 + 按需切片: 一次取够, 多种 count 共享。返回口径不变(仍返回 bars[-count:])。
+        # [RFC-176] Different counts share one fetch.  The active-key indirection
+        # keeps QFQ/UNKNOWN (and future NONE) in separate cache namespaces.
         import time as _time
         _COUNT_FLOOR = 60
         try:
@@ -277,45 +281,77 @@ class MarketDataRouter:
             _count = 30
         fetch_count = max(_count, _COUNT_FLOOR)
 
-        cached = self._daily_bars_cache.get(symbol)
+        meta_cache = getattr(self, "_daily_bars_cache_meta", None)
+        if meta_cache is None:
+            meta_cache = self._daily_bars_cache_meta = {}
+        active_keys = getattr(self, "_daily_bars_active_key", None)
+        if active_keys is None:
+            active_keys = self._daily_bars_active_key = {}
+        cache_key = active_keys.get(symbol)
+        if not cache_key and symbol in self._daily_bars_cache:
+            cache_key = symbol  # legacy test/adapter entry => UNKNOWN, never guessed
+        cached = self._daily_bars_cache.get(cache_key) if cache_key else None
         if cached:
-            bars, ts = cached
+            bars, ts = cached[:2]
             if (_time.time() - ts) < self._daily_bars_cache_ttl:
+                cached_basis = normalize_basis(
+                    meta_cache.get(cache_key) or basis_from_bars(bars), bars,
+                    fetched_at=ts)
                 if len(bars) >= _count:
-                    return bars[-_count:]
+                    return bars[-_count:], cached_basis
                 if len(bars) >= fetch_count:
-                    # 已按地板取过(源侧上限更短), 只能给到这些
-                    return bars
+                    return bars, cached_basis
 
-        # 1. Futu (主): 历史日K, 盘后也可用 (不依赖实时连接)
+        # 1. Futu (主): the provider's metadata result is bound to this exact
+        # returned list, including no-publication and legacy-cache paths.
         if self.futu:
             try:
-                bars = self.futu.get_daily_kline(symbol, count=fetch_count)
-                # 日 K 磁盘快照自 2026-11-30 起跨 provider 共享：只复制本次
-                # 最多 60 根返回条目的浅层 dict，再归一化 time，绝不原地改共享缓存。
+                with_basis = getattr(self.futu, "get_daily_kline_with_basis", None)
+                if callable(with_basis):
+                    result = with_basis(symbol, count=fetch_count)
+                    if isinstance(result, tuple) and len(result) == 2:
+                        bars, basis_info = result
+                    else:
+                        bars = self.futu.get_daily_kline(symbol, count=fetch_count)
+                        basis_info = None
+                else:
+                    bars = self.futu.get_daily_kline(symbol, count=fetch_count)
+                    basis_info = None
+                basis_info = normalize_basis(basis_info or basis_from_bars(bars), bars)
+                # Copy before time normalization; never mutate shared disk bars.
                 bars = self._normalize_bar_times([dict(b) for b in bars] if bars else bars)
                 if bars:
+                    cache_key = self._daily_bars_cache_key(symbol, basis_info["basis"])
                     if DATA_CACHE_PUBLICATION_ALLOWED.get():
-                        self._daily_bars_cache[symbol] = (bars, _time.time())
-                    return bars[-_count:]
+                        self._daily_bars_cache[cache_key] = (bars, _time.time())
+                        meta_cache[cache_key] = basis_info
+                        active_keys[symbol] = cache_key
+                    return bars[-_count:], basis_info
             except Exception as e:
                 logger.warning(f"[Router] get_daily_bars {symbol} Futu 失败, 尝试 TwelveData: {e}")
 
-        # 2. TwelveData (fallback): HTTP time_series interval=1day, 免费版可用.
-        #    Finnhub /stock/candle 免费版 403, 不能作日线 fallback.
+        # 2. TwelveData: adjustment semantics are not confirmed by this adapter.
         if self.td and self.td.enabled:
             try:
                 bars = self.td.get_daily_bars(symbol, count=fetch_count)
                 if bars:
+                    fetched_ts = _time.time()
+                    basis_info = normalize_basis({
+                        "autype": "UNKNOWN", "source": "twelvedata",
+                        "fetched_at": fetched_ts,
+                    }, bars)
                     logger.info(f"[Router] get_daily_bars {symbol} 走 TwelveData fallback: {len(bars)} bars")
+                    cache_key = self._daily_bars_cache_key(symbol, "UNKNOWN")
                     if DATA_CACHE_PUBLICATION_ALLOWED.get():
-                        self._daily_bars_cache[symbol] = (bars, _time.time())
-                    return bars[-_count:]
+                        self._daily_bars_cache[cache_key] = (bars, fetched_ts)
+                        meta_cache[cache_key] = basis_info
+                        active_keys[symbol] = cache_key
+                    return bars[-_count:], basis_info
             except Exception as e:
                 logger.warning(f"[Router] get_daily_bars {symbol} TwelveData fallback 失败: {e}")
 
         logger.warning(f"[Router] get_daily_bars {symbol}: 所有数据源均失败")
-        return None
+        return None, normalize_basis()
 
     @staticmethod
     def _normalize_bar_times(bars: Optional[List[Dict]]) -> Optional[List[Dict]]:

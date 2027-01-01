@@ -1,4 +1,5 @@
 """Tests for app.playbook.shadow_tracker — Shadow PnL + MFE/MAE"""
+import json
 import pytest
 import sqlite3
 from datetime import date, datetime
@@ -28,8 +29,16 @@ def db():
 
 @pytest.fixture
 def mock_market_data():
-    """Mock 市场数据提供者"""
+    """Mock market data; legacy numeric cases explicitly use raw/NONE bars."""
     md = MagicMock()
+
+    def _with_basis(symbol, count=30):
+        return md.get_daily_bars(symbol, count=count), {
+            "basis": "NONE", "source": "test_unadjusted", "as_of": "2026-06-18",
+            "fetched_at": 1.0, "price_unit": "USD/share",
+        }
+
+    md.get_daily_bars_with_basis.side_effect = _with_basis
     return md
 
 
@@ -729,6 +738,39 @@ class TestMfeMaeTickCaliber:
             "US.NTES", 100.0, "BUY", "2026-06-18", {"position_size": 50},
             executed_trade=None)
         assert mfe == 500.0 and mae == 250.0
+
+    def test_qfq_daily_fallback_returns_unknown_not_fake_usd(self, tracker, db,
+                                                             mock_market_data,
+                                                             mock_trade_store):
+        inst_id = _save_instruction(db, entry_price=800.0, position_size=50,
+                                    stop_loss=760.0, take_profit=880.0)
+        db.update_instruction_tracking(inst_id, {
+            "executed": 1, "execution_price": 800.0,
+            "execution_time": "2026-06-18",
+        })
+        bars = [{"time": "2026-06-18", "open": 100.0,
+                 "high": 110.0, "low": 95.0, "close": 105.0}]
+        mock_market_data.get_daily_bars.return_value = bars
+        mock_market_data.get_daily_bars_with_basis.side_effect = (
+            lambda symbol, count=30: (bars, {
+                "basis": "QFQ", "source": "futu_test", "as_of": "2026-06-18",
+                "fetched_at": 1.0, "price_unit": "USD/share",
+            }))
+        mock_trade_store.query_by_date.return_value = []
+
+        tracker.daily_tracking("2026-06-18")
+
+        row = db.get_instruction_by_id(inst_id)
+        assert row["outcome"] == "holding"
+        assert row["pnl"] is None
+        assert row["max_favorable_excursion"] is None
+        assert row["max_adverse_excursion"] is None
+        metadata = row["metadata_json"]
+        metadata = json.loads(metadata) if isinstance(metadata, str) else metadata
+        assert metadata["shadow_basis_status"] == "basis_mismatch"
+        assert metadata["shadow_pnl_status"] == "UNKNOWN"
+        assert set(metadata["shadow_unknown_fields"]) == {
+            "pnl", "max_favorable_excursion", "max_adverse_excursion"}
 
     def test_e2e_daily_tracking_uses_tick_caliber(self, tracker, db, mock_market_data,
                                                   mock_trade_store):

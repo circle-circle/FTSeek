@@ -27,6 +27,7 @@ from app.playbook.instruction_attribution import (
 )
 from app.utils.holiday_calendar import get_us_close_minutes_et
 from app.utils.timezone import to_et
+from app.data.daily_bar_basis import normalize_basis, raw_anchor_comparable
 
 logger = logging.getLogger(__name__)
 
@@ -431,7 +432,7 @@ def _exit_at_or_before_regular_close(raw_exit_time: Any, close_dt: datetime) -> 
     return parsed.astimezone(close_dt.tzinfo) <= close_dt
 
 
-def _exact_daily_closes(path: Path, report_date: str) -> Dict[str, float]:
+def _exact_daily_closes_with_basis(path: Path, report_date: str) -> Dict[str, Dict[str, Any]]:
     try:
         with open(path, encoding="utf-8") as handle:
             payload = json.load(handle)
@@ -447,8 +448,17 @@ def _exact_daily_closes(path: Path, report_date: str) -> Dict[str, float]:
         except (TypeError, ValueError):
             close = 0.0
         if close > 0:
-            closes[symbol] = close
+            closes[symbol] = {
+                "close": close,
+                "basis": normalize_basis(symbol_payload, bars),
+            }
     return closes
+
+
+def _exact_daily_closes(path: Path, report_date: str) -> Dict[str, float]:
+    """Legacy close-only reader for same-basis ratios, not raw-entry USD PnL."""
+    return {symbol: item["close"] for symbol, item in
+            _exact_daily_closes_with_basis(path, report_date).items()}
 
 
 def build_da_cohort_risk(
@@ -497,23 +507,31 @@ def build_da_cohort_risk(
         round(realized_fees / abs(realized_gross), 6)
         if realized_fees is not None and realized_gross else None
     )
-    closes = _exact_daily_closes(
+    closes = _exact_daily_closes_with_basis(
         daily_kline_path or _DAILY_KLINE_CACHE, report_date
     ) if open_at_close else {}
     position_rows = []
     open_gross_values = []
     missing_symbols = []
+    basis_mismatch_symbols = []
     for row in open_at_close:
         metadata = _parse_metadata(row.get("metadata_json"))
         symbol = row["symbol"]
-        close = closes.get(symbol)
+        close_item = closes.get(symbol) or {}
+        close = close_item.get("close")
+        daily_basis = close_item.get("basis") or normalize_basis()
+        basis_mismatch = close is not None and not raw_anchor_comparable(daily_basis)
         try:
             entry = float(row.get("entry_price") or 0.0)
             quantity = float(row.get("quantity") or 0.0)
         except (TypeError, ValueError):
             entry = quantity = 0.0
         gross_mtm = None
-        if close is not None and entry > 0 and quantity > 0:
+        if basis_mismatch:
+            # Raw entry USD/share cannot be compared with QFQ/UNKNOWN daily close.
+            missing_symbols.append(symbol)
+            basis_mismatch_symbols.append(symbol)
+        elif close is not None and entry > 0 and quantity > 0:
             sign = 1.0 if canonical_plan_direction(row.get("direction")) == "BUY" else -1.0
             gross_mtm = round(sign * (close - entry) * quantity, 2)
             open_gross_values.append(gross_mtm)
@@ -530,6 +548,10 @@ def build_da_cohort_risk(
             "close_price": close,
             "quantity": quantity or None,
             "gross_mtm": gross_mtm,
+            "gross_mtm_status": "UNKNOWN" if basis_mismatch else (
+                "KNOWN" if gross_mtm is not None else "MISSING"),
+            "basis_status": "basis_mismatch" if basis_mismatch else "ok",
+            "daily_bar_basis": daily_basis,
             "initial_stop": initial_stop,
             "effective_stop": dynamic_stop,
             "effective_stop_source": (
@@ -576,6 +598,10 @@ def build_da_cohort_risk(
         ),
         "open_mtm_missing_symbols": _metric(
             "open_mtm_missing_symbols", missing_symbols, len(rows), "text", evidence
+        ),
+        "open_mtm_basis_mismatch_symbols": _metric(
+            "open_mtm_basis_mismatch_symbols", basis_mismatch_symbols,
+            len(rows), "text", evidence
         ),
         "mtm_as_of": _metric(
             "mtm_as_of", close_dt.isoformat(), len(rows), "text", evidence

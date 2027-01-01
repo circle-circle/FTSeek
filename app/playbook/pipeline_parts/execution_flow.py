@@ -4,6 +4,23 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, Optional, Tuple
 
 
+def _day_shift(day: str, days: int) -> str:
+    from datetime import date, timedelta
+    return (date.fromisoformat(day) + timedelta(days=days)).isoformat()
+
+
+def _entry_date_et(entry_time: Any, today: str) -> Optional[str]:
+    """入场时间对应的 ET 日期；naive 按仓内约定视为北京时区，解析失败保守返回 today。"""
+    if not entry_time:
+        return today
+    try:
+        from datetime import datetime
+        from app.utils.timezone import to_et
+        return to_et(datetime.fromisoformat(str(entry_time))).date().isoformat()
+    except (TypeError, ValueError):
+        return today
+
+
 def load_budget_and_guardrails(
     today: str,
     *,
@@ -105,16 +122,21 @@ def load_budget_and_guardrails(
         try:
             # DA 基线分配统计排除 X1；上方 max_deploy 与 sim_entry_budget 的
             # 全局账户风险仍包含 X1，防止借隔离绕过总敞口/回撤约束。
-            row = connection.execute(
-                "SELECT COALESCE(SUM(entry_price * quantity), 0), COUNT(*) "
-                "FROM trade_records WHERE substr(entry_time,1,10) = ? "
+            # 2027-01-02: 不再用 substr(entry_time,1,10) 当 ET 日 —— 历史行混存
+            # naive/+08:00/-04:00/-05:00，直接截日期会把其他时区的墙钟算进当日额度。
+            # 先按字符串粗筛近 4 天，再逐行换算 ET 日；无法解析的行保守计入当日。
+            rows = connection.execute(
+                "SELECT entry_time, COALESCE(entry_price * quantity, 0) "
+                "FROM trade_records WHERE substr(entry_time,1,10) >= ? "
                 "AND source_type IN ('PLAYBOOK_SIM','PLAYBOOK_LIVE') "
                 "AND (NOT json_valid(COALESCE(metadata_json,'')) "
                 "OR COALESCE(json_extract(metadata_json,'$.experiment_arm'),'') <> 'EXT_X1')",
-                (today,)
-            ).fetchone()
-            today_opened_notional = float(row[0] or 0)
-            today_opened_count = int(row[1] or 0)
+                (_day_shift(today, -4),)
+            ).fetchall()
+            for entry_time, notional in rows:
+                if _entry_date_et(entry_time, today) == today:
+                    today_opened_notional += float(notional or 0)
+                    today_opened_count += 1
             open_row = connection.execute(
                 "SELECT COUNT(*) FROM trade_records "
                 "WHERE source_type IN ('PLAYBOOK_SIM','PLAYBOOK_LIVE') "

@@ -56,8 +56,10 @@ class TestDirectionRecovery:
 
 class TestFillMath:
     BARS = {
-        "2026-10-07": {"time": "2026-10-07", "open": 100.0, "close": 104.0},
-        "2026-10-08": {"time": "2026-10-08", "open": 104.0, "close": 98.0},
+        "2026-10-07": {"time": "2026-10-07", "open": 100.0, "close": 104.0,
+                       "basis": "NONE", "source": "test_unadjusted"},
+        "2026-10-08": {"time": "2026-10-08", "open": 104.0, "close": 98.0,
+                       "basis": "NONE", "source": "test_unadjusted"},
     }
 
     def test_long_intraday_and_t1(self):
@@ -75,6 +77,14 @@ class TestFillMath:
     def test_missing_day0_yields_no_intraday(self):
         fills = _compute_fills("BUY", 100.0, "2026-10-05", self.BARS)
         assert "fwd_return_intraday" not in fills
+
+    def test_qfq_raw_entry_is_unknown_but_open_ratio_survives(self):
+        qfq = {day: dict(bar, basis="QFQ") for day, bar in self.BARS.items()}
+        fills = _compute_fills("BUY", 800.0, "2026-10-07", qfq)
+        assert fills["fwd_return_intraday"] is None
+        assert fills["fwd_return_t1"] is None
+        assert fills["fwd_return_intraday_open"] == pytest.approx(0.04)
+        assert fills["fwd_return_t1_open"] == pytest.approx(-0.02)
 
 
 class TestSign:

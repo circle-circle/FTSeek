@@ -22,6 +22,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.data.daily_bar_basis import (
+    basis_from_bars,
+    normalize_basis,
+    raw_anchor_comparable,
+)
+
 ROOT = Path(__file__).resolve().parent.parent
 FUNNEL = ROOT / "data" / "ext_entry_research_funnel.jsonl"
 RISK_SHADOW = ROOT / "data" / "shadow" / "ext_entry_risk_shadow.jsonl"
@@ -126,14 +132,25 @@ def confirmation_state(confirmation: Dict[str, Any], created_at: str,
 
 
 def paper_returns(direction: str, decision_price: float,
-                  next_bar: Optional[Dict[str, Any]]) -> Dict[str, Optional[float]]:
+                  next_bar: Optional[Dict[str, Any]],
+                  basis_info: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     sign = -1.0 if direction == "SHORT" else 1.0
     if not next_bar or not decision_price:
         return {"paper_open_pct": None, "paper_close_pct": None}
-    op, cl = next_bar.get("open"), next_bar.get("close")
+    basis_info = normalize_basis(basis_info) if basis_info else basis_from_bars([next_bar])
+    if not raw_anchor_comparable(basis_info):
+        return {
+            "paper_open_pct": None, "paper_close_pct": None,
+            "paper_status": "UNKNOWN", "basis_status": "basis_mismatch",
+            "daily_bar_basis": basis_info,
+        }
     return {
-        "paper_open_pct": round((op / decision_price - 1) * 100 * sign, 3) if op else None,
-        "paper_close_pct": round((cl / decision_price - 1) * 100 * sign, 3) if cl else None,
+        "paper_open_pct": round((next_bar.get("open") / decision_price - 1) * 100 * sign, 3)
+        if next_bar.get("open") else None,
+        "paper_close_pct": round((next_bar.get("close") / decision_price - 1) * 100 * sign, 3)
+        if next_bar.get("close") else None,
+        "paper_status": "KNOWN", "basis_status": "ok",
+        "daily_bar_basis": basis_info,
     }
 
 
@@ -283,7 +300,10 @@ def build_rows(conn: sqlite3.Connection, days: Dict[str, Dict[str, Dict[str, Any
             lane, why = classify_lane(da, direction)
             live = [r for r in da if (r.get("direction") or "") != "SKIP" and (r.get("thesis") or "").strip()]
             last = live[-1] if live else None
-            bars = cache.get(sym, {}).get("bars", [])
+            cache_payload = cache.get(sym, {})
+            bars = cache_payload.get("bars", [])
+            bar_basis = normalize_basis(cache_payload, bars)
+            raw_close_ok = raw_anchor_comparable(bar_basis)
             by_date = {str(b.get("time", ""))[:10]: b for b in bars}
             close = (by_date.get(date) or {}).get("close")
             later = sorted(k for k in by_date if k > date)
@@ -300,6 +320,8 @@ def build_rows(conn: sqlite3.Connection, days: Dict[str, Dict[str, Dict[str, Any
                 "lane": lane, "lane_reason": why,
                 "would_block_under_s1": lane in ("B", "C1", "D"),
                 "rth_close": close, "next_bar_date": later[0] if later else None,
+                "close_level_basis_status": "ok" if raw_close_ok else "basis_mismatch",
+                "daily_bar_basis": bar_basis,
             }
             if last is not None:
                 raw = last.get("raw") or {}
@@ -307,8 +329,12 @@ def build_rows(conn: sqlite3.Connection, days: Dict[str, Dict[str, Dict[str, Any
                 row["da_direction"] = da_dir
                 row["da_archetype"] = raw.get("entry_archetype")
                 row["da_stop_loss"] = last.get("stop_loss")
-                row["stop_breached_at_close"] = stop_breached_at_close(da_dir, close, last.get("stop_loss"))
-                row["close_trigger_hits"] = close_trigger_hits(raw.get("invalidation_triggers"), close, date)
+                row["stop_breached_at_close"] = (
+                    stop_breached_at_close(da_dir, close, last.get("stop_loss"))
+                    if raw_close_ok else None)
+                row["close_trigger_hits"] = (
+                    close_trigger_hits(raw.get("invalidation_triggers"), close, date)
+                    if raw_close_ok else [])
                 row["confirmation"] = confirmation_state(raw.get("confirmation") or {},
                                                          last["created_at"], ts, price)
             if trades:
@@ -322,8 +348,10 @@ def build_rows(conn: sqlite3.Connection, days: Dict[str, Dict[str, Dict[str, Any
                     row["actual_pnl_net"] = None
                     row["outcome_kind"] = "open_actual"
             else:
-                row.update(paper_returns(direction, price, next_bar))
-                row["outcome_kind"] = "paper" if next_bar else "pending_next_bar"
+                row.update(paper_returns(direction, price, next_bar, basis_info=bar_basis))
+                row["outcome_kind"] = (
+                    "basis_mismatch" if next_bar and not raw_close_ok
+                    else "paper" if next_bar else "pending_next_bar")
             per_day[sym] = row
         out[date] = per_day
     return out

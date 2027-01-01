@@ -70,6 +70,7 @@ if str(ROOT) not in sys.path:
 
 from scripts import shadow_runtime  # noqa: E402
 from app.playbook.shadow_tracker import is_trading_day  # noqa: E402
+from app.data.daily_bar_basis import normalize_basis, raw_anchor_comparable  # noqa: E402
 import scripts.ext_event_risk_shadow as _ers  # noqa: E402
 from scripts.ext_event_risk_shadow import (  # noqa: E402
     MATERIALITY_THRESHOLD,
@@ -483,7 +484,10 @@ def settle_candidate(
     price_source = None
     price_date = None
     slip = SLIPPAGE_BPS_RTH_OPEN
-    bars = ((kline_symbols.get(symbol) or {}).get("bars")) or []
+    bars_payload = kline_symbols.get(symbol) or {}
+    bars = bars_payload.get("bars") or []
+    daily_basis = normalize_basis(bars_payload, bars)
+    daily_raw_ok = raw_anchor_comparable(daily_basis)
     for bar in bars:
         try:
             bar_date = date.fromisoformat(str(bar.get("time"))[:10])
@@ -531,17 +535,34 @@ def settle_candidate(
         "actual_status": actual_status,
         "actual_price": actual_price,
         "provisional": provisional,
+        "daily_bar_basis": daily_basis,
         "status": "awaiting_data",
+        "pnl_status": "UNKNOWN",
         "delta_usd": None,
         "winner_miss": None,
     }
     if shadow_price is None or actual_price is None:
+        return result
+    daily_leg_used = price_source == "rth_open_proxy" or actual_status == "open_mark_daily_close"
+    if daily_leg_used and not daily_raw_ok:
+        # Keep the candidate/price evidence and count, but never subtract raw
+        # entry USD/share from QFQ/UNKNOWN daily OHLC.
+        result.update({
+            "status": "basis_mismatch",
+            "basis_status": "basis_mismatch",
+            "shadow_exit_leg_net_usd": None,
+            "actual_exit_leg_net_usd": None,
+            "delta_usd": None,
+            "winner_miss": None,
+        })
         return result
     shadow_net = _exit_leg_pnl(direction, entry, shadow_price, qty, FEE_FLOOR_USD, slip)
     actual_net = _exit_leg_pnl(direction, entry, actual_price, qty, actual_fee, 0.0)
     delta = shadow_net - actual_net
     result.update({
         "status": "settled" if not provisional else "settled_provisional",
+        "pnl_status": "KNOWN",
+        "basis_status": "ok",
         "shadow_exit_leg_net_usd": round(shadow_net, 4),
         "actual_exit_leg_net_usd": round(actual_net, 4),
         "delta_usd": round(delta, 4),
@@ -791,6 +812,8 @@ def run(args: argparse.Namespace) -> int:
             "positions_total": len(positions),
             "pairs_new": len(new_pairs),
             "settlements_new": len(new_settlements),
+            "basis_mismatch_settlements_new": sum(
+                1 for s in new_settlements if s.get("status") == "basis_mismatch"),
             "errors": len(errors),
             "verdicts": {v: sum(1 for r in verdicts_now if r["verdict"] == v)
                          for v in ("NO_CHANGE", "REVIEW", "CONFLICT", "SHADOW_EXIT_CANDIDATE")},
@@ -904,6 +927,7 @@ def report(args: argparse.Namespace) -> int:
             "settled_final": len(settled),
             "provisional": sum(1 for s in settlements.values() if s.get("provisional") and s.get("delta_usd") is not None),
             "awaiting_data": sum(1 for s in settlements.values() if s.get("status") == "awaiting_data"),
+            "basis_mismatch": sum(1 for s in settlements.values() if s.get("status") == "basis_mismatch"),
             "winner_miss": sum(1 for s in settled if s.get("winner_miss")),
             "day_clustered_delta": clustered,
         },
