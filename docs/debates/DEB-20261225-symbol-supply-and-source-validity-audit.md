@@ -296,3 +296,53 @@ venv/bin/python scripts/deb20261210_da_research_age_shadow.py --from 2026-12-10 
 - 12-28文件生成于当日21:26，之后仍有evidence/audit修复；本验收证明该自然文件含有上述契约，**不能替代下一次自然运行对当前全部修复的文件身份绑定验证**。
 - 仓内功能测试 **165 passed**、仓外 **52 passed**；完整棘轮/锚点 **135 passed / 5 warnings**，无既有失败。
 - 本轮只读，未改生产/config/env/DB、未重启/下单/提交或推送；未跑全仓pytest。
+
+---
+
+## 9. 最新自然运行复核（2027-01-01，Claude Code，只读）
+
+- **连续契约**：12-29/30/31方向卡均100%含`source_quality`，claim/fresh计数不变量无违规；事件简报均100%注入。12-31 scanner `raw=98→quality kept=33 / scoring attempted=succeeded=33 / failed=0 / degraded=1`，`channels_error=[]`。
+- **R0最新**：12-31 `fills=3 / valid_n=3 / geometry_valid_n=3 / coverage=1.0 / provisional_n=0`，净RR中位1.4696、realized_R+0.1131、winner capture+0.1131、风险$914.071、realized_R<−1=0，费用/几何缺失均0。
+- **保留异常**：PTEN快照`prev_close=11.22` vs日K收盘11.03，偏差1.7226%（pre_change_rate=0）；GNVR多源失败且snapshot empty。两者均`SKIP/no_instruction`，未形成实际坏单。来源重复39、财报渲染缺口20、来源状态缺口18、事件型NEEDS_REVIEW 6、计划/成交RR差异2仍在。
+- **验证**：仓内165P、仓外52P、完整棘轮/锚点135P/5 warnings；未跑全仓pytest。只读审计`/tmp/ftseek-confirm-20261231.json`。未改生产/config/env/DB、未重启/下单/提交或推送。
+
+---
+
+## 10. 根因修复：prev_close可验证纠偏 + 双缺失禁止分析（2027-01-01）
+
+### 10.1 PTEN：零涨跌幅下保留可验证的日K纠偏路径
+
+旧逻辑在`pre_change_rate=0`时无法反推昨收，直接`conflict`，即使盘前价与最新完成日K完全一致也保留两天前价格。新增严格特例：
+
+- 仅当`pre_price`与最新完成日K收盘一致（≤0.05%容差）时，才以日K收盘为`prev_close`；
+- 价格不同、缺价或日K过旧仍保持`conflict/stale_bar`，不覆盖；
+- `prev_close_raw`保留原始11.22，便于审计，另记`inference_basis=pre_price_matches_completed_bar`。
+
+真实PTEN回放：`prev_close 11.22→11.03`、`effective_chg_pct −1.69→0.00`、`status conflict→applied`，不再把两天前收盘当昨收。该修复是数据真源纠偏，不是放宽价格门。
+
+### 10.2 GNVR：快照与K线双缺失时禁止无锚LLM分析
+
+新增`_maybe_skip_analysis`：
+
+- 快照与K线均不可用 ⇒ `analysis_status=ANALYSIS_UNAVAILABLE`、`unavailable_reason=snapshot_and_kline_unavailable`，不调用LLM、不生成方向或交易计划；
+- 快照有效但K线缺失，或K线有效但快照异常，仍允许降级分析；
+- 有新闻不能替代价格锚。
+
+真实GNVR回放现在返回`SKIP / confidence=UNKNOWN / score=0`，保留原始数据质量`total=19/ok=13/failed=6`，不再花钱生成无价格锚的分析。
+
+### 10.3 验证与下一机械点
+
+- `test_prev_close_reconcile.py`及相邻prompt/pipeline/availability套件 **69 passed**，含零涨跌一致、不同价格冲突、双缺失阻断和单边降级反例。
+- 仅修改仓外DA Skill，由cron新进程加载，未改候选阈值、方向、仓位、REAL或实验判据；未重启主服务、未下单、未提交或推送。
+- 下一自然运行需验证：PTEN类冲突按同规则解决；GNVR类双缺失停止调用LLM；单边可用不被误杀；旧历史卡不回填。
+
+---
+
+## 11. 提交前复核（2027-01-01，Qoder，只读 + 复跑仓外测试）
+
+- **读数一致**：§9 的 R0 读数与 `/tmp/ftseek-confirm-20261231.json` 的 `stages.net_risk` 完全一致（fills/valid/geometry=3、coverage=1.0、provisional=0、净RR中位1.4696、realized_R 0.1131、风险 914.071）；GNVR 输入可见性 `reported_task_total=19 / reported_task_ok=13`，与 §10.2 的 `total=19/ok=13/failed=6` 相符。
+- **归档状态**：12-31 `US.PTEN`、`US.GNVR` 的处理后档案 `direction=SKIP / rating=观望`，playbook_instructions 中两标的当日**零指令**，与「未形成实际坏单」一致。GNVR 当日档案仍是旧链产出的分析，§10 修复只作用于后续自然运行，文档未声称回填，属实。
+- **修复实现存在**：仓外 `scripts/pipeline.py:1578 _maybe_skip_analysis`（快照与K线双缺失→`ANALYSIS_UNAVAILABLE`，单边可用放行）与 `scripts/prev_close_reconcile.py:100-135`（`pre_change_rate=0` 时仅在盘前价与已完成日K收盘 ≤0.05% 容差内采用日K，保留 `prev_close_raw` 与 `inference_basis`），与 §10.1/§10.2 描述一致。
+- **测试计数需按选择器理解**：`pytest tests/test_prev_close_reconcile.py` 复跑 **9 passed**；`pytest tests/ -k "prev_close or availability or pipeline or prompt"` 复跑 **49 passed / 156 deselected**。§10.3 的「69 passed」对应原作者的另一组文件选择，本次未复现该精确计数，不等于测试失败。
+- 仓内 165P、仓外 52P、棘轮 135P 沿用原作者记录，本次未独立重跑；§10 的仓外修复由 DA cron 新进程加载，下一自然运行的行为验证仍未做。
+- 本次仅追加复核记录并提交文档，未改仓内/仓外代码、配置或数据，未重启。

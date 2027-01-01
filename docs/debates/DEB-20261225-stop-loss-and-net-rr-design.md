@@ -167,3 +167,20 @@
 - 分类保持诚实：`geometry_invalid_n=0`、`quantity_invalid_n=0`、`invalid_fees_n=0`、`fees_missing_n=1`。一笔费用未知被单列，未进入valid_n、净RR/realized_R中位数或风险总额。
 - 与§8/§9修正后的口径一致：`valid_n`只计费用已知且resolved净额样本；`geometry_valid_n`只表达价格/数量几何有效；`provisional_n`单列。早期§7.3的2/2与$435.7995不再作为当前有效汇总引用。
 - 验证：仓内功能165P、仓外52P、完整棘轮/锚点135P/5 warnings；未跑全仓pytest。未改生产/config/env/DB、未重启/下单/提交或推送。
+
+---
+
+## 11. 年末自然运行复核（2027-01-01，Claude Code，只读）
+
+- 12-31 `fills=3 / valid_n=3 / geometry_valid_n=3 / coverage=1.0 / provisional_n=0`；`planned_net_rr_median=1.4696`、`realized_r_median=+0.1131`、`winner_capture_r_median=+0.1131`、`realized_r_lt_minus_1_n=0`、`planned_net_risk_usd_sum=$914.071`。
+- `geometry_invalid_n=0`、`quantity_invalid_n=0`、`invalid_fees_n=0`、`fees_missing_n=0`，无费用未知或provisional样本混入。
+- 该读数延续§8/§9的resolved净额口径，未使用早期2/2或$435.7995旧值。
+- 验证：仓内165P、仓外52P、完整棘轮/锚点135P/5 warnings；未跑全仓pytest。只读审计`/tmp/ftseek-confirm-20261231.json`，未改生产/config/env/DB、未重启/下单/提交或推送。
+
+---
+
+## 12. 提交前复核（2027-01-01，Qoder，只读）
+
+- §11 的 12-31 读数逐项与 `/tmp/ftseek-confirm-20261231.json` 一致：`stages.net_risk` 的 `fills=3 / valid_n=3 / geometry_valid_n=3 / coverage=1.0 / provisional_n=0`、`planned_net_rr_median=1.4696`、`realized_r_median=0.1131`、`winner_capture_r_median=0.1131`、`realized_r_lt_minus_1_n=0`、`planned_net_risk_usd_sum=914.071`，`geometry_invalid_n / quantity_invalid_n / invalid_fees_n / fees_missing_n` 均为 0。
+- 复核命令：`python3 -I` 读取该 JSON 并逐项比对；未重跑仓内 165P、仓外 52P、棘轮 135P，这些计数沿用原作者记录，本次未独立验证。
+- 本次仅追加复核记录并提交文档，未改生产代码、配置或数据，未重启。
