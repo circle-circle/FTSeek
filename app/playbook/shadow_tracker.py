@@ -27,6 +27,11 @@ from datetime import datetime, date
 from app.core.scheduler_triggers import ET as _ET
 
 from app.playbook.db import PlaybookDB
+from app.data.daily_bar_basis import (
+    get_daily_bars_with_basis,
+    normalize_basis,
+    raw_anchor_comparable,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -225,13 +230,15 @@ class ShadowTracker:
             })
             return
 
-        # 获取日线数据
-        day_data = self._get_day_data(symbol, trade_date)
+        # 获取日线数据及其口径。原始成交/计划价只允许与 NONE 日K计算美元
+        # 损益；QFQ/UNKNOWN 仍可用于同基 MA/触发比率，但绝对 PnL 标 UNKNOWN。
+        day_data, day_basis = self._get_day_data_with_basis(symbol, trade_date)
         if not day_data:
             logger.warning(f"No day data for {symbol}, skipping tracking")
             return
 
         updates = {}
+        basis_unknown_fields = []
 
         # 1. 检查是否触发 (突破MA20 + 成交量确认)
         # 2026-06-25: 从 ±5% 价格区间改为突破确认, 与 _check_intraday_trigger 对齐
@@ -295,6 +302,9 @@ class ShadowTracker:
                 )
                 updates["max_favorable_excursion"] = mfe
                 updates["max_adverse_excursion"] = mae
+                if mfe is None or mae is None:
+                    basis_unknown_fields.extend([
+                        "max_favorable_excursion", "max_adverse_excursion"])
 
                 # 检查是否已平仓 (P2b: 同款轮次联接)
                 exit_trade = self._find_exit_trade(
@@ -330,11 +340,15 @@ class ShadowTracker:
                     close_price = day_data.get("close", 0) or 0
                     position_size = inst.get("position_size") or 0
                     if close_price > 0 and position_size > 0:
-                        if direction == "BUY":
-                            pnl = (close_price - exec_price) * position_size
+                        if raw_anchor_comparable(day_basis):
+                            if direction == "BUY":
+                                pnl = (close_price - exec_price) * position_size
+                            else:
+                                pnl = (exec_price - close_price) * position_size
+                            updates["pnl"] = round(pnl, 2)
                         else:
-                            pnl = (exec_price - close_price) * position_size
-                        updates["pnl"] = round(pnl, 2)
+                            updates["pnl"] = None  # UNKNOWN, not a $0 move
+                            basis_unknown_fields.append("pnl")
                         updates["outcome"] = "holding"
 
         elif updates.get("triggered") or _already_triggered:
@@ -346,9 +360,12 @@ class ShadowTracker:
             #   日志有 '方向穿越触发' 实据, DB 却标 no_trigger.
             shadow_pnl = self._calc_shadow_pnl(
                 symbol, entry_price, direction, trade_date,
-                position_size=inst.get("position_size"),
+                position_size=inst.get("position_size"), basis_info=day_basis,
+                day_data=day_data,
             )
             updates["shadow_pnl"] = shadow_pnl
+            if shadow_pnl is None and not raw_anchor_comparable(day_basis):
+                basis_unknown_fields.append("shadow_pnl")
             updates["outcome"] = "missed"
             # 2026-07-20 归因补齐: missed 曾 94/96 无 skip_reason → 漏斗/门成本不可测.
             #   只在原 reason 为空时补标 (不覆盖 auto_execute 写入的具体拒因).
@@ -358,10 +375,15 @@ class ShadowTracker:
             # 未触发 → 计算 shadow pnl, 并标记终态 missed (避免 run_playbook_track 幂等失败反复推送)
             shadow_pnl = self._calc_shadow_pnl(
                 symbol, entry_price, direction, trade_date,
-                position_size=inst.get("position_size"),
+                position_size=inst.get("position_size"), basis_info=day_basis,
+                day_data=day_data,
             )
             if shadow_pnl is not None:
                 updates["shadow_pnl"] = shadow_pnl
+            else:
+                updates["shadow_pnl"] = None
+                if not raw_anchor_comparable(day_basis):
+                    basis_unknown_fields.append("shadow_pnl")
             updates["outcome"] = "missed"
             # 2026-07-20 归因补齐: 与上分支同理, 未触发是漏斗最大黑洞 (81/94), 必须可归因.
             if not inst.get("skip_reason"):
@@ -369,6 +391,14 @@ class ShadowTracker:
 
         if updates:
             self.db.update_instruction_tracking(inst_id, updates)
+            if basis_unknown_fields:
+                self.db.merge_instruction_metadata(inst_id, {
+                    "shadow_basis_status": "basis_mismatch",
+                    "shadow_pnl_status": "UNKNOWN",
+                    "shadow_unknown_fields": sorted(set(basis_unknown_fields)),
+                    # USD/share inputs; USD PnL/MFE/MAE outputs are NULL=UNKNOWN.
+                    "shadow_price_basis": day_basis,
+                })
             # ── 2026-10-17 归因修复 (零行为变更): 非成交行把"当日末次门拦截原因"浅合并进
             #    metadata_json.terminal_block_reason。**不动 skip_reason 字面** —— 它有 6+
             #    消费方按字面解析 (dashboard chain / plan_vs_actual / short_supply_funnel ...);
@@ -402,6 +432,8 @@ class ShadowTracker:
     def _calc_shadow_pnl(
         self, symbol: str, entry_price: Optional[float], direction: str, trade_date: str,
         position_size: Optional[float] = None,
+        basis_info: Optional[Dict[str, Any]] = None,
+        day_data: Optional[Dict] = None,
     ) -> Optional[float]:
         """
         计算 shadow PnL: 假设按入场价和实际仓位操作, 到收盘的假设盈亏
@@ -417,9 +449,14 @@ class ShadowTracker:
         if direction == "SKIP":
             return None
 
-        day_data = self._get_day_data(symbol, trade_date)
+        if day_data is None:
+            day_data, basis_info = self._get_day_data_with_basis(symbol, trade_date)
+        else:
+            basis_info = normalize_basis(basis_info)
         if not day_data:
             return None
+        if not raw_anchor_comparable(basis_info):
+            return None  # UNKNOWN: raw entry vs adjusted/unknown absolute close
 
         close_price = day_data.get("close", 0)
         if close_price <= 0:
@@ -510,12 +547,16 @@ class ShadowTracker:
         )
 
         # 获取从入场到现在的日线数据
-        daily_bars = self._get_daily_bars_since_entry(
+        daily_bars, daily_basis = self._get_daily_bars_since_entry_with_basis(
             symbol, inst.get("execution_time", current_date), current_date
         )
 
         if not daily_bars:
             return 0, 0
+        if not raw_anchor_comparable(daily_basis):
+            # USD MFE/MAE would otherwise subtract raw execution price from a
+            # differently scaled adjusted/unknown bar.  NULL means UNKNOWN.
+            return None, None
 
         mfe = inst.get("max_favorable_excursion") or 0
         # 历史持仓行 MAE 是负数量纲 → 取 abs 统一正数幅度 (本轮兜底输出量纲不变混)
@@ -542,14 +583,19 @@ class ShadowTracker:
         return round(mfe, 2), round(mae, 2)
 
     def _get_day_data(self, symbol: str, trade_date: str) -> Optional[Dict]:
-        """获取某日的 OHLC 数据 + MA20 + volume_ratio"""
+        """Legacy day-data API; basis-aware callers use the tuple variant."""
+        day_data, _basis = self._get_day_data_with_basis(symbol, trade_date)
+        return day_data
+
+    def _get_day_data_with_basis(self, symbol: str, trade_date: str):
+        """获取某日的 OHLC 数据 + MA20 + volume_ratio，并绑定日K口径。"""
         if self.market_data is None:
-            return None
+            return None, normalize_basis()
 
         try:
             # 尝试 get_daily_bars (日线)
             if hasattr(self.market_data, "get_daily_bars"):
-                bars = self.market_data.get_daily_bars(symbol, count=30)
+                bars, bar_basis = get_daily_bars_with_basis(self.market_data, symbol, count=30)
                 if bars:
                     # 找到目标日的 bar
                     target_bar = None
@@ -571,9 +617,9 @@ class ShadowTracker:
                             today_vol = target_bar.get("volume", 0)
                             vol_ratio = today_vol / avg_vol if avg_vol > 0 else 0
                             target_bar["volume_5d_avg_ratio"] = vol_ratio
-                        return target_bar
+                        return target_bar, bar_basis
 
-            # 尝试 get_quote (实时快照, 当日)
+            # 实时快照是未复权成交报价，与原始 entry 同基；这不是日K旧缓存猜测。
             if hasattr(self.market_data, "get_quote"):
                 quote = self.market_data.get_quote(symbol)
                 if quote and quote.get("price"):
@@ -584,26 +630,33 @@ class ShadowTracker:
                         "close": quote.get("price", 0),
                         "ma20": 0,  # 实时快照无法计算 MA20
                         "volume_5d_avg_ratio": 0,
-                    }
+                    }, normalize_basis({
+                        "autype": "NONE", "source": "raw_quote",
+                        "as_of": trade_date,
+                    })
         except Exception as e:
             logger.warning(f"Failed to get day data for {symbol}: {e}")
 
-        return None
+        return None, normalize_basis()
 
     def _get_daily_bars_since_entry(
         self, symbol: str, entry_time: str, current_date: str
     ) -> List[Dict]:
-        """获取从入场到现在的日线 bars
+        bars, _basis = self._get_daily_bars_since_entry_with_basis(
+            symbol, entry_time, current_date)
+        return bars
 
-        2026-07-04: 加fallback — get_daily_bars失败时用get_quote获取当日high/low
-        """
+    def _get_daily_bars_since_entry_with_basis(
+        self, symbol: str, entry_time: str, current_date: str
+    ):
+        """获取从入场到现在的日线 bars 与口径；quote 降级显式为 NONE。"""
         if self.market_data is None:
-            return []
+            return [], normalize_basis()
 
         # 路径1: get_daily_bars (首选, 有完整OHLC)
         try:
             if hasattr(self.market_data, "get_daily_bars"):
-                bars = self.market_data.get_daily_bars(symbol, count=30)
+                bars, bar_basis = get_daily_bars_with_basis(self.market_data, symbol, count=30)
                 if bars:
                     entry_date = entry_time[:10] if entry_time else current_date
                     filtered = [
@@ -611,11 +664,11 @@ class ShadowTracker:
                         if bar.get("time", "")[:10] >= entry_date
                     ]
                     if filtered:
-                        return filtered
+                        return filtered, bar_basis
         except Exception as e:
             logger.debug(f"[shadow] get_daily_bars failed for {symbol}: {e}")
 
-        # 路径2: fallback — get_quote获取当日high/low (精度低但不返回空)
+        # 路径2: 原始报价与 entry 同为未复权 USD/share。
         try:
             if hasattr(self.market_data, "get_quote"):
                 quote = self.market_data.get_quote(symbol)
@@ -623,11 +676,17 @@ class ShadowTracker:
                     high = quote.get("high", 0) or quote.get("last", 0) or 0
                     low = quote.get("low", 0) or quote.get("last", 0) or 0
                     if high > 0 or low > 0:
-                        return [{"high": high, "low": low, "close": quote.get("last", 0), "time": current_date}]
+                        return [{
+                            "high": high, "low": low,
+                            "close": quote.get("last", 0), "time": current_date,
+                        }], normalize_basis({
+                            "autype": "NONE", "source": "raw_quote",
+                            "as_of": current_date,
+                        })
         except Exception as e:
             logger.debug(f"[shadow] get_quote fallback failed for {symbol}: {e}")
 
-        return []
+        return [], normalize_basis()
 
     def _is_phantom_attach(self, trade: Dict, inst: Dict) -> bool:
         """幻影回填判定: 成交时刻早于指令创建 >30s → 跨轮误联 (2026-08-27 P1 纵深防御B).

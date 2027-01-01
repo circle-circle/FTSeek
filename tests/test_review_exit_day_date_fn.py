@@ -2,11 +2,10 @@
 
 背景: 全仓"当日"自 2026-08-27/28 起统一 = 出场日 substr(exit_time,1,10) 的
 **ET 墙钟日** + `resolve_net_pnl`（已知净保留；毛费双已知回算；缺费净额未知）。本批是最后一组分叉:
-daily_review._analyze_shadow_vs_real / _analyze_coordinator、
-catalyst.postmarket_review._get_actual_returns、scripts/coordinator_status
+daily_review._analyze_shadow_vs_real / _analyze_coordinator、scripts/coordinator_status
 用 SQLite date(exit_time) —— date() 把行内 -04:00 偏移归一到 UTC (+4h),
 20:00 ET 之后出场的行 date()=次日, 与传进来的 ET 交易日参数错位:
-复盘数字漏一笔 / 盘后催化剂实际收益静默取不到 (全库 2 行已实际分叉)。
+复盘数字漏一笔。盘后催化回看同类用例已随退役实现归档。
 
 回滚: 删本文件即可, 零生产代码依赖。
 """
@@ -162,35 +161,7 @@ def test_owner_distribution_is_exit_day(dr_env):
     assert out["owner_strategy_distribution"] == {"playbook_v2": 1, "main_pipeline": 1}
 
 
-# ── 3. catalyst.postmarket_review._get_actual_returns ──────────────
-
-def test_postmarket_actual_return_found_for_late_exit(tmp_path, monkeypatch):
-    """盘后催化剂评审: 晚出场 (20:00 ET 后) 的实际收益必须取到, 不能静默跳过。"""
-    spec = importlib.util.spec_from_file_location(
-        "postmarket_review_probe",
-        PROJECT_ROOT / "app" / "catalyst" / "postmarket_review.py",
-    )
-    pmr = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(pmr)
-
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    db = data_dir / "ftseek_us.db"
-    conn = sqlite3.connect(str(db))
-    conn.execute(
-        "CREATE TABLE trade_records (id INTEGER PRIMARY KEY, symbol TEXT, "
-        "trade_date TEXT, exit_time TEXT, exit_price REAL, pnl_pct REAL)"
-    )
-    conn.execute(
-        "INSERT INTO trade_records (symbol, trade_date, exit_time, exit_price, pnl_pct) "
-        "VALUES ('US.BABA', ?, ?, 100.0, 0.037)", (_TODAY, _LATE))
-    conn.commit()
-    conn.close()
-    monkeypatch.setattr(pmr, "PROJECT_ROOT", tmp_path)
-    assert pmr._get_actual_returns([{"symbol": "US.BABA"}]) == {"US.BABA": 0.037}
-
-
-# ── 4. scripts/coordinator_status CLI ──────────────────────────────
+# ── 3. scripts/coordinator_status CLI ──────────────────────────────
 
 def test_coordinator_status_cli_today_is_et_day(tmp_path, monkeypatch, capsys):
     spec = importlib.util.spec_from_file_location(

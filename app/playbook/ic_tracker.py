@@ -51,6 +51,11 @@ from typing import Dict, List, Optional, Any, Tuple
 from datetime import date, datetime, timedelta
 from collections import defaultdict
 from app.core.scheduler_triggers import ET as _ET
+from app.data.daily_bar_basis import (
+    get_daily_bars_with_basis,
+    raw_anchor_comparable,
+    same_bar_ratio_comparable,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -282,6 +287,7 @@ def backfill_forward_returns(db, market_data, trade_date: str = None) -> int:
 
     today = date.fromisoformat(trade_date)
     updated = 0
+    basis_mismatch_count = 0
 
     # 2026-08-27 ret=-1 根因修: 旧循环逐"指令"拉日线 (427 指令 ≈ 50 唯一 symbol, 8倍重复敲门),
     # 24h 缓存过期日 miss 叠打撞 OpenD 60次/30s 频控, 且失败结果不缓存 → 同 symbol 每条指令重试一次.
@@ -334,18 +340,19 @@ def backfill_forward_returns(db, market_data, trade_date: str = None) -> int:
         if direction == "SKIP" or not symbol:
             continue
 
-        # 获取日线数据 (按 symbol 去重, 见上方 _bars_memo 注释)
+        # 获取日线数据 (按 symbol 去重, 见上方 _bars_memo 注释)。口径随本次
+        # 返回快照绑定；旧适配器/旧缓存无标签时 UNKNOWN，绝不猜成 NONE/QFQ。
         if symbol in _bars_memo:
-            if not _bars_memo[symbol]:
+            bars, bar_basis = _bars_memo[symbol]
+            if not bars:
                 continue
-            bars = _bars_memo[symbol]
         else:
             try:
-                bars = market_data.get_daily_bars(symbol, count=30)
+                bars, bar_basis = get_daily_bars_with_basis(market_data, symbol, count=30)
             except Exception as e:
                 logger.info(f"[PlaybookIC] Failed to get bars for {symbol}: {e}")
-                bars = None
-            _bars_memo[symbol] = bars
+                bars, bar_basis = None, None
+            _bars_memo[symbol] = (bars, bar_basis)
             if not bars:
                 logger.info(f"[PlaybookIC] No bars returned for {symbol} (get_daily_bars failed/empty)")
                 continue
@@ -373,9 +380,25 @@ def backfill_forward_returns(db, market_data, trade_date: str = None) -> int:
             continue
 
         updates = {}
+        unknown_basis_fields = []
         if _proxy:
             updates["fwd_proxy"] = 1
         sign = 1 if direction == "BUY" else -1
+        # entry/execution/SL/TP are raw USD/share.  They may touch daily bars only
+        # on explicit NONE; a proxy taken from this very bar is instead same-basis.
+        # open→close and close→close ratios are scale-invariant on one known basis
+        # (QFQ included), so those twin columns remain valid without raw anchors.
+        ratio_basis_ok = same_bar_ratio_comparable(bar_basis)
+        entry_basis_ok = raw_anchor_comparable(bar_basis) or (_proxy and ratio_basis_ok)
+
+        def _put_return(field, value, comparable):
+            if comparable:
+                updates[field] = value
+            else:
+                # NULL is the DB representation of UNKNOWN; metadata below keeps
+                # the row counted and explicitly says basis_mismatch.
+                updates[field] = None
+                unknown_basis_fields.append(field)
 
         for horizon, field_name in [(1, "fwd_return_t1"), (3, "fwd_return_t3"), (5, "fwd_return_t5")]:
             # 找 T+horizon 的收盘价 (使用交易日历, 跨周末/假日自动跳过)
@@ -386,13 +409,13 @@ def backfill_forward_returns(db, market_data, trade_date: str = None) -> int:
             if check_str in bars_by_date:
                 close = bars_by_date[check_str].get("close", 0)
                 if close > 0:
-                    fwd_return = sign * (close - entry_price) / entry_price
-                    updates[field_name] = round(fwd_return, 6)
-                    # 2026-08-01: open 基准孪生列 (双价格基准口径) — 同一 close, 起点换当日 open.
-                    #   未执行指令 limit 价不可成交, entry 基准会制造"纸面 edge"幻觉 (n=100 实测
-                    #   +1.65%→open 基准 +0.04%). t5 暂无消费端, 不落 open 孪生.
+                    fwd_return = round(sign * (close - entry_price) / entry_price, 6)
+                    _put_return(field_name, fwd_return, entry_basis_ok)
+                    # open→future close uses two prices from this same labeled
+                    # series; unlike raw entry anchoring, QFQ's scale cancels.
                     if _open0 > 0 and field_name in ("fwd_return_t1", "fwd_return_t3"):
-                        updates[field_name + "_open"] = round(sign * (close - _open0) / _open0, 6)
+                        open_return = round(sign * (close - _open0) / _open0, 6)
+                        _put_return(field_name + "_open", open_return, ratio_basis_ok)
 
         # 2026-08-22 (用户裁"落 T+N 影子字段"): 机制调整前瞻收益影子口径 —
         #   与上方 T+N 纯收盘价口径并行, 模拟"若按当前锁利/净保本/SL机制逐日盯市"
@@ -428,8 +451,13 @@ def backfill_forward_returns(db, market_data, trade_date: str = None) -> int:
                         _seq.append(bars_by_date[_d])
                 if not _seq:
                     continue
-                _adj = _sim_mechanism_adjusted_return(direction, entry_price, _seq, _exit_cfg)
-                updates[_fld] = _adj
+                if entry_basis_ok:
+                    _adj = _sim_mechanism_adjusted_return(direction, entry_price, _seq, _exit_cfg)
+                    _put_return(_fld, _adj, True)
+                else:
+                    # OHLC mechanism replay also compares raw entry/SL geometry;
+                    # suppress it together with the raw-entry close return.
+                    _put_return(_fld, None, False)
         except Exception as _e_adj:
             logger.debug(f"[PlaybookIC] 机制调整影子回填失败 (不影响主口径): {_e_adj}")
 
@@ -440,18 +468,37 @@ def backfill_forward_returns(db, market_data, trade_date: str = None) -> int:
         if inst_date_str in bars_by_date:
             _close0 = bars_by_date[inst_date_str].get("close", 0)
             if _close0 and _close0 > 0:
-                updates["fwd_return_intraday"] = round(sign * (_close0 - entry_price) / entry_price, 6)
+                intraday_return = round(sign * (_close0 - entry_price) / entry_price, 6)
+                _put_return("fwd_return_intraday", intraday_return, entry_basis_ok)
                 if _open0 > 0:
-                    updates["fwd_return_intraday_open"] = round(sign * (_close0 - _open0) / _open0, 6)
+                    open_return = round(sign * (_close0 - _open0) / _open0, 6)
+                    _put_return("fwd_return_intraday_open", open_return, ratio_basis_ok)
 
         if updates:
             try:
                 db.update_instruction_tracking(inst["id"], updates)
+                unknown_basis_fields = sorted(set(unknown_basis_fields))
+                if unknown_basis_fields:
+                    basis_mismatch_count += 1
+                merge_metadata = getattr(db, "merge_instruction_metadata", None)
+                if callable(merge_metadata):
+                    merge_metadata(inst["id"], {
+                        "fwd_return_basis_status": (
+                            "basis_mismatch" if unknown_basis_fields else "ok"),
+                        "fwd_return_status": "UNKNOWN" if unknown_basis_fields else "KNOWN",
+                        "fwd_return_unknown_fields": unknown_basis_fields,
+                        # enum basis/autype; as_of=ET date; fetched_at=epoch seconds;
+                        # source/provider; price_unit=USD/share; returns remain ratios.
+                        "fwd_return_basis": bar_basis,
+                    })
                 updated += 1
             except Exception as e:
                 logger.debug(f"Failed to update IC for {symbol}: {e}")
 
-    logger.info(f"[PlaybookIC] Backfilled forward returns for {updated} instructions")
+    logger.info(
+        f"[PlaybookIC] Backfilled forward returns for {updated} instructions "
+        f"(basis_mismatch={basis_mismatch_count})"
+    )
     return updated
 
 

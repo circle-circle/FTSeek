@@ -76,7 +76,7 @@ def test_futu_failure_falls_back_and_caches_symbol_key():
     bars = r.get_daily_bars("US.ILPT", count=60)
     assert len(bars) == 60
     assert td.calls == [("US.ILPT", 60)]
-    assert "US.ILPT" in r._daily_bars_cache
+    assert "US.ILPT|UNKNOWN" in r._daily_bars_cache
     # 第二次同标的其它 count 命中缓存, 不再打 fallback
     assert len(r.get_daily_bars("US.ILPT", count=30)) == 30
     assert len(td.calls) == 1
@@ -92,6 +92,7 @@ def test_expired_cache_refetches():
     futu = _FakeFutu(_bars(120))
     r = _router(futu)
     r.get_daily_bars("US.KO", count=60)
-    r._daily_bars_cache["US.KO"] = (r._daily_bars_cache["US.KO"][0], time.time() - 301)
+    key = "US.KO|UNKNOWN"  # legacy fake has no basis label => UNKNOWN
+    r._daily_bars_cache[key] = (r._daily_bars_cache[key][0], time.time() - 301)
     r.get_daily_bars("US.KO", count=60)
     assert len(futu.calls) == 2

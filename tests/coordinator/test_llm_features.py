@@ -110,38 +110,6 @@ def test_audit_db_schema(tmp_path, monkeypatch):
     assert n >= 1
 
 
-# ─── L1 News classifier ─────────────────────────────────────
-def test_l1_news_classifier_disabled_returns_none(monkeypatch):
-    # 2026-07-26: yaml 已常开 news_classifier, 原测试假设默认关 → 每次真调 LLM 花钱。
-    # 改为强制 disabled, 密封化验证关闭路径。
-    import app.news_v2.processor.llm_classifier as lc
-    monkeypatch.setattr(lc, "is_enabled", lambda *a, **k: False)
-    result = lc.classify_news("test-id", "Test title", "Body", "test_source")
-    assert result is None
-
-
-def test_l1_news_classifier_lang_detection():
-    from app.news_v2.processor.llm_classifier import _detect_lang
-    assert _detect_lang("Apple beats Q4 earnings", "Strong revenue growth") == "en"
-    assert _detect_lang("苹果公司发布Q4财报超预期", "营收强劲增长") == "zh"
-    assert _detect_lang("ホンダの第4四半期決算が予想を上回る", "売上高は強力に成長") == "ja"
-
-
-# ─── L9 News signal gen ────────────────────────────────────
-def test_l9_news_signal_disabled():
-    from app.news_v2.processor.event_signal_generator import generate_signals_from_classification
-    from app.news_v2.processor.llm_classifier import NewsClassification
-    cls = NewsClassification(
-        news_id="x", event_type="earnings",
-        primary_tickers=["NVDA"], impacted_tickers=[],
-        sentiment=0.8, time_horizon_minutes=60,
-        credibility=0.9, action_hint="BUY", rationale=""
-    )
-    # disabled → 空 list
-    sigs = generate_signals_from_classification(cls)
-    assert sigs == []
-
-
 # ─── (L2 emergency review removed — module deleted 2026-06-15) ───
 
 # ─── L3 thesis inferer ─────────────────────────────────────
@@ -179,8 +147,6 @@ def test_all_l_modules_importable():
         "app.llm.features.feature_flags",
         "app.llm.features.json_schema_guard",
         "app.llm.features.audit_db",
-        "app.news_v2.processor.llm_classifier",
-        "app.news_v2.processor.event_signal_generator",
         "app.llm.thesis_inferer",
     ]
     failed = []

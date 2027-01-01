@@ -121,8 +121,12 @@ def test_successful_probe_reopens_real_provider_path():
 
         def request_history_kline(self, **kwargs):
             self.calls += 1
+            # 2027-01-02: 原固定 2026-12-11 会随真实日期超过 provider 的 10 天
+            # 新鲜度门而超时（时间炸弹），改为动态最近交易日，探测语义不变。
+            from datetime import datetime, timedelta
+            recent = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d 00:00:00")
             return 0, pd.DataFrame([{
-                "time_key": "2026-12-11 00:00:00", "open": 1, "high": 1,
+                "time_key": recent, "open": 1, "high": 1,
                 "low": 1, "close": 1, "volume": 1, "turnover": 1,
             }]), None
 

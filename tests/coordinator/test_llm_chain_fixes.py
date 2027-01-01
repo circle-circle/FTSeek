@@ -15,30 +15,6 @@ def _read_src(rel_path: str) -> str:
 
 
 # ─────────────────────────────────────────────────────
-# L1: news_classifier 迁 model_call
-# ─────────────────────────────────────────────────────
-
-def test_l1_news_classifier_uses_model_call():
-    """L1: news_classifier 必须 import model_call (新), 弃用 llm_helper.call_llm (老)."""
-    src = _read_src("app/news_v2/processor/llm_classifier.py")
-
-    # 必须 import model_call
-    assert "from app.llm.model_call import call_llm" in src, (
-        "L1: news_classifier 必须从 model_call import call_llm"
-    )
-
-    # 必须用 schema_required (不是老 parse_and_validate 二步)
-    assert "schema_required=" in src, "L1: 必须用 model_call 的 schema_required 参数"
-
-    # 不应直接用 from app.llm.features.llm_helper import call_llm (但允许 _model_call_llm 别名引用)
-    direct_old_import = "from app.llm.features.llm_helper import call_llm"
-    matching_lines = [l for l in src.split('\n') if direct_old_import in l and not l.strip().startswith('#')]
-    assert len(matching_lines) == 0, (
-        f"L1: 不应再直接 import llm_helper.call_llm, 实际: {matching_lines}"
-    )
-
-
-# ─────────────────────────────────────────────────────
 # L2-B: schema/API 失败也记 audit
 # ─────────────────────────────────────────────────────
 

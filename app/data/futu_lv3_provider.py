@@ -39,6 +39,7 @@ from futu import CurKlineHandlerBase
 from app.utils.symbol_utils import to_dotted_class_share
 from app.data.quote_cache_policy import DATA_CACHE_PUBLICATION_ALLOWED
 from app.data.daily_kline_shared import get_daily_disk_state
+from app.data.daily_bar_basis import normalize_basis
 from app.data import daily_kline_delta
 from app.data.kline_error_policy import (
     classify_kline_error,
@@ -67,6 +68,22 @@ _QUOTE_READY_TIMEOUT_SEC = 3.0
 _DAILY_DISK_PATH = (
     __file__.rsplit("/app/data/", 1)[0] + "/data/cache/daily_kline_v1.json"
 )
+# QFQ keeps the legacy path so existing readers and warm restarts are unchanged.
+# NONE is a reserved, physically separate namespace; this batch never fetches it.
+_DAILY_DISK_PATH_BY_BASIS = {
+    "QFQ": _DAILY_DISK_PATH,
+    "NONE": _DAILY_DISK_PATH.replace("daily_kline_v1.json", "daily_kline_none_v1.json"),
+}
+
+
+def daily_kline_cache_path(autype: str = "QFQ") -> str:
+    """Return the basis-separated disk path (no request or file creation)."""
+    basis = str(autype or "UNKNOWN").upper()
+    if basis == "NONE":
+        return _DAILY_DISK_PATH_BY_BASIS["NONE"]
+    if basis == "QFQ":
+        return _DAILY_DISK_PATH_BY_BASIS["QFQ"]
+    return _DAILY_DISK_PATH.replace("daily_kline_v1.json", f"daily_kline_{basis.lower()}_v1.json")
 _DAILY_DISK_FLUSH_SEC = 30.0     # 落盘节流 (62 只批次只写 2-3 次)
 _DAILY_ACCEPT_HOLIDAY_SEC = 20 * 3600.0   # 假日错位: 20h 内拉过即信任
 _DAILY_ACCEPT_POSTCLOSE_SEC = 15 * 60.0   # 收盘后刚拉过 → 信任 15min, 防重拉风暴
@@ -535,6 +552,14 @@ class FutuLV3Provider:
     @_daily_kline_cache_time.setter
     def _daily_kline_cache_time(self, value):
         self._daily_state().cache_time = value
+
+    @property
+    def _daily_kline_cache_meta(self):
+        return self._daily_state().cache_meta
+
+    @_daily_kline_cache_meta.setter
+    def _daily_kline_cache_meta(self, value):
+        self._daily_state().cache_meta = value
 
     @property
     def _daily_disk_loaded(self):
@@ -1734,6 +1759,8 @@ class FutuLV3Provider:
                 continue
             self._daily_kline_cache[sym] = bars
             self._daily_kline_cache_time[sym] = ts
+            self._daily_kline_cache_meta[sym] = normalize_basis(
+                entry, bars, fetched_at=ts)
             loaded += 1
         return loaded
 
@@ -1893,7 +1920,16 @@ class FutuLV3Provider:
                     prev = merged.get(sym) or {}
                     if float(prev.get("fetched_at") or 0) > mine_ts:
                         continue
-                    merged[sym] = {"bars": bars, "fetched_at": mine_ts}
+                    meta = normalize_basis(
+                        self._daily_kline_cache_meta.get(sym), bars,
+                        fetched_at=mine_ts)
+                    merged[sym] = {
+                        "bars": bars,
+                        "autype": meta["basis"],
+                        "source": meta["source"],
+                        "as_of": meta["as_of"],
+                        "fetched_at": mine_ts,
+                    }
                 payload = {"version": 1, "symbols": merged}
                 tmp = (f"{_DAILY_DISK_PATH}.{os.getpid()}.{threading.get_ident()}."
                        f"{time.time_ns()}.tmp")
@@ -2194,6 +2230,30 @@ class FutuLV3Provider:
             return self._get_cached_kline(_cache_sym)  # 降级返回缓存
 
     def get_daily_kline(self, symbol: str, count: int = 60) -> Optional[List[Dict]]:
+        """Legacy list-only API; fetch behavior is identical to the metadata API."""
+        bars, _basis = self.get_daily_kline_with_basis(symbol, count=count)
+        return bars
+
+    def get_daily_kline_with_basis(self, symbol: str, count: int = 60):
+        """Return ``(bars, basis)`` from the same single fetch/cache lookup.
+
+        ``basis.autype`` is QFQ only for a post-fix explicit Futu write/fetch;
+        legacy cache entries without the field remain UNKNOWN.  No NONE request
+        is made by this API.
+        """
+        bars = self._get_daily_kline_bars(symbol, count=count)
+        futu_symbol = self._to_futu_symbol(symbol)
+        metadata = None
+        cached = self._daily_kline_cache.get(futu_symbol)
+        if bars and cached and bars[-1] is cached[-1]:
+            metadata = self._daily_kline_cache_meta.get(futu_symbol)
+        else:
+            last = getattr(self, "_daily_kline_last_result", {}).get(futu_symbol)
+            if last and bars and last[0] and bars[-1] is last[0][-1]:
+                metadata = last[1]
+        return bars, normalize_basis(metadata, bars)
+
+    def _get_daily_kline_bars(self, symbol: str, count: int = 60) -> Optional[List[Dict]]:
         """获取日K线历史数据 (不做当日过滤，返回完整历史日线)
 
         与 get_kline(ktype="K_DAY") 的区别:
@@ -2401,11 +2461,25 @@ class FutuLV3Provider:
                 self._daily_kline_nodata_strikes.pop(futu_symbol, None)
                 self._daily_kline_nodata_until.pop(futu_symbol, None)
 
+                # The SDK request intentionally omits autype: its historical default
+                # is QFQ, and changing that request/default is outside this batch.
+                fetched_ts = time.time()
+                basis_meta = normalize_basis({
+                    "autype": "QFQ",
+                    "source": "futu_lv3.request_history_kline",
+                    "as_of": str(klines[-1].get("time") or "")[:10],
+                    "fetched_at": fetched_ts,
+                }, klines)
+                if not hasattr(self, "_daily_kline_last_result"):
+                    self._daily_kline_last_result = {}
+                self._daily_kline_last_result[futu_symbol] = (klines, basis_meta)
+
                 # 写入缓存 (只在数据新鲜时写入)
                 if DATA_CACHE_PUBLICATION_ALLOWED.get():
                     with self._daily_disk_lock:
                         self._daily_kline_cache[futu_symbol] = klines
-                        self._daily_kline_cache_time[futu_symbol] = time.time()
+                        self._daily_kline_cache_time[futu_symbol] = fetched_ts
+                        self._daily_kline_cache_meta[futu_symbol] = basis_meta
                         # [RFC-171] 落盘 (节流 30s) — 供下次进程重建后盘前批次直接复用
                         self._daily_disk_dirty = True
                         self._daily_disk_save()

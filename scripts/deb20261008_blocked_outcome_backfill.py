@@ -43,6 +43,12 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from app.data.daily_bar_basis import (
+    get_daily_bars_with_basis,
+    raw_anchor_comparable,
+    same_bar_ratio_comparable,
+)
+
 logger = logging.getLogger("ftseek.scripts.blocked_outcome_backfill")
 
 # 加载 .env.us (MarketDataRouter 从 env 读 key) — 与 backfill_forward_returns.py 同模式
@@ -97,38 +103,58 @@ def _recover_direction(row: Dict[str, Any]) -> tuple[Optional[str], str]:
     return None, "unrecoverable"
 
 
-def _bars_by_date(router, symbol: str) -> Dict[str, Dict[str, Any]]:
-    bars = router.get_daily_bars(symbol, count=45)
+def _bars_by_date_with_basis(router, symbol: str):
+    bars, bar_basis = get_daily_bars_with_basis(router, symbol, count=45)
     out: Dict[str, Dict[str, Any]] = {}
     for bar in bars or []:
         bar_date = bar.get("time", "")
         if bar_date:
             out[bar_date] = bar
-    return out
+    return out, bar_basis
+
+
+def _bars_by_date(router, symbol: str) -> Dict[str, Dict[str, Any]]:
+    bars, _basis = _bars_by_date_with_basis(router, symbol)
+    return bars
 
 
 def _compute_fills(direction: str, entry: float, inst_date: str,
-                   bars: Dict[str, Dict[str, Any]]) -> Dict[str, float]:
-    """与 ic_tracker 逐字同口径的四列回填 (entry/open 双锚 × 当日/次日)。"""
-    from app.utils.holiday_calendar import nth_trading_day_after
+                   bars: Dict[str, Dict[str, Any]],
+                   basis_info: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Entry/open 双锚回填；raw entry 跨基时该列 None=UNKNOWN。
 
-    updates: Dict[str, float] = {}
+    open→close 两端来自同一已标基日K，复权因子在比率中抵消，故 QFQ 可保留；
+    原始 entry 仅与 NONE 比较。None 绝不进入数值聚合，台账渲染为 UNKNOWN。
+    """
+    from app.utils.holiday_calendar import nth_trading_day_after
+    from app.data.daily_bar_basis import basis_from_bars, normalize_basis
+
+    basis_info = normalize_basis(basis_info) if basis_info else basis_from_bars(list(bars.values()))
+    entry_ok = raw_anchor_comparable(basis_info)
+    ratio_ok = same_bar_ratio_comparable(basis_info)
+    updates: Dict[str, Any] = {}
+
+    def put(field, value, comparable):
+        updates[field] = value if comparable else None
+
     sign = _sign(direction)
     day0 = bars.get(inst_date)
     open0 = float((day0 or {}).get("open", 0) or 0)
     close0 = float((day0 or {}).get("close", 0) or 0)
     if close0 > 0:
-        updates["fwd_return_intraday"] = round(sign * (close0 - entry) / entry, 6)
+        put("fwd_return_intraday", round(sign * (close0 - entry) / entry, 6), entry_ok)
         if open0 > 0:
-            updates["fwd_return_intraday_open"] = round(sign * (close0 - open0) / open0, 6)
+            put("fwd_return_intraday_open",
+                round(sign * (close0 - open0) / open0, 6), ratio_ok)
     t1 = nth_trading_day_after("US", date.fromisoformat(inst_date), 1)
     if t1 is not None:
         bar1 = bars.get(t1.isoformat())
         close1 = float((bar1 or {}).get("close", 0) or 0)
         if close1 > 0:
-            updates["fwd_return_t1"] = round(sign * (close1 - entry) / entry, 6)
+            put("fwd_return_t1", round(sign * (close1 - entry) / entry, 6), entry_ok)
             if open0 > 0:
-                updates["fwd_return_t1_open"] = round(sign * (close1 - open0) / open0, 6)
+                put("fwd_return_t1_open",
+                    round(sign * (close1 - open0) / open0, 6), ratio_ok)
     return updates
 
 
@@ -198,9 +224,9 @@ def main() -> int:
         enable_futu_lv3=os.environ.get("ENABLE_FUTU_LV3", "true").lower() in ("true", "1", "yes"),
     )
 
-    bars_memo: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    bars_memo: Dict[str, tuple] = {}
     provenance: list[Dict[str, Any]] = []
-    n_filled = n_already = n_unrecoverable = 0
+    n_filled = n_already = n_unrecoverable = n_basis_mismatch = 0
     for row in rows:
         # 幂等按字段级: 只填当前 NULL 的列 (当日 intraday 已填、次日 bar 未出的行,
         # 次日 rerun 仍可补 t1 — 行级跳过会永久漏补)
@@ -213,24 +239,33 @@ def main() -> int:
         symbol = str(row["symbol"])
         if symbol not in bars_memo:
             try:
-                bars_memo[symbol] = _bars_by_date(router, symbol)
+                bars_memo[symbol] = _bars_by_date_with_basis(router, symbol)
             except Exception as bars_err:  # 单标的失败不阻断全批 (R5 留痕)
                 logger.warning("拉取日线失败 %s: %s", symbol, bars_err, exc_info=True)
-                bars_memo[symbol] = {}
-        bars = bars_memo[symbol]
+                bars_memo[symbol] = ({}, None)
+        bars, bar_basis = bars_memo[symbol]
         if not bars:
             n_unrecoverable += 1
             provenance.append({"id": row["id"], "date": row["date"],
                                "symbol": row["symbol"], "status": "no_bars"})
             continue
         computed = _compute_fills(direction, float(row["entry_price"]),
-                                  str(row["date"]), bars)
-        updates = {k: v for k, v in computed.items() if row.get(k) is None}
+                                  str(row["date"]), bars, basis_info=bar_basis)
+        unknown_fields = sorted(k for k, v in computed.items() if v is None)
+        updates = {k: v for k, v in computed.items()
+                   if v is not None and row.get(k) is None}
+        display_fills = {k: ("UNKNOWN" if v is None else v) for k, v in computed.items()}
         prov = {"id": row["id"], "date": row["date"], "symbol": symbol,
                 "recovered_direction": direction, "recovery_source": source,
-                "entry_price": row["entry_price"], "fills": updates,
+                "entry_price": row["entry_price"], "fills": display_fills,
+                "basis": bar_basis, "basis_mismatch_fields": unknown_fields,
                 "status": "dry" if args.dry else "filled"}
-        if not updates:
+        if unknown_fields:
+            n_basis_mismatch += 1
+            prov["status"] = "basis_mismatch"
+            if updates and not args.dry:
+                db.update_instruction_tracking(row["id"], updates)
+        elif not updates:
             if computed:
                 prov["status"] = "already_filled"
                 n_already += 1
@@ -253,7 +288,7 @@ def main() -> int:
     total = len(rows)
     print(f"\n═══ F4 被拦行结局回填 {'(DRY)' if args.dry else ''} ═══")
     print(f"  人群 n={total} | 本次填充 {n_filled} | 已有值跳过 {n_already} | "
-          f"不可恢复 {n_unrecoverable}")
+          f"basis_mismatch/UNKNOWN {n_basis_mismatch} | 不可恢复 {n_unrecoverable}")
     fillable = total - n_already
     rate = (100.0 * (n_filled + n_already) / total) if total else 0.0
     print(f"  填充率 (含既有): {rate:.1f}%  (判据 ≥80%: "

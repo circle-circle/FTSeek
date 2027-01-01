@@ -30,6 +30,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from app.core.paths import get_trade_records_db  # noqa: E402
+from app.data.daily_bar_basis import (  # noqa: E402
+    basis_from_bars,
+    normalize_basis,
+    raw_anchor_comparable,
+)
 
 A10_START = "2026-07-01"
 FEE_BPS_CAP = 11.54          # admission.max_fee_bps (仅作参照, 结算用真实佣金公式)
@@ -42,7 +47,10 @@ def load_bars(path: Path) -> dict:
     d = json.loads(path.read_text(encoding="utf-8"))
     out = {}
     for sym, payload in (d.get("symbols") or {}).items():
-        out[sym] = {b["time"][:10]: b for b in (payload.get("bars") or [])}
+        bars = payload.get("bars") or []
+        by_date = {b["time"][:10]: b for b in bars}
+        by_date["_basis"] = normalize_basis(payload, bars)
+        out[sym] = by_date
     return out
 
 
@@ -81,9 +89,17 @@ def checkpoint_direction(day: str, sym: str, alt_day: str | None = None) -> str 
     return None
 
 
-def settle(direction: str, entry: float, sl, tp, bar, notional: float) -> dict | None:
+def settle(direction: str, entry: float, sl, tp, bar, notional: float,
+           basis_info=None) -> dict | None:
     if not bar or entry <= 0:
         return None
+    basis_info = normalize_basis(basis_info) if basis_info else basis_from_bars([bar])
+    if not raw_anchor_comparable(basis_info):
+        return {
+            "status": "UNKNOWN", "basis_status": "basis_mismatch",
+            "r_close_pct": None, "r_path_pct": None, "exit_kind": "UNKNOWN",
+            "fee_pct": None, "daily_bar_basis": basis_info,
+        }
     hi, lo, close = bar["high"], bar["low"], bar["close"]
     long_ = direction in ("BUY", "LONG")
     sign = 1.0 if long_ else -1.0
@@ -103,7 +119,9 @@ def settle(direction: str, entry: float, sl, tp, bar, notional: float) -> dict |
         how = "CLOSE"
     f = fee_pct(entry, notional)
     return {"r_close_pct": r_close - f, "r_path_pct": r_path - f,
-            "exit_kind": how, "fee_pct": f}
+            "exit_kind": how, "fee_pct": f,
+            "status": "KNOWN", "basis_status": "ok",
+            "daily_bar_basis": basis_info}
 
 
 def boot_ci_by_day(rows, key, seed=SEED, iters=BOOT):
@@ -152,6 +170,7 @@ def main(argv=None) -> int:
         notional_med = 5618.0
 
     settled, skipped = [], Counter()
+    unknown_rows = []
     for date, sym, dirn, raw, meta in rows:
         try:
             d = json.loads(raw or "{}")
@@ -168,7 +187,9 @@ def main(argv=None) -> int:
         tp = d.get("planned_take_profit") or d.get("planned_target")
         ts = str(ec.get("abandoned_at") or "")
         day = ts[:10] or date
-        bar = (bars.get(sym) or {}).get(day)
+        symbol_bars = bars.get(sym) or {}
+        bar = symbol_bars.get(day)
+        bar_basis = symbol_bars.get("_basis")
         if bar is None:
             skipped["no_bar"] += 1
             continue
@@ -191,19 +212,33 @@ def main(argv=None) -> int:
         if resolved is None:
             skipped["unknown_direction"] += 1
             continue
-        out = settle(resolved, float(entry), sl, tp, bar, notional_med)
+        out = settle(resolved, float(entry), sl, tp, bar, notional_med,
+                     basis_info=bar_basis)
         if out is None:
             skipped["bad_price"] += 1
             continue
         out.update({"date": day, "symbol": sym, "direction": resolved,
                     "entry": float(entry), "sl": sl, "tp": tp, "score": d.get("score")})
+        if out.get("status") == "UNKNOWN":
+            skipped["basis_mismatch"] += 1
+            unknown_rows.append(out)
+            continue
         settled.append(out)
 
     n = len(settled)
     print(f"== P2b entry_confirm 弃单反事实结算 (A10 起, 弃单行 {len(rows)})")
     print(f"   结算成功 {n} 行; 跳过 {dict(skipped)}; 参考名义额 ${notional_med:,.0f}")
     if n == 0:
-        print("无可结算样本")
+        print("无可结算数值样本; UNKNOWN 行保留在 skipped/unknown_rows")
+        if unknown_rows:
+            out = {"schema": "p2b_entry_confirm_settlement_v1",
+                   "abandoned_rows": len(rows), "settled": 0,
+                   "skipped": dict(skipped), "notional_ref": notional_med,
+                   "status": "UNKNOWN", "rows": [], "unknown_rows": unknown_rows}
+            if args.json:
+                Path(args.json).write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n",
+                                           encoding="utf-8")
+            return 0
         return 1
 
     print(f"\n{'括号':10s} | {'n':>3s} | {'均值%':>8s} | {'中位%':>7s} | {'胜率':>6s} | 日聚类CI95")
@@ -234,7 +269,7 @@ def main(argv=None) -> int:
            "limitations": ["日K high/low 含入场前价格 ⇒ B 括号对多头偏悲观",
                            "未建模保本/追踪移动止损与隔夜",
                            "费用按佣金地板公式估算, 名义取 A10 中位"],
-           "rows": settled}
+           "rows": settled, "unknown_rows": unknown_rows}
     if args.json:
         Path(args.json).write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(f"-> {args.json}")

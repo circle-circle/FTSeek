@@ -877,6 +877,10 @@ def run_signal_ic_backfill(dry_run: bool = False) -> Dict[str, int]:
             if snap_idx is None or trade_date_actual is None:
                 continue
 
+            # close_t0 and every forward close come from this same daily-bar
+            # series.  No raw execution/plan price is mixed in, so a QFQ/HFQ
+            # scale factor cancels in each close-to-close ratio; keep this
+            # ratio consumer while absolute raw-entry PnL consumers fail UNKNOWN.
             close_t0 = date_to_close.get(trade_date_actual)
             close_t1 = date_to_close.get(sorted_dates[snap_idx + 1]) if snap_idx + 1 < len(sorted_dates) else None
             close_t5 = date_to_close.get(sorted_dates[snap_idx + 5]) if snap_idx + 5 < len(sorted_dates) else None

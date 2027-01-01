@@ -19,8 +19,10 @@ def _insert(connection, symbol, direction, decision_id, exit_time, net, metadata
 def _cache(tmp_path):
     path = tmp_path / "daily.json"
     path.write_text(json.dumps({"symbols": {
-        "US.LONG": {"bars": [{"time": "2026-11-09", "close": 102.0}]},
-        "US.SHORT": {"bars": [{"time": "2026-11-09", "close": 51.0}]},
+        "US.LONG": {"autype": "NONE", "source": "test_unadjusted",
+                    "bars": [{"time": "2026-11-09", "close": 102.0}]},
+        "US.SHORT": {"autype": "NONE", "source": "test_unadjusted",
+                     "bars": [{"time": "2026-11-09", "close": 51.0}]},
     }}), encoding="utf-8")
     return path
 
@@ -82,7 +84,8 @@ def test_da_cohort_risk_uses_early_close_and_timestamped_daily_bars(tmp_path, mo
     connection.execute("update trade_records set trade_date='2026-11-27'")
     cache = tmp_path / "early_close.json"
     cache.write_text(json.dumps({"symbols": {
-        "US.OPEN": {"bars": [{"time": "2026-11-27 00:00:00", "close": 110.0}]},
+        "US.OPEN": {"autype": "NONE", "source": "test_unadjusted",
+                    "bars": [{"time": "2026-11-27 00:00:00", "close": 110.0}]},
     }}), encoding="utf-8")
 
     out = build_da_cohort_risk(connection, "2026-11-27", cache)
@@ -98,6 +101,29 @@ def test_da_cohort_risk_uses_early_close_and_timestamped_daily_bars(tmp_path, mo
     full_md, _ = render_md(build(connection, "2026-11-27"))
     assert "13:00 ET 前已平仓" in full_md
     assert "16:00 ET 前已平仓" not in full_md
+
+
+def test_qfq_open_mtm_is_unknown_and_position_count_survives(tmp_path):
+    connection = _create_db()
+    _insert(connection, "US.SNDK", "SHORT", "DA-SNDK", None, None, {},
+            entry=1737.99, quantity=10)
+    cache = tmp_path / "qfq.json"
+    cache.write_text(json.dumps({"symbols": {
+        "US.SNDK": {"autype": "QFQ", "source": "futu_test",
+                    "as_of": "2026-11-09", "fetched_at": 1.0,
+                    "bars": [{"time": "2026-11-09", "close": 217.24875}]},
+    }}), encoding="utf-8")
+
+    out = build_da_cohort_risk(connection, "2026-11-09", cache)
+
+    assert out["open_trade_count"].value == 1
+    assert out["open_gross_mtm"].value is None
+    assert out["open_mtm_complete"].value is False
+    assert out["open_mtm_basis_mismatch_symbols"].value == ["US.SNDK"]
+    position = out["positions"][0]
+    assert position["gross_mtm"] is None
+    assert position["gross_mtm_status"] == "UNKNOWN"
+    assert position["basis_status"] == "basis_mismatch"
 
 
 def test_unknown_net_is_na_everywhere_not_zero(tmp_path, monkeypatch):

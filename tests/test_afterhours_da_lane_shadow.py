@@ -86,10 +86,19 @@ def test_confirmation_ttl_and_distance():
 
 
 def test_paper_returns_sign_and_missing():
-    bar = {"open": 110.0, "close": 90.0}
+    bar = {"open": 110.0, "close": 90.0, "basis": "NONE"}
     assert paper_returns("LONG", 100.0, bar)["paper_open_pct"] == pytest.approx(10.0)
     assert paper_returns("SHORT", 100.0, bar)["paper_open_pct"] == pytest.approx(-10.0)
     assert paper_returns("LONG", 100.0, None) == {"paper_open_pct": None, "paper_close_pct": None}
+
+
+def test_paper_returns_qfq_raw_decision_price_is_unknown():
+    result = paper_returns("SHORT", 800.0,
+                           {"open": 100.0, "close": 90.0, "basis": "QFQ"})
+    assert result["paper_open_pct"] is None
+    assert result["paper_close_pct"] is None
+    assert result["paper_status"] == "UNKNOWN"
+    assert result["basis_status"] == "basis_mismatch"
 
 
 def _conn():
@@ -116,7 +125,8 @@ def test_build_rows_actual_outcome_and_b_lane():
               "\"invalidation_triggers\":[{\"metric\":\"收盘价\",\"operator\":\">\",\"value\":\"469.64\",\"deadline\":\"2026-12-03\"}]}')")
     c.execute("INSERT INTO trade_records VALUES ('US.AMD','2026-12-03','afterhours','EXT-1','LONG',"
               "'2026-12-03T17:47:00-05:00','2026-12-04T09:31:00-05:00',490.99,-276.2,'OVERNIGHT_GAP_STOP')")
-    cache = {"US.AMD": {"bars": [{"time": "2026-12-03 00:00:00", "open": 460, "close": 490.43},
+    cache = {"US.AMD": {"autype": "NONE", "source": "test_unadjusted",
+                        "bars": [{"time": "2026-12-03 00:00:00", "open": 460, "close": 490.43},
                                  {"time": "2026-12-04 00:00:00", "open": 465.19, "close": 451.14}]}}
     rows = build_rows(c, {"2026-12-03": {"US.AMD": _funnel_row()}}, cache)
     r = rows["2026-12-03"]["US.AMD"]
@@ -129,9 +139,11 @@ def test_build_rows_actual_outcome_and_b_lane():
 
 def test_build_rows_paper_and_pending():
     c = _conn()
-    cache = {"US.XOM": {"bars": [{"time": "2026-12-03 00:00:00", "open": 160, "close": 162.0},
+    cache = {"US.XOM": {"autype": "NONE", "source": "test_unadjusted",
+                        "bars": [{"time": "2026-12-03 00:00:00", "open": 160, "close": 162.0},
                                  {"time": "2026-12-04 00:00:00", "open": 165.0, "close": 160.0}]},
-             "US.YYY": {"bars": [{"time": "2026-12-03 00:00:00", "open": 10, "close": 10.0}]}}
+             "US.YYY": {"autype": "NONE", "source": "test_unadjusted",
+                        "bars": [{"time": "2026-12-03 00:00:00", "open": 10, "close": 10.0}]}}
     days = {"2026-12-03": {"US.XOM": _funnel_row("US.XOM", price=162.59, chg=0.76, stage="selected"),
                            "US.YYY": _funnel_row("US.YYY", price=10.0, chg=1.0, stage="selected")}}
     rows = build_rows(c, days, cache)

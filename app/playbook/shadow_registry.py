@@ -5481,6 +5481,33 @@ REGISTRY: list[ShadowItem] = [
               "内存同业映射为影子本地常量, 不改生产 sector map/DA 注入/REAL/MU/HK 手动仓。",
     ),
     ShadowItem(
+        id="overnight_event_eligibility_snapshot",
+        name="RFC-240 EOD 事件可得性与隔夜资格输入快照 (只读)",
+        status=ShadowStatus.OBSERVING,
+        description="RFC-240 §9 下一机械点 (用户2027-01-01批准): ET15:40–15:50 对每个开放 "
+                    "PLAYBOOK_SIM 仓记录事件 verdict (含 NO_CHANGE)、带偏移时间、USD 入场/当时价、"
+                    "报价龄、毛/净浮盈、gap q99、instruction/decision 身份及当时 EOD 输入。 "
+                    "豁免只调用 overnight_decision 权威入口；patient/缺价/陈价等不可复现时如实标 "
+                    "decision_reproducible=false。SQLite 全部 mode=ro+query_only，Futu 仅读快照，"
+                    "不下单/不写交易库/不推送。",
+        data_path="data/shadow/overnight_event_eligibility/latest.json",
+        config_key=None,
+        min_n=1,
+        count_mode="json_key:counts.snapshots_total",
+        graduation_criteria="PERMANENT_MEASURE: RFC-240 事前可判读性测量，无独立毕业门；"
+                            "经济判读仍受 RFC-240 §6 两项覆盖率>=95%、n>=120、>=40 ET 日约束，"
+                            "任何隔夜资格门/减仓接线须另立 RFC + 用户裁。",
+        eval_script="scripts/overnight_event_eligibility_report.py",
+        eval_on_demand=True,
+        no_adjudication_reason="PERMANENT_MEASURE: 只补未来样本可判读性，不产生资格门或交易授权。",
+        dormant_reason="cron 仅建议未安装；主会话部署前 latest.json 缺失属预期。",
+        created="2027-01-01",
+        notes="写方 scripts/overnight_event_eligibility_snapshot.py；产物 snapshots.jsonl + latest.json。"
+              "建议 cron 45 3,4 * * 1-5 (Asia/Shanghai)，脚本内部 ET 时窗自动处理冬/夏令时；"
+              "本批未安装 cron、未改 .env、未重启。回滚=注释 cron，历史 JSONL 留档。"
+              "scripts-only 运行不需主服务重启；注册表新条目在运行中服务可见性需主会话按需重启。",
+    ),
+    ShadowItem(
         id="overnight_gap_budget_shadow",
         name="B4 隔夜跳空风险预算每仓每晚前瞻影子 (只读)",
         status=ShadowStatus.OBSERVING,

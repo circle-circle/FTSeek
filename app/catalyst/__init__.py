@@ -5,7 +5,7 @@
 - event_classifier.py: 催化事件分类器 (关键词+LLM)
 - catalyst_debate.py: 3模型并行辩论引擎
 - reverse_catalyst.py: 行情先行→新闻确认 (反向催化)
-- postmarket_review.py: 盘后催化回看 + 教训提取
+- 盘后回看实现已归档：archive/retired_modules_20270101/app/catalyst/postmarket_review.py
 - sources/: 一手信息源 (HKEX, CSRC)
 
 集成点:

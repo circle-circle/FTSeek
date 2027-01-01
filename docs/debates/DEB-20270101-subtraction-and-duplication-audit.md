@@ -144,3 +144,47 @@
 - **测试**：主会话合并复跑本批 10 个测试文件 **97 passed**；`tests/test_ops_scripts_sync.py` 3 passed。子代理报告的 large-move 套件 20F 为既有夹具缺桩，非本批回归，未代改。
 - **本批未做**：B3 裁停 KILLED/无注册采集（须逐项裁决，部分喂 prompt 或共享遥测）；R2 regime 双取数（`publish_cache=False` 是刻意的新鲜度语义，需单独取证）；C2 归档 8 个零 import 模块（需迁移测试与配置锚）；D5 推送旁路收口；canonical 400 天保留的**实际 DELETE** 与既有库 `DROP INDEX`（代码已具备能力，生产未执行，且现有数据最早已 2026-10-09，400 天窗内本就不会删）；R4 内存帽沿用 12-12 批次。
 - **下一自然窗验证点**：合并 ERROR 告警与四条兜底不再双扫；05:25 ensure→05:47 replay 的 no_bars 不增；周日综合复盘能单独产出两份周报；周报在输入未变时不再每 5 分钟重建，且迟到成交仍能触发订正版。
+
+## 11. C2 归档前六面零引用审计（2027-01-01）
+
+用户明确批准继续执行 C2，归档而非删除，不重启、不提交。检索字面量覆盖 8 个文件的模块路径、文件 stem、公开类/函数名及 `price_calibration` 配置键；目标定义、历史文档和基线快照不计生产消费者。
+
+| 调用面 | 实际检查 | 命中与分类 / 访问结果 |
+|---|---|---|
+| 仓内引用 | 全仓 Grep 上述字面量，另对 `app/`、`scripts/` 做精确静态 import 检索，并核 `ops/`、`tests/`、`config/`、`app/core/config*`、`archive/` | 7 个候选无生产 import；命中为自身 docstring、仅目标测试、`post_market_audit.py` 的历史注释、`data/{except_stack,debug_swallow}_baseline.json` 历史基线及 DEB/历史文档。`price_calibrator` 另有 `recommendations.price_calibration` 空配置锚和 `test_provider_singleton.py` 源码契约，归档时同步解除。`options_selector` 另有活跃 hook 命中，见下。 |
+| crontab | `crontab -l`；Grep `/etc/crontab`、`/etc/cron.d/*`、`docs/references/crontab-loop-baseline.txt` | 全部可读；8 个目标字面量均 0 命中。 |
+| systemd | `systemctl cat ftseek-us`；Grep `/etc/systemd/system` | 全部可读；服务仅经工作目录与 `start.sh` 启动，目标字面量 0 命中。 |
+| Hermes prompt | Grep `/root/.hermes/cron/jobs.json` | 文件可读；目标字面量 0 命中。 |
+| Git hooks | 枚举并 Grep `.git/hooks` 全部活跃文件（非仅 sample） | `options_selector` 命中 `.git/hooks/commit-msg:20` 的 `HIGH_RISK_PATTERNS`，属活跃治理引用，故该模块停止归档；其余 7 个 0 命中。 |
+| 调度/动态字符串 | 全仓检索 `_load_script_module`、`importlib`、`import_module`、`spec_from_file_location`、`__import__`、`getattr` 及目标字符串；逐核 `scheduler_core.py:2390` 的 `scripts/<name>.py` 加载清单 | `_load_script_module` 实载清单无目标；动态 import/getattr 与按路径加载均无目标命中。除上述 hook 外，7 个候选六面均无生产消费者。 |
+
+归档测试策略：只测退役实现的用例随源码存入 `archive/retired_modules_20270101/tests/`，不纳入活跃 pytest 收集；同文件中的现役模块测试原样保留。`price_calibration` 空节随 `price_calibrator` 解除，`options_selector` 及其测试、hook 均不动。
+
+### 11.1 执行与验证
+
+- **已归档 7 个**：`postmarket_review`、`price_calibrator`、`llm_classifier`、`exit_reason_registry`、`event_signal_generator`、`embedding_matcher`、`symbol_lock_registry`，均以 `git mv` 保留原目录形态迁入 `archive/retired_modules_20270101/app/`；归档 README 记录原路径、消费者、原因、测试来源与恢复方法。
+- **跳过 1 个**：`options_selector` 因 `.git/hooks/commit-msg:20` 活跃治理引用而停止，不删除绕过，不改 hook。
+- **测试迁移**：从 7 个混合测试文件抽出 16 个仅测退役实现的用例，保存为归档下 6 个测试文件；现役测试继续覆盖同文件其余模块。`test_provider_singleton.py` 仅移除已归档源码的契约目标。
+- **配置锚**：解除 `recommendations.price_calibration`。首轮配置普查另抓出归档后新增的 4 个孤儿叶，故同步移除仅属本批模块的 `catalyst.postmarket`、`llm.features.news_classifier`、`llm_features.news_classifier/news_multilang/news_signal_gen`、`news_relevance.embedding`；现役 `news_relevance.entities/smart_engine` 保留。
+- **零引用复核**：`app/`、`scripts/`、`ops/`、`tests/` 无指向 7 个旧模块的 import；全仓 import 字面量仅剩归档测试和归档模块自身 docstring。历史 DEB、分析结果与 `data/*baseline.json` 为历史记录，不改写。
+- **验证**：归档前同口径定向/配置基线 **158 passed**；归档后最终定向 14 文件 **142 passed, 1 warning**（减少的 16 个用例已全部归档），`tests/test_ops_scripts_sync.py` 单独 **3 passed**。首轮组合测试曾 **1 failed/141 passed**，失败为上述配置孤儿叶，修复后复跑全绿。25 个本批/归档 Python 文件 `python3 -m py_compile` 通过，`git diff --check` 通过。最终日志 `/tmp/ftseek-c2-archive-tests-20270101.log`；复跑：
+
+  ```bash
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. ./venv/bin/python -m pytest -q -p no:cacheprovider \
+    tests/test_review_exit_day_date_fn.py tests/test_recommendations.py \
+    tests/test_provider_singleton.py tests/coordinator/test_llm_features.py \
+    tests/coordinator/test_llm_chain_fixes.py tests/regression/test_trade_storage.py \
+    tests/coordinator/test_smart_relevance.py tests/coordinator/test_p0_p1_p2_fixes.py \
+    tests/test_ops_scripts_sync.py tests/test_config_validate_quick.py \
+    tests/test_config_key_census.py tests/test_config_key_reverse_census.py \
+    tests/test_config_container.py tests/regression/test_config_governance.py
+  ```
+- **边界**：未重启、未提交、未跑全仓 pytest；主会话统一部署。工作树中其他 agent 的 RFC-240/隔夜事件资格文件不属于本批，未触碰。
+
+## 11. C2 归档执行与隔夜资格首轮读数（2027-01-01）
+
+- **C2 已归档 7 个模块**（`archive/retired_modules_20270101/`）：postmarket_review、price_calibrator、llm_classifier、exit_reason_registry、event_signal_generator、embedding_matcher、symbol_lock_registry；配置锚 `catalyst.postmarket.*` 与 `llm.news_classifier` 同步移除。`options_selector` **跳过**——活跃 `.git/hooks/commit-msg` 仍引用。16 个专属用例迁入归档，活跃面旧路径 import=0。
+- **主会话修正**：归档遗产测试仍按旧路径 import，直接收集会产生 16 个 ModuleNotFoundError；已在 `archive/retired_modules_20270101/tests/conftest.py` 设 `collect_ignore_glob`，默认不收集、保留作复原凭据。活跃相关测试 **68 passed**、配置校验选择器 **1 passed**、ops-sync **3 passed**。
+- **部署**：MainPID **2970992**，启动冒烟 **8/8**（含 ConfigValidator），四个未平仓一致，无在途出场。
+- **RFC-240 首轮只读分析**：新增 `scripts/overnight_event_eligibility_report.py` 与 9 项契约测试；隔夜池 121 笔/59 ET 日、净 -9270.25、t=-5.01、MDE80 91.40bps，`OVERNIGHT_GAP_STOP` 39 笔全部确认跨夜、净 -10390.31；但事件事前覆盖与 `would_hold_overnight` 可判定率均 **0/121**，判 **INSUFFICIENT**，无经济结论。详见 RFC-240 §9 与下一机械点。
+- 未提交 commit。

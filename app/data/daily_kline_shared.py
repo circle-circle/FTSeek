@@ -17,6 +17,8 @@ from typing import Dict, List, Any, Optional
 class DailyDiskState:
     cache: Dict[str, List[Dict[str, Any]]] = field(default_factory=dict)
     cache_time: Dict[str, float] = field(default_factory=dict)
+    # symbol -> {autype, source, as_of, fetched_at}; legacy misses stay UNKNOWN.
+    cache_meta: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     loaded: bool = False
     dirty: bool = False
     last_flush: float = 0.0

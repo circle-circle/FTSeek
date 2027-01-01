@@ -1,4 +1,5 @@
 """Tests for app.playbook.ic_tracker — 幂等性保障."""
+import json
 import sqlite3
 from datetime import date, timedelta
 from unittest.mock import MagicMock
@@ -36,6 +37,7 @@ class TestBackfillForwardReturns:
                     "open": close_price * 0.99,
                     "high": close_price * 1.01,
                     "low": close_price * 0.98,
+                    "basis": "NONE", "source": "test_unadjusted",
                 })
             return bars
 
@@ -140,3 +142,37 @@ class TestBackfillForwardReturns:
 
         assert updated == 0
         assert calls == ["US.CCC"]  # 只敲一次门
+
+    def test_sndk_split_qfq_raw_entry_is_unknown_and_still_counted(self, db):
+        """修复前SHORT会产生+87.5%假收益；修复后NULL=UNKNOWN且行数保留。"""
+        inst = self._insert_instruction(
+            db, symbol="US.SNDK", direction="SELL_SHORT",
+            entry_price=1737.99, trade_date="2026-11-19")
+        bars = [
+            {"time": "2026-11-19", "open": 217.0, "high": 218.0,
+             "low": 216.0, "close": 217.24875,
+             "basis": "QFQ", "source": "futu_test"},
+            {"time": "2026-11-20", "open": 217.1, "high": 218.0,
+             "low": 216.0, "close": 217.24875,
+             "basis": "QFQ", "source": "futu_test"},
+        ]
+        legacy_fake_return = (1737.99 - 217.24875) / 1737.99
+        assert legacy_fake_return == pytest.approx(0.875)
+        md = MagicMock()
+        md.get_daily_bars.return_value = bars
+
+        updated = backfill_forward_returns(db, md, trade_date="2026-11-20")
+
+        assert updated == 1, "UNKNOWN must not silently drop the instruction count"
+        row = db.get_instruction_by_id(inst["id"])
+        assert row["fwd_return_intraday"] is None
+        assert row["fwd_return_t1"] is None
+        assert row["fwd_return_t1_adj"] is None
+        # Same-series open→close ratio remains valid because adjustment cancels.
+        assert row["fwd_return_intraday_open"] is not None
+        metadata = row["metadata_json"]
+        metadata = json.loads(metadata) if isinstance(metadata, str) else metadata
+        assert metadata["fwd_return_basis_status"] == "basis_mismatch"
+        assert metadata["fwd_return_status"] == "UNKNOWN"
+        assert metadata["fwd_return_basis"]["basis"] == "QFQ"
+        assert "fwd_return_intraday" in metadata["fwd_return_unknown_fields"]

@@ -218,7 +218,8 @@ def test_run_idempotent_and_record_only(tmp_path, monkeypatch, capsys):
     ec = _mk_event_db(event_db); _ins_event(ec); ec.close()
     nc = _mk_news_db(news_db); nc.close()
     kline = tmp_path / "k.json"
-    kline.write_text(json.dumps({"symbols": {"US.SNDK": {"bars": [
+    kline.write_text(json.dumps({"symbols": {"US.SNDK": {
+        "autype": "NONE", "source": "test_unadjusted", "bars": [
         {"time": "2026-12-07 00:00:00", "open": 90.0, "close": 92.0}]}}}))
     out = tmp_path / "out"
     argv = ["--trade-db", str(trade_db), "--event-db", str(event_db), "--news-db", str(news_db),
@@ -245,12 +246,31 @@ def test_settlement_math_long():
     pair = {"identity": "x", "trade_id": 1, "verdict_ts_utc": "2026-12-07T13:15:00+00:00"}
     trade = {"symbol": "US.SNDK", "direction": "LONG", "quantity": 10, "entry_price": 100.0,
              "exit_time": "2026-12-07T14:30:00+00:00", "exit_price": 85.0, "fees_est": 1.99}
-    kline = {"US.SNDK": {"bars": [{"time": "2026-12-07 00:00:00", "open": 90.0, "close": 92.0}]}}
+    kline = {"US.SNDK": {"autype": "NONE", "source": "test_unadjusted",
+                         "bars": [{"time": "2026-12-07 00:00:00", "open": 90.0, "close": 92.0}]}}
     s = per.settle_candidate(pair, trade, kline, {})
     assert s["status"] == "settled" and s["price_source"] == "rth_open_proxy"
     # shadow=(90-100)*10-1.99-0.9=-102.89; actual=(85-100)*10-1.99=-151.99; delta=+49.10
     assert s["delta_usd"] == pytest.approx(49.10, abs=1e-6)
     assert s["winner_miss"] is False
+
+
+def test_settlement_qfq_daily_leg_is_unknown_and_candidate_survives():
+    pair = {"identity": "split", "trade_id": 1,
+            "verdict_ts_utc": "2026-12-07T13:15:00+00:00"}
+    trade = {"symbol": "US.SNDK", "direction": "SHORT", "quantity": 10,
+             "entry_price": 800.0, "exit_time": "2026-12-07T14:30:00+00:00",
+             "exit_price": 790.0, "fees_est": 1.99}
+    kline = {"US.SNDK": {"autype": "QFQ", "source": "futu_test", "bars": [
+        {"time": "2026-12-07 00:00:00", "open": 100.0, "close": 98.0}]}}
+
+    result = per.settle_candidate(pair, trade, kline, {})
+
+    assert result["trade_id"] == 1
+    assert result["status"] == "basis_mismatch"
+    assert result["pnl_status"] == "UNKNOWN"
+    assert result["delta_usd"] is None
+    assert result["daily_bar_basis"]["basis"] == "QFQ"
 
 
 def test_settlement_awaiting_data_no_fabrication():
