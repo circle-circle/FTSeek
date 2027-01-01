@@ -84,3 +84,53 @@ def test_admission_default_is_off():
     """
     from app.playbook.admission import get_admission_config
     assert get_admission_config().get("max_open_risk_pct") == 4.0
+
+def test_open_risk_detail_discloses_missing_stop_and_semantics(tmp_path):
+    """口径披露 (2027-01-01): 计划毛风险 ≠ 最坏亏损, 缺止损必须显式计数."""
+    db = _mkdb(tmp_path, [
+        ("US.A", 10, 100.0, 95.0, None, None),      # 50
+        ("US.B", 10, 100.0, None, None, None),      # 缺止损
+    ])
+    detail = ph.open_risk_detail(db)
+    assert detail["planned_gross_risk_usd"] == 50.0
+    assert detail["positions"] == 2
+    assert detail["missing_stop_n"] == 1
+    assert "overnight_gap" in detail["excludes"]
+    assert "fees" in detail["excludes"]
+    assert "entry-not-current" in detail["basis"]
+
+
+def test_open_risk_detail_does_not_change_gate_semantics(tmp_path):
+    db = _mkdb(tmp_path, [("US.A", 10, 100.0, 95.0, None, None)])
+    before = ph.heat_reason({"max_open_risk_pct": 1.0}, 10.0, 10000.0, db_path=db)
+    ph.open_risk_detail(db)
+    after = ph.heat_reason({"max_open_risk_pct": 1.0}, 10.0, 10000.0, db_path=db)
+    assert before == after
+
+
+def test_open_risk_detail_read_failure_clears_stale_detail(tmp_path):
+    good = _mkdb(tmp_path, [("US.A", 10, 100.0, 95.0, None, None)])
+    ph.open_risk_detail(good)
+    bad = tmp_path / "missing.db"
+    detail = ph.open_risk_detail(bad)
+    assert detail["status"] == "UNKNOWN"
+    assert detail["planned_gross_risk_usd"] == 0.0
+    assert detail["missing_stop_n"] is None
+
+
+def test_read_failure_invalidates_cached_total_and_detail(tmp_path):
+    """回归 (2027-01-01 Kimi 复核): 失败后不得出现「旧 total + 被清空的明细」."""
+    db = _mkdb(tmp_path, [
+        ("US.A", 10, 100.0, 95.0, None, None),
+        ("US.B", 10, 100.0, None, None, None),
+    ])
+    assert ph.open_risk_detail(db)["missing_stop_n"] == 1
+    conn = sqlite3.connect(db)
+    conn.execute("DROP TABLE open_positions")
+    conn.commit()
+    conn.close()
+    assert ph.open_risk_usd(db, use_cache=False) == (0.0, 0)   # fail-open
+    detail = ph.open_risk_detail(db)
+    assert detail["status"] == "UNKNOWN"
+    assert detail["planned_gross_risk_usd"] == 0.0             # 不是旧的 50
+    assert detail["missing_stop_n"] is None

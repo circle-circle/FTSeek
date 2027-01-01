@@ -35,6 +35,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Any
 
+from app.review.review_snapshot import (
+    DAILY_LLM_SQL,
+    get_review_snapshot,
+    summarize_closed_by_source,
+)
+
 logger = logging.getLogger("ftseek_us.review.orchestrator")
 
 # P2 修复 (2026-05-03): 路径通过环境变量可配置
@@ -70,94 +76,25 @@ class ReviewDataCollector:
             logger.warning(f"[Collector] 查询失败 ({Path(target).name}): {e}")
             return []
     
-    def collect_daily(self, date: str) -> Dict:
-        """采集日级复盘数据 (P0 修复 2026-05-08: 添加 source_type 分类)
-        P0 修复 (2026-07-07): JOIN playbook_instructions 注入 MFE/MAE/conditions/thesis，
-        让 LLM 复盘能看到"信号方向正确率"而非只看到 pnl/exit_reason。
-        """
-        # JOIN trade_records + playbook_instructions
-        # playbook_instructions 含 max_favorable_excursion/max_adverse_excursion/
-        # conditions_json/thesis/matched_patterns_json/pattern_verdict/fwd_return_t1/t3/t5
-        #
-        # 2026-10-28 (DEB-20261028-observability-and-ssot-batch): 原按
-        # `tr.decision_id = pi.decision_id` 关联。playbook_instructions 有 2,978 条
-        # `decision_id=''` 的供给占位行 ⇒ 任一无 decision_id 的成交会与全部占位行做
-        # 笛卡尔匹配。实测 2026-08–09 的 390 笔成交在当前 JOIN 下膨胀为 12,282 行
-        # (31.5×)，复盘统计/LLM 上下文全部失真。
-        # 修复: 权威锚 = trade_records.metadata_json.playbook_instruction_id (= pi.id);
-        # 仅当该锚缺失/失效时，才回退到 **全表唯一且非空** 的 decision_id。
-        # 两个分支都最多命中 1 行 ⇒ 每笔 trade_record 恒只产 1 行，禁止重新扇出。
-        trades = self._query(
-            """SELECT
-                tr.*,
-                pi.max_favorable_excursion  AS mfe,
-                pi.max_adverse_excursion   AS mae,
-                pi.mfe_analysis            AS mfe_analysis,
-                pi.conditions_json         AS pb_conditions,
-                pi.thesis                  AS pb_thesis,
-                pi.matched_patterns_json   AS pb_patterns,
-                pi.pattern_verdict         AS pb_pattern_verdict,
-                pi.fwd_return_t1           AS fwd_t1,
-                pi.fwd_return_t3           AS fwd_t3,
-                pi.fwd_return_t5           AS fwd_t5,
-                pi.confidence              AS pb_confidence,
-                pi.market_regime           AS pb_market_regime,
-                pi.vix_at_generation       AS pb_vix,
-                pi.stop_loss               AS pb_stop_loss,
-                pi.take_profit             AS pb_take_profit
-               FROM trade_records tr
-               LEFT JOIN playbook_instructions pi
-                 ON pi.id = COALESCE(
-                      -- ① 权威锚: metadata_json.playbook_instruction_id
-                      (SELECT p1.id FROM playbook_instructions p1
-                        WHERE p1.id = CAST(
-                          CASE WHEN json_valid(tr.metadata_json)
-                               THEN json_extract(tr.metadata_json,
-                                                 '$.playbook_instruction_id')
-                          END AS INTEGER)),
-                      -- ② 回退: decision_id 非空且全表唯一 (多行即放弃, 不猜)
-                      (SELECT MIN(p2.id) FROM playbook_instructions p2
-                        WHERE p2.decision_id = tr.decision_id
-                          AND p2.decision_id IS NOT NULL
-                          AND p2.decision_id <> ''
-                        GROUP BY p2.decision_id
-                       HAVING COUNT(*) = 1)
-                 )
-               -- DEB-20260903 #131: 原仅按 trade_date(开仓日) 归集, 多日持仓在出场日
-               -- 复盘不可见 — 补出场日匹配 (exit_time 为 ET ISO, substr 取前 10 字符避免
-               -- SQLite date() 对带时区 ISO 转 UTC 造成日期错位)
-               -- DEB-20260904 #213: 补 source 白名单 + 幽灵对账行排除 (NULL 保留式,
-               -- 与 daily_review 主查询同口径) — 原无过滤, 幽灵冲销行/非 playbook
-               -- 来源交易混入辩论上下文, 与 daily_review 同日数字对不上
-               WHERE (tr.trade_date = ? OR substr(tr.exit_time, 1, 10) = ?)
-                 AND tr.source_type IN ('PLAYBOOK_SIM', 'PLAYBOOK_LIVE')
-                 AND (tr.exit_reason IS NULL OR tr.exit_reason != 'PHANTOM_RECONCILE_VOID')
-               ORDER BY tr.created_at""",
-            (date, date)
-        )
-        closed = [t for t in trades if t.get('exit_price') and t.get('exit_price') > 0]
-        
-        # P0 修复 (2026-05-08): 按来源分类统计
-        by_source = {}
-        for t in closed:
-            src = t.get('source_type', 'MAIN_PIPELINE')
-            if src not in by_source:
-                by_source[src] = {'trades': 0, 'wins': 0, 'losses': 0, 'pnl': 0.0}
-            by_source[src]['trades'] += 1
-            # DEB-20260903 #131: 净口径 COALESCE(pnl_net, realized_pnl) —
-            # 与同文件 :2012/:2137/:2208 净口径一致 (原 realized_pnl 毛额不一致)
-            pnl = t.get('pnl_net') if t.get('pnl_net') is not None else (t.get('realized_pnl', 0) or 0)
-            by_source[src]['pnl'] += pnl
-            if pnl > 0:
-                by_source[src]['wins'] += 1
-            elif pnl < 0:
-                by_source[src]['losses'] += 1
-        
-        # 计算胜率
-        for src in by_source:
-            s = by_source[src]
-            s['win_rate'] = s['wins'] / s['trades'] if s['trades'] > 0 else 0
-            s['avg_pnl'] = s['pnl'] / s['trades'] if s['trades'] > 0 else 0
+    def collect_daily(self, date: str, snapshot=None) -> Dict:
+        """采集日级复盘数据；优先消费调度器传入的同版 ReviewSnapshot。"""
+        if snapshot is None:
+            try:
+                snapshot = get_review_snapshot(date, self.db_path)
+            except Exception as exc:
+                logger.warning(f"[Collector] 快照不可用，回退原查询: {exc}", exc_info=True)
+
+        if snapshot is not None:
+            if snapshot.report_date != date or Path(snapshot.db_path) != Path(self.db_path):
+                raise ValueError("ReviewSnapshot 日期或数据库与复盘请求不一致")
+            trades = list(snapshot.llm_trades)
+            closed = list(snapshot.llm_closed_trades)
+            by_source = snapshot.by_source
+        else:
+            # 异常回退：保留原 Collector 的独立查询与降级行为。
+            trades = self._query(DAILY_LLM_SQL, (date, date))
+            closed = [t for t in trades if t.get('exit_price') and t.get('exit_price') > 0]
+            by_source = summarize_closed_by_source(closed)
         
         # 资金状态 (表名: capital_state, 字段: last_update)
         capital = self._query(
@@ -1704,7 +1641,7 @@ class ReviewOrchestrator:
         self.renderer = ReviewRenderer()
         self._lock = threading.Lock()
     
-    def run_daily(self, date: str = None, push_report: bool = True) -> Dict:
+    def run_daily(self, date: str = None, push_report: bool = True, snapshot=None) -> Dict:
         """运行日复盘 — 混合架构: Phase 1+2+3
 
         push_report=False: 只生成/返回 report_text, 不推送。调度器已先推一份
@@ -1718,8 +1655,11 @@ class ReviewOrchestrator:
         
         logger.info(f"[Orchestrator] 开始日复盘: {date}")
         
-        # 1. 数据采集 (基础)
-        data = self.collector.collect_daily(date)
+        # 1. 数据采集 (基础)：调度器生成日报后传入同一对象，迟到成交也不会换版。
+        if snapshot is None:
+            data = self.collector.collect_daily(date)
+        else:
+            data = self.collector.collect_daily(date, snapshot=snapshot)
         logger.info(f"[Orchestrator] 采集完成: {len(data['closed_trades'])} 笔交易")
         
         # 2. 辩论分析 (Phase 1+2: RichContext + Multi-Model Debate)

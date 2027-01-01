@@ -4,7 +4,10 @@
 名义额 max_position_pct), **没有组合层在险上限** —— `max_open_positions=999`,
 实测并发持仓峰值 18 笔 (¥106k 名义 > 权益), 18×$284 ≈ 5.1% 权益同时暴露在止损上。
 
-本模块只做一件事: 把所有未平仓位的「到止损还要亏多少」加总, 与配置的百分比上限比较。
+本模块只做一件事: 把所有未平仓位的「计划毛风险」加总, 与配置的百分比上限比较。
+注意 (2027-01-01 口径澄清): 该值 = |入场 − 有效止损| × 股数, **不是最坏亏损** ——
+不含费用/滑点/隔夜跳空, 也不是当前价到止损的剩余风险; 缺止损仓位不计入合计。
+报表请用 `open_risk_detail()` 拿 `missing_stop_n` 一并披露, 拦截语义不变。
 - 0 = 关闭 (默认, 与 admission 的 `0=不拦` 语义一致)
 - 任何异常 ⇒ **fail-open** (返回 None 不拦): 组合帽读不到库时不应阻断交易,
   但要留 warning, 否则"帽静默失效"会伪装成"帽起作用了"。
@@ -95,13 +98,52 @@ def open_risk_usd(db_path: Optional[Path] = None, *, use_cache: bool = True) -> 
             total += abs(entry - stop) * qty
     except Exception as exc:  # noqa: BLE001 — fail-open 是设计意图
         logger.warning(f"[portfolio_heat] 读 open_positions 失败, 本次不拦: {exc}", exc_info=True)
+        # 失败必须同时作废旧缓存：否则旧 total/count 会配上被清空的明细，
+        # 报表把「读不到」误报成「缺止损 0 笔」。
+        _CACHE["ts"], _CACHE["value"], _CACHE["path"] = 0.0, None, None
+        _DETAIL["value"] = None
         return (0.0, 0)
 
     if missing:
         logger.warning(f"[portfolio_heat] {missing}/{count} 笔持仓缺止损, 其风险未计入合计")
+    _DETAIL["value"] = {"positions": count, "missing_stop_n": missing}
     result = (round(total, 2), count)
     _CACHE["ts"], _CACHE["value"], _CACHE["path"] = now, result, str(path)
     return result
+
+
+_DETAIL: Dict[str, Any] = {"value": None}
+
+
+def open_risk_detail(db_path: Optional[Path] = None) -> Dict[str, Any]:
+    """报表用口径披露；不改变 `heat_reason` 的拦截语义。
+
+    本模块的「在险」是**计划毛风险** = |入场 − 有效止损| × 股数：
+    - 不含费用、滑点与隔夜跳空，因此不是「最坏亏损」，跳空可远超该值；
+    - 以入场价而非当前价计算，不是「从现在到止损的剩余风险」；
+    - 缺止损/价格无效的仓位**不计入合计**，必须连同 `missing_stop_n` 一起披露，
+      缺止损不等于零风险。
+    """
+    total, count = open_risk_usd(db_path, use_cache=(db_path is None))
+    detail = _DETAIL.get("value")
+    if detail is None:
+        return {
+            "status": "UNKNOWN",
+            "planned_gross_risk_usd": total,
+            "positions": count,
+            "missing_stop_n": None,
+            "excludes": ["fees", "slippage", "overnight_gap", "positions_without_stop"],
+            "basis": "abs(entry-effective_stop)*qty; entry-not-current price",
+            "note": "open_positions 读取失败或未成功计算；缺止损计数未知，不得当作 0",
+        }
+    return {
+        "status": "OK",
+        "planned_gross_risk_usd": total,
+        "positions": count,
+        "missing_stop_n": int(detail.get("missing_stop_n", 0)),
+        "excludes": ["fees", "slippage", "overnight_gap", "positions_without_stop"],
+        "basis": "abs(entry-effective_stop)*qty; entry-not-current price",
+    }
 
 
 def heat_reason(cfg: Dict[str, Any], candidate_risk_usd: float, equity: float,
@@ -127,3 +169,4 @@ def heat_reason(cfg: Dict[str, Any], candidate_risk_usd: float, equity: float,
 
 def reset_cache() -> None:
     _CACHE["ts"], _CACHE["value"] = 0.0, None
+    _DETAIL["value"] = None

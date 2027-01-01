@@ -61,6 +61,7 @@
 
 | 事项 | 待裁边界 | 证据 |
 |---|---|---|
+| 2027-01-01 全链路策略与架构评审（多智能体） | **三轮已落地**：①损耗分解报告+组合风险口径（RFC-239）②Kimi复核发现的两个缺陷已修（缓存/明细错位、零名义额除零）并补净额未知行毛额披露(+161.98) ③复盘 ReviewSnapshot 同事务双投影，日报JSON逐键与正文逐字一致 ④报价 QuoteSnapshot 适配器仅接既有双源影子，确认/reprice/退出路径未改。主会话复跑16+193等测试通过，MainPID2965528冒烟8/8，4个未平仓一致。**待裁**：RFC-240 隔夜事件风险×隔夜资格（草案未激活）、SL_INITIAL TCA、反馈环毛净标签；架构项①–③须各自影子流程。**反直觉结论**：DA入场偏移与净bps非单调(r=0.032)，压回计划价不是已证实杠杆；费用9.74bps<MDE38.58。未提交commit | `docs/debates/DEB-20270101-chain-architecture-review.md` §七–§十、RFC-239、RFC-240草案；仅Kimi为独立模型，另两路与主会话同模型 |
 | 2027-01-01 链路减法评估（调度重复/影子存储/运行时空转/代码冗余） | **B1/B2/B4/C1 已落地并重启生效**（MainPID2952622，冒烟8/8，97 定向测试通过，4 个未平仓一致）：对账双跑合一、周报双载体合一、日K错峰（ensure 改 05:25 保住 05:47 replay 依赖）、da-feed 提前至 ET07:30；exit_staging 热文件 131MB→2.34MB、legacy 段冻结于 archive 且结算报告前后逐字节一致；周报生成前查重、日志状态化、101 行不可达块删除。**未做**：B3 裁停采集、R2 regime、C2 归档模块、D5 推送旁路、canonical 实际 DELETE 与 DROP INDEX。下一自然窗复核告警不双扫、replay no_bars 不增、周报订正版仍发 | `docs/debates/DEB-20270101-subtraction-and-duplication-audit.md` §9–§10；备份 `/tmp/crontab.bak-20270101-subtraction-b1`、`/tmp/exit_staging_shadow.jsonl.bak-20270101-pre-split`；未提交 commit |
 | 2027-01-01 智能体框架盘点与清理（已落地） | 用户裁「请执行落地并反馈」后已执行：13 个关闭任务删除（27/27 启用）、ERROR 告警四任务合并为 `*/15 0-8,16-23 * * 1-5`、5 个漂移脚本定向同步（对账测试 3 passed）、18 个无调用方脚本双侧归档（4 个因有测试依赖保留）、两个智能体模型名修复后注册零错误、失效 MCP 与过期定时任务移除、5 个技能失效引用修复＋`playbook-project` 归档、入口文档三处订正＋新建技能索引。**遗留待裁**：Qoder 729 篇自动记忆整体处置、是否立新 OKR、`financial-data-query` 与 `.bashrc` 明文密钥、两组重叠技能合并。未提交、未重启、未改交易链 | `docs/debates/DEB-20270101-agent-framework-inventory-and-cleanup.md` §六执行记录（含回滚方式）、`docs/references/agent-skills-index.md`；备份 `jobs.json.bak-20270101-framework-cleanup` 及各脚本同名备份；合并后 ERROR 告警自然触发窗尚未观察。**当日补修**：合并后系统 crontab 三条兜底仍指旧 job ID 导致同刻双扫，四条 `error_alert_fallback.py` 已统一指向 `9a97c815cf6a`（时间窗不变），台账与线上副本同步，对账测试 3 passed，备份 `/tmp/crontab.bak-20270101-error-alert-merge`，下一自然窗待复核 |
 | I4-4R 历史影子/预注册治理 | 实现反例已修并隔离验证，activation 见 A 区；原批是否补记影子/预注册知情破例仍待裁，不伪造事后影子 | `docs/debates/DEB-20261229-layered-architecture-review.md` §16.8、§17 |
@@ -91,6 +92,20 @@
 
 - 2026-12-24 及以前流水、2026-12-28 精简前现役队列原文：`docs/archive/handoff-archive-2026-12.md`。
 - 2026-11-30 及以前流水：`docs/archive/handoff-archive-2026-11.md`；更早见同目录既有归档。
+
+## 2027-01-01 · 【用户批准架构问题④】共享 QuoteSnapshot 零决策变更实施
+
+- **实施**：新增纯字典适配器，统一价格、源时戳/收取时戳、秒级报价龄、来源、调用方阈值 stale 与降级原因描述；无 router 持有、取数或新门。仅将既有 entry-confirm 双源影子的 cheap `price/timestamp` 改从快照读取，原 `get_quote`、30s 节流和 ERROR 隔离不变；确认仍走 full-context，auto-execute/exit 未接。
+- **凭据**：`app/data/quote_snapshot.py`、`app/playbook/entry_confirm_gate.py`、`tests/test_quote_snapshot.py`；路径对照、字段单位与边界见 `docs/debates/DEB-20270101-chain-architecture-review.md` §九。未改 config/DB/cron/prompt/env。
+- **验证**：确认门/影子/reprice/执行循环 **194P**；router/退出缓存 **27P**；6 组影子 JSON 全键黄金对拍及 `_current_quotes` 返回字典一致；py_compile/scoped diff-check 通过。复跑命令见 DEB §九；日志 `/tmp/ftseek-quote-snapshot-entry.log`、`/tmp/ftseek-quote-snapshot-router-exit.log`。首轮 `price=0` 类型边界已由测试抓获并修复。
+- **未验证/未做**：未跑全仓 pytest、未重启/部署/commit/push。扩跑未修改的 `test_entry_data_bounded_fetch.py` 单跑 **155P/5F**，`test_large_move_exit_reachability.py` 单跑 **3P/20F**，未顺带修复；无自然窗遥测验证。
+
+## 2027-01-01 · 【用户批准架构问题⑤】复盘 ReviewSnapshot 零输出差实施
+
+- **实施**：当日交易行与全量未平仓改为同一 SQLite 读事务的进程内版本化快照；日报使用原 `tr.*` 投影，Orchestrator 使用原 Playbook JOIN 投影，调度器在日报推送后把同一对象传给 LLM 侧。主库/WAL/journal 指纹与周报查重共用；指纹变化必换版，异常保留原查询回退。
+- **凭据**：`app/review/review_snapshot.py`、`daily_review.py`、`review_orchestrator.py`、`app/core/scheduler_triggers.py`、`tests/test_review_snapshot.py`；数据流与边界见 `docs/debates/DEB-20270101-chain-architecture-review.md` §七。未改交易、门限、推送开关、DB schema 或仓外 Hermes。
+- **验证**：新契约 4P；联合复盘/渲染/Obsidian/投递回归 **818P/1S**；日报旧路径与快照路径完整 JSON 逐键、正文逐字一致，周报黄金文本/旧指纹一致；`py_compile` 通过。
+- **未验证/未做**：未跑全仓 pytest、未重启/部署/自然窗验证、未 commit/push；不改已存日报只补发策略，其他诊断与 RichContext 非当日输入未强行并入快照。
 
 ## 2027-01-01 · 【用户「按建议执行落地」】B2 存储减法读取侧与保留能力
 

@@ -113,18 +113,8 @@ def _weekly_review_input_version(week_start: str, week_end: str):
             daily_dir / f"daily_review_{start + timedelta(days=offset):%Y-%m-%d}.json"
             for offset in range((end - start).days + 1)
         )
-        signatures = []
-        for path in sources:
-            try:
-                stat = path.stat()
-                signatures.append((str(path), "present", stat.st_dev, stat.st_ino,
-                                   stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
-            except FileNotFoundError:
-                signatures.append((str(path), "missing"))
-            except OSError:
-                return None
-        payload = json.dumps(signatures, ensure_ascii=False, separators=(",", ":"))
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        from app.review.review_snapshot import fingerprint_paths
+        return fingerprint_paths(sources)
     except Exception:
         # 指纹只是优化；任何异常都回到原有生成+内容哈希查重流程。
         return None
@@ -570,8 +560,10 @@ def check_daily_review(scheduler: 'TradingScheduler'):
                 logger.warning(f"[日报] 已存报告读取失败，将重新生成: {load_err}")
                 review = None
             generated_now = review is None
+            review_snapshot = None
             if generated_now:
                 review = generator.generate(_report_date)
+                review_snapshot = getattr(generator, "review_snapshot", None)
                 # 只有生成并保存成功后才写生成哨兵；失败时下轮仍可重试。
                 try:
                     _review_marker.write_text(_report_date)
@@ -666,8 +658,13 @@ def check_daily_review(scheduler: 'TradingScheduler'):
                     )
                     # P0 (2026-10-18 推送治理): 日报已由 _push_review_text 发出,
                     #   Orchestrator 只做增强分析, 不再独立推一份「盘后复盘报告」。
-                    orch_result = orchestrator.run_daily(
-                        now_et.date().isoformat(), push_report=False)
+                    if review_snapshot is None:
+                        orch_result = orchestrator.run_daily(
+                            now_et.date().isoformat(), push_report=False)
+                    else:
+                        orch_result = orchestrator.run_daily(
+                            now_et.date().isoformat(), push_report=False,
+                            snapshot=review_snapshot)
                     
                     # 注入 LLM 辩论提取的 Issue 到 review dict
                     llm_issues = orch_result.get("llm_issues", [])

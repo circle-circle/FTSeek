@@ -27,6 +27,11 @@ from typing import Dict, List, Any, Optional
 from app.core.paths import get_trade_records_db, get_decisions_db, get_rejections_db, get_reviews_dir
 from app.review.source_attribution import aggregate_source_direction, playbook_source_sql
 from app.review.net_basis import resolve_net_pnl, summarize_open_partial_reductions
+from app.review.review_snapshot import (
+    DAILY_BASE_SQL,
+    OPEN_TRADES_SQL,
+    get_review_snapshot,
+)
 from app.playbook.instruction_attribution import (
     AMBIGUOUS,
     canonical_plan_direction,
@@ -80,43 +85,29 @@ class DailyReviewGenerator:
         
         logger.info(f"生成每日复盘报告 v2.0：{date}")
         
-        # 从 ftseek_us.db 读取交易记录
-        # 2026-08-01: 黑名单改 D3 正向白名单 (DEB-20260730) — 黑名单会被未来新引擎静默穿透
-        # (跨引擎拼接事故第四课); 今日两者等价, 结构性防呆。
-        trades = self._query(
-            # DEB-20260904 #208: ① 补出场日匹配 (同 #131 collect_daily 修复) —
-            #   原仅按 trade_date(开仓日) 取数, 昨开今平的隔夜仓不进当日复盘;
-            # ② `exit_reason != '...'` 在 SQLite 下 NULL(未平仓)行被一并过滤
-            #   (NULL != 常量 = NULL) → open_trades 恒空/过夜持仓段永不渲染,
-            #   改为 NULL 保留式排除幽灵对账行。
-            "SELECT * FROM trade_records WHERE (trade_date = ? OR substr(exit_time, 1, 10) = ?) "
-            "AND source_type IN ('PLAYBOOK_SIM', 'PLAYBOOK_LIVE') "
-            "AND (exit_reason IS NULL OR exit_reason != 'PHANTOM_RECONCILE_VOID') "
-            # DEB-20260903 #127: 删除 trade_mode != 'live' 硬排除 —
-            # 实盘模式下 playbook_live 交易 trade_mode='live' 全被过滤 → 复盘报告为空
-            "ORDER BY created_at",
-            (date, date)
-        )
-        closed_trades = [t for t in trades if t.get('exit_price') and t.get('exit_price') > 0]
+        # ReviewSnapshot 同时供日报统计与 Orchestrator LLM 输入使用；异常时完整保留旧查询。
+        snapshot = None
+        self.review_snapshot = None
+        try:
+            snapshot = get_review_snapshot(date, self.db_path)
+            self.review_snapshot = snapshot
+        except Exception as exc:
+            logger.warning(f"[daily_review] 快照不可用，回退原查询: {exc}", exc_info=True)
 
-        # 2026-11-03 复查修复 (11-02 实证): open_trades 口径从"当日进场未平"扩到
-        #   "全部未平仓" — 原 trades 查询按 trade_date/exit_date=当日过滤, 跨日
-        #   遗留仓 (如 MRK/LMT 10-30 开仓持有到第 3 个交易日) 在日报"过夜持仓"段
-        #   完全隐形 (当日 postmarket 只列了 ACN)。此处单独查全量未平仓再按 id
-        #   去重合并; 不进 trades/closed_trades ⇒ 当日胜率/笔数/PnL 口径不变。
-        _open_same_day = [t for t in trades
-                          if not (t.get('exit_price') and t.get('exit_price') > 0)]
-        _open_all = self._query(
-            "SELECT * FROM trade_records "
-            "WHERE (exit_price IS NULL OR exit_price <= 0) "
-            "AND source_type IN ('PLAYBOOK_SIM', 'PLAYBOOK_LIVE') "
-            "AND (exit_reason IS NULL OR exit_reason != 'PHANTOM_RECONCILE_VOID') "
-            "ORDER BY trade_date, id"
-        )
-        _seen_open_ids = {t.get('id') for t in _open_same_day}
-        open_trades = _open_same_day + [
-            t for t in _open_all if t.get('id') not in _seen_open_ids
-        ]
+        if snapshot is not None:
+            trades = list(snapshot.trades)
+            closed_trades = list(snapshot.closed_trades)
+            open_trades = list(snapshot.open_trades)
+        else:
+            trades = self._query(DAILY_BASE_SQL, (date, date))
+            closed_trades = [t for t in trades if t.get('exit_price') and t.get('exit_price') > 0]
+            _open_same_day = [t for t in trades
+                              if not (t.get('exit_price') and t.get('exit_price') > 0)]
+            _open_all = self._query(OPEN_TRADES_SQL)
+            _seen_open_ids = {t.get('id') for t in _open_same_day}
+            open_trades = _open_same_day + [
+                t for t in _open_all if t.get('id') not in _seen_open_ids
+            ]
 
         # ── 数据源采集 ──
         # ── 数据源采集 ──

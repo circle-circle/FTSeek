@@ -1290,13 +1290,17 @@ def _quote_path_shadow(scheduler: Any, symbol: str, legacy: Dict[str, Any],
         if not _dr or not hasattr(_dr, "get_quote"):
             raise ValueError("router.get_quote 不可用")
         cheap = _dr.get_quote(symbol) or {}
-        _cp, _lp = cheap.get("price"), legacy.get("last")
+        # 共享读模型只描述本次既有 cheap 报价；不切换确认主路径、不新增取数/新鲜度门。
+        from app.data.quote_snapshot import QuoteSnapshot
+        cheap_snapshot = QuoteSnapshot.from_quote(
+            cheap, symbol, received_ts=now, stale_after_seconds=None)
+        _cp, _lp = cheap_snapshot.last, legacy.get("last")
         if _cp is None or _lp is None or float(_cp) <= 0 or float(_lp) <= 0:
             raise ValueError(f"双报价无效: cheap={_cp} legacy={_lp}")
         rec.update({
-            "status": "OK", "cheap_price": _cp,
+            "status": "OK", "cheap_price": cheap_snapshot.last,
             "diff_bps": round((float(_cp) - float(_lp)) / float(_lp) * 10000, 3),
-            "cheap_ts": cheap.get("timestamp"),
+            "cheap_ts": cheap_snapshot.quote_ts,
         })
     except Exception as exc:
         rec["error"] = f"{type(exc).__name__}: {exc}"
