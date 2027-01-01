@@ -38,3 +38,9 @@ cp ops/hermes/foo.py /root/.hermes/scripts/foo.py
 # 对账
 PYTHONPATH=. venv/bin/python -m pytest tests/test_ops_scripts_sync.py -q
 ```
+
+## archive/ 历史脚本
+
+`archive/` 保存已无启用调用方的历史运维脚本，仅作手动复跑与审计凭据，不是现役调度入口。
+归档前须完成六面零引用审计；仍有真实调用方或测试契约依赖的脚本保留在顶层。线上对应目录为
+`/root/.hermes/scripts/archive/`。双向对账测试只扫描顶层；如需回滚，将同名文件移回两侧顶层。

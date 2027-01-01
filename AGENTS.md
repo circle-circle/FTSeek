@@ -3,7 +3,7 @@
 > 本文件是 agent 入口路由，不含细则。**权威内容在 `AGENT.md`**；两处冲突时以 `AGENT.md` 为准。
 > 立此文件的原因：Codex CLI 只自动加载 `AGENTS.md`，Claude Code 只自动加载 `CLAUDE.md`；
 > 本仓治理文件原名 `AGENT.md`（单数），两个 harness 都不会自动注入——治理长期靠 agent 碰巧去读。
-> Claude Code 侧如需同等接线，另建一行 `CLAUDE.md` 指针即可（本批未建，避免第三份拷贝）。
+> Claude Code 侧已建 `CLAUDE.md` 指针（`d46408bb7`），同样只指向 `AGENT.md`，不含第三份细则拷贝。
 
 ## 必读顺序（接手任何任务前）
 
@@ -28,3 +28,4 @@
 - 术语表：`GLOSSARY.md`
 - 文档放置与生命周期：`docs/DOCS-GUIDE.md`
 - 判据字典：`docs/ADJUDICATED-CRITERIA.md`
+- 自定义智能体与技能索引：`docs/references/agent-skills-index.md`

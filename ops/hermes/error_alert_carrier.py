@@ -1,8 +1,9 @@
 #!/usr/bin/env python3.11
-"""FTSeek ERROR/CRITICAL 告警链的 **Hermes no_agent 载体**旁路 (落地面 = 窗1/窗2/窗3/窗4 四 job,
+"""FTSeek ERROR/CRITICAL 告警链的 **Hermes no_agent 载体**旁路 (2027-01-01 起四窗合并为单 job
+`9a97c815cf6a`, 表达式 `*/15 0-8,16-23 * * 1-5`; 原 `f09e6a812d69` / `902765730698` / `8327d30e6b24`
+三 job 已删除, 系统 crontab 四条 `error_alert_fallback.py` 已统一指向存活 job,
 判据零变更, 见 `docs/decisions/RFC-094-error-alert-carrier-window-migration.md` 与台账
-`docs/CONTROL-LOOP-LEDGER.md` §2 的 `crontab-error-alert` / `9a97c815cf6a` / `f09e6a812d69` / `902765730698` /
-`8327d30e6b24` 行)。
+`docs/CONTROL-LOOP-LEDGER.md` §2 的 `crontab-error-alert` / `9a97c815cf6a` 行及 2027-01-01 合并注)。
 
 背景 (为什么存在): `scripts/error_alert.py` 的旧载体是系统 crontab 四行 `*/15 … >> logs/error_alert.log 2>&1`。
 crontab 载体有三处结构性缺口, 均在本项目有实证前科:

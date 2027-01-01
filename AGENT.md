@@ -1,7 +1,7 @@
 # FTSeek-US Agent Notes
 
 > **多模型协作必读**：本文件（运维/架构规矩）→ `handoff.md`（**顶部现役队列是唯一执行入口**，下方为历史证据）→ **`docs/specs/multi-agent-collaboration-charter.md`（协作宪章）** → 相关 DEB。
-> **当前时效（2026-12-04）**：OKR-2026-11 已届期；§5 已于 12-01 冻结 OFFICIAL（KR1 NOT_MET / KR2 MET）。12 月开跑会已正式选 §6② EXT 路径，DA 继续 SIM 基线；11 月 KR4 总评未达标，12 月仅保留五个决策实验槽（见 handoff 顶部）。仓内尚无 OKR-2026-12；新 OKR 批准前，四锁、预注册、一次一变量、行为变更影子先行继续有效。现役任务只从 handoff 顶部队列取，旧条目的“待裁/pending”不得脱离后续凭据自动续做。历史背景：验证期已结束，原 8/31 终裁框架已于 8/23 作废。
+> **当前时效（2027-01-01）**：OKR-2026-11 已届期；§5 已于 12-01 冻结 OFFICIAL（KR1 NOT_MET / KR2 MET）。12 月开跑会已正式选 §6② EXT 路径，DA 继续 SIM 基线；11 月 KR4 总评未达标，12 月五槽见 handoff 顶部。**截至今日仍无 OKR-2026-12 及后续 OKR**（是否立新 OKR 待用户裁，见 `docs/debates/DEB-20270101-agent-framework-inventory-and-cleanup.md`）；新 OKR 批准前，四锁、预注册、一次一变量、行为变更影子先行继续有效。现役任务只从 handoff 顶部队列取，旧条目的“待裁/pending”不得脱离后续凭据自动续做。历史背景：验证期已结束，原 8/31 终裁框架已于 8/23 作废。
 
 ## 运维
 
@@ -35,7 +35,7 @@
   防计数漂移成谎言; 2026-10-15 审计实测 79 项时本文仍写 69）。
 - **新增推送必须走 `app/push/` hub**（去重/聚合/健康监控），禁止直连 notifier 或自写 webhook。存量旁路不顺手迁移，08-29 后按"谁先出 bug 谁先迁"处理；实际数量以当次全量 inventory 为准，不在本文硬编码。
 - **新增熔断/regime 类机制前先查分层地图**：熔断见 `docs/circuit-breaker-map.md`（6 层正交，禁造平行层）；regime 合一待 shadow 分歧率数据（减法R2-5c）。
-- **归档/删除前的零引用验证必须覆盖五个调用面**：仓内 import / crontab / systemd / **Hermes prompt 文本**（`/root/.hermes/cron/jobs.json`）/ **`.git/hooks`**（2026-09-06 实证：`check_undefined_names.py` 被 pre-commit §5.5 引用，却在减法 R2 被当零引用归档，门禁静默失效 ~40 天）—— archive/ 目录必须零 import。
+- **归档/删除前的零引用验证必须覆盖六个调用面**：仓内 import / crontab / systemd / **Hermes prompt 文本**（`/root/.hermes/cron/jobs.json`）/ **`.git/hooks`** / **调度器与字符串动态调用面**（完整流程见仓内技能 `.agents/skills/six-surface-zero-ref`；2026-09-06 实证：`check_undefined_names.py` 被 pre-commit §5.5 引用，却在减法 R2 被当零引用归档，门禁静默失效 ~40 天）—— archive/ 目录必须零 import。
 - **`auto_trading_enabled` 的三处裸 regex 读磁盘是刻意设计**（绕过热重载 60s 延迟的紧急开关语义），勿"优化"成 get_dotted。
 - **重启必跑启动冒烟**（2026-07-26，base.* 事故教训）：`systemctl restart ftseek-us && PYTHONPATH=. ./venv/bin/python scripts/startup_smoke_check.py --wait 90` — 机器断言以 `scripts/startup_smoke_check.py` 实载为准（ConfigValidator/漂移检测/热重载/SSOT 审计/模式一致/入出场快循环/启动错误），禁止用临场 grep 或硬编码历史条数代替（"服务已启动"≠健康，ConfigGov 降级运行就是这么漏的）。删 yaml 段的零引用验证须含隐性消费面：validator REQUIRED_KEYS / config_audit _AUDIT_ITEMS / CRITICAL_KEYS。
 - **新增落库字段必带基数自检**（2026-07-27，"常量退化"已三例：DA conf 罚成 35 / UE conf cap=50 / UE info_source 恒 `LLM_EVENT_REASONING`）：字段落了库但取值退化为常量 → 一切下游切片零区分度且表面无恙。新字段的判分消费端（scorecard 等）必须带 distinct 计数体检，n≥10 且 distinct<2 即 WARNING。参照 `direction_hit_scorecard.py` info_channel 基数自检。
