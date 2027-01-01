@@ -1439,7 +1439,13 @@ def _reconcile_position_store(scheduler):
     if new_symbols or cleaned:
         # 2026-11-17: 报实际纳管数而非过滤前差集 — 原 "+N 新增" 把 playbook 自管/手动/
         # 结算窗/外部仓跳过的候选全算成新增, 与 "内存共 0 个" 矛盾误导排障 (本次收盘核查实证)。
-        logger.info(f"[持仓对账] 完成: +{_added} 纳管, {len(new_symbols) - _added} 跳过, -{cleaned} 清理, 内存共 {scheduler.position_store.count()} 个")
+        # 2027-01-01 R3: 相同的纯跳过结果只在状态变化时打 INFO；实际纳管/清理始终留痕。
+        completion_state = (
+            _added, len(new_symbols) - _added, cleaned, scheduler.position_store.count())
+        previous_state = getattr(scheduler, "_last_reconcile_completion_state", None)
+        if _added or cleaned or completion_state != previous_state:
+            logger.info(f"[持仓对账] 完成: +{_added} 纳管, {len(new_symbols) - _added} 跳过, -{cleaned} 清理, 内存共 {scheduler.position_store.count()} 个")
+        scheduler._last_reconcile_completion_state = completion_state
 
 
 def _remove_from_open_positions_db(symbol: str):

@@ -35,6 +35,61 @@ def _large_move_quote_evidence(quote, book, price, now_et, max_age_s):
     return evidence | {"status": "MATCH"}
 
 
+_PB_STALE_SUMMARY_SEC = 600.0
+
+
+def _log_playbook_stale_quote_state(monitor_playbook_exits: Callable, *, stale: bool,
+                                    oldest_age: float, now_ts: float, logger: Any) -> None:
+    """报价降级日志状态机；只记录日志与计数，不参与报价/退出判定。"""
+    was_stale = bool(getattr(monitor_playbook_exits, "_pb_stale_alerted", False))
+    if stale:
+        total_count = int(getattr(monitor_playbook_exits, "_pb_stale_total_count", 0)) + 1
+        monitor_playbook_exits._pb_stale_total_count = total_count
+        episode_count = (int(getattr(monitor_playbook_exits, "_pb_stale_episode_count", 0)) + 1
+                         if was_stale else 1)
+        monitor_playbook_exits._pb_stale_episode_count = episode_count
+        max_age = max(oldest_age, float(getattr(
+            monitor_playbook_exits, "_pb_stale_max_age", 0.0))) if was_stale else oldest_age
+        monitor_playbook_exits._pb_stale_max_age = max_age
+        if not was_stale:
+            monitor_playbook_exits._pb_stale_alerted = True
+            monitor_playbook_exits._pb_stale_started_at = now_ts
+            monitor_playbook_exits._pb_stale_last_summary_at = now_ts
+            logger.warning(
+                f"[playbook dual] 取价降级: 本轮用兜底价评估退出 (最旧 {oldest_age:.0f}s) "
+                f"— 快循环不停摆, 报价恢复即自动切回实时"
+            )
+            return
+        last_summary = float(getattr(
+            monitor_playbook_exits, "_pb_stale_last_summary_at", now_ts))
+        if now_ts - last_summary >= _PB_STALE_SUMMARY_SEC:
+            monitor_playbook_exits._pb_stale_last_summary_at = now_ts
+            started_at = float(getattr(monitor_playbook_exits, "_pb_stale_started_at", now_ts))
+            logger.warning(
+                f"[playbook dual] 取价降级持续: 本阶段 {episode_count} 轮 "
+                f"(累计 {total_count} 轮), 持续 {max(0.0, now_ts - started_at):.0f}s, "
+                f"当前最旧 {oldest_age:.0f}s / 峰值 {max_age:.0f}s"
+            )
+        return
+
+    if was_stale:
+        episode_count = int(getattr(monitor_playbook_exits, "_pb_stale_episode_count", 0))
+        total_count = int(getattr(monitor_playbook_exits, "_pb_stale_total_count", 0))
+        started_at = float(getattr(monitor_playbook_exits, "_pb_stale_started_at", now_ts))
+        max_age = float(getattr(monitor_playbook_exits, "_pb_stale_max_age", oldest_age))
+        monitor_playbook_exits._pb_stale_last_episode_count = episode_count
+        logger.info(
+            f"[playbook dual] 取价恢复: 本阶段降级 {episode_count} 轮 "
+            f"(累计 {total_count} 轮), 持续 {max(0.0, now_ts - started_at):.0f}s, "
+            f"峰值报价龄 {max_age:.0f}s"
+        )
+        monitor_playbook_exits._pb_stale_alerted = False
+        monitor_playbook_exits._pb_stale_episode_count = 0
+        monitor_playbook_exits._pb_stale_started_at = None
+        monitor_playbook_exits._pb_stale_last_summary_at = None
+        monitor_playbook_exits._pb_stale_max_age = 0.0
+
+
 def monitor_playbook_exits(
     scheduler,
     *,
@@ -177,15 +232,13 @@ def monitor_playbook_exits(
         _pb_oldest_age = 0.0
         for _pb_s in _batch_quotes:
             _pb_oldest_age = max(_pb_oldest_age, time_module.time() - _PB_EXIT_PRICE_CACHE_TS.get(_pb_s, 0.0))
-        if _pb_oldest_age > _PB_EXIT_STALE_ALERT_SEC:
-            if not getattr(monitor_playbook_exits, "_pb_stale_alerted", False):
-                monitor_playbook_exits._pb_stale_alerted = True
-                logger.warning(
-                    f"[playbook dual] 取价降级: 本轮用兜底价评估退出 (最旧 {_pb_oldest_age:.0f}s) "
-                    f"— 快循环不停摆, 报价恢复即自动切回实时"
-                )
-        else:
-                monitor_playbook_exits._pb_stale_alerted = False
+        _log_playbook_stale_quote_state(
+            monitor_playbook_exits,
+            stale=_pb_oldest_age > _PB_EXIT_STALE_ALERT_SEC,
+            oldest_age=_pb_oldest_age,
+            now_ts=time_module.time(),
+            logger=logger,
+        )
 
         # 市场时段 (ET) — 复用 scheduler_triggers.ET (pytz, 处理夏令时)
         now_et = datetime_cls.now(_et)

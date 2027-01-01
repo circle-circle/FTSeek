@@ -239,3 +239,29 @@ class TestExitMonitorDoesNotStallOnHungPriceSource:
         # 上界证据 (非假绿): 批量取价确实发起过且被放弃 (仍在途), 说明阻塞的是取价线程
         assert "batch" in pb._PB_EXIT_FETCH_INFLIGHT, "未走到批量取价 (测试前置失败, 非绿)"
         assert elapsed < 3.0, f"退出监控被挂起的取价源拖住 {elapsed:.2f}s (上界失效)"
+
+
+def test_stale_quote_logs_first_summary_recovery_and_preserves_counts():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from app.playbook.pipeline_parts import exit_monitor_flow as emf
+
+    monitor = SimpleNamespace()
+    log = Mock()
+    emf._log_playbook_stale_quote_state(
+        monitor, stale=True, oldest_age=31.0, now_ts=100.0, logger=log)
+    emf._log_playbook_stale_quote_state(
+        monitor, stale=True, oldest_age=32.0, now_ts=200.0, logger=log)
+    assert log.warning.call_count == 1, "十分钟内不得重复首警"
+    emf._log_playbook_stale_quote_state(
+        monitor, stale=True, oldest_age=40.0, now_ts=700.0, logger=log)
+    assert log.warning.call_count == 2
+    summary = log.warning.call_args_list[1].args[0]
+    assert "本阶段 3 轮" in summary and "累计 3 轮" in summary
+    emf._log_playbook_stale_quote_state(
+        monitor, stale=False, oldest_age=0.0, now_ts=800.0, logger=log)
+    recovery = log.info.call_args_list[0].args[0]
+    assert "取价恢复" in recovery and "本阶段降级 3 轮" in recovery
+    assert monitor._pb_stale_total_count == 3
+    assert monitor._pb_stale_last_episode_count == 3
+    assert monitor._pb_stale_alerted is False

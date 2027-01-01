@@ -114,40 +114,57 @@ def _day_clustered_delta_stats(primary_rows):
             "mde80": 2.8016 * se}
 
 
+def _shadow_segments(path: Path):
+    """按原单文件的 legacy→hot 顺序列出分段；写侧仍只写热文件。"""
+    archive = path.parent / "archive"
+    legacy = sorted(archive.glob(f"{path.stem}_legacy-202611*.jsonl"))
+    return [*legacy, path]
+
+
+def _iter_shadow_lines(path: Path):
+    """逐行拼接冻结 legacy 段和热段，保持拆分前单文件的行序与空行。"""
+    for segment in _shadow_segments(path):
+        with segment.open(encoding="utf-8") as handle:
+            yield from handle
+
+
 def load_positions(path: Path):
-    """流式读取；返回 ({trade_id: rows}, intake)。无身份行绝不冒充独立仓。"""
+    """流式读取热段及 202611 legacy 归档；返回 ({trade_id: rows}, intake)。
+
+    归档按文件名排序后先于热段读取，与原单文件的时间顺序一致；无身份行
+    绝不冒充独立仓，归档也不会被截断或跳过。
+    """
     positions = defaultdict(list)
     intake = defaultdict(int)
     legacy_keys = set()
-    with path.open(encoding="utf-8") as handle:
-        for line in handle:
-            if not line.strip():
-                continue
-            intake["rows_total"] += 1
-            try:
-                row = json.loads(line)
-                symbol = str(row.get("symbol") or "").strip()
-                entry = _number(row.get("entry"))
-                initial = _number(row.get("initial_sl"))
-                current = _number(row.get("cur"))
-                direction = str(row.get("direction") or "").upper()
-                ts = _timestamp(row.get("ts"))
-                if (not symbol or entry is None or entry <= 0 or initial is None
-                        or initial <= 0 or current is None or current < 0
-                        or direction not in ("LONG", "SHORT")):
-                    raise ValueError("invalid symbol/price/direction")
-            except (ValueError, TypeError, KeyError, json.JSONDecodeError):
-                intake["rows_invalid"] += 1
-                continue
-            trade_id = _trade_id(row.get("trade_id"))
-            if trade_id is None:
-                intake["rows_legacy_no_trade_id"] += 1
-                legacy_keys.add((symbol, round(entry, 4), ts.date().isoformat()))
-                continue
-            row["_parsed_ts"] = ts
-            row["trade_id"] = trade_id
-            positions[trade_id].append(row)
-            intake["rows_identified"] += 1
+    for line in _iter_shadow_lines(path):
+        if not line.strip():
+            continue
+        intake["rows_total"] += 1
+        try:
+            row = json.loads(line)
+            symbol = str(row.get("symbol") or "").strip()
+            entry = _number(row.get("entry"))
+            initial = _number(row.get("initial_sl"))
+            current = _number(row.get("cur"))
+            direction = str(row.get("direction") or "").upper()
+            ts = _timestamp(row.get("ts"))
+            if (not symbol or entry is None or entry <= 0 or initial is None
+                    or initial <= 0 or current is None or current < 0
+                    or direction not in ("LONG", "SHORT")):
+                raise ValueError("invalid symbol/price/direction")
+        except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+            intake["rows_invalid"] += 1
+            continue
+        trade_id = _trade_id(row.get("trade_id"))
+        if trade_id is None:
+            intake["rows_legacy_no_trade_id"] += 1
+            legacy_keys.add((symbol, round(entry, 4), ts.date().isoformat()))
+            continue
+        row["_parsed_ts"] = ts
+        row["trade_id"] = trade_id
+        positions[trade_id].append(row)
+        intake["rows_identified"] += 1
     for rows in positions.values():
         rows.sort(key=lambda item: item["_parsed_ts"])
     intake["legacy_position_keys_diagnostic_only"] = len(legacy_keys)

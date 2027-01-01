@@ -291,7 +291,7 @@ class MarketRegimeGate:
             try:
                 vix, vix_observation = _read_vix_with_receipt(self.router)
                 if vix is not None:
-                    logger.info(f"[Regime] VIX from Router: {vix:.2f}")
+                    logger.debug(f"[Regime] VIX from Router: {vix:.2f}")
             except Exception as e:
                 logger.warning(f"[Regime] Failed to get VIX from Router: {e}")
         if vix is None and self.av:

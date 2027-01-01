@@ -1,6 +1,7 @@
 """周报按本周最后交易日及实际收盘点触发，节假日可补偿且不重复。"""
 import inspect
 from datetime import datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import app.core.scheduler_triggers as triggers
@@ -83,11 +84,95 @@ def _wire_weekly_check(monkeypatch, tmp_path, current, pushes):
     monkeypatch.setattr(triggers, "_weekly_review_due_window",
                         lambda now: ("2026-12-28", "2027-01-01"))
     monkeypatch.setattr(triggers, "_WEEKLY_REVIEW_PUSH_STATE", tmp_path / "weekly.json")
+    monkeypatch.setattr(triggers, "_weekly_review_input_version",
+                        lambda start, end: str(current.setdefault("input", 1)))
     monkeypatch.setattr("app.review.weekly_review.generate_weekly_review",
                         lambda start, end: {"x": current["text"]})
     monkeypatch.setattr(triggers, "_format_weekly_review", lambda report: report["x"])
     monkeypatch.setattr(triggers, "_push_review_text",
                         lambda scheduler, text, label, **kw: pushes.append(text) or True)
+
+
+def _count_weekly_generations(monkeypatch, current):
+    generated = []
+    monkeypatch.setattr(
+        "app.review.weekly_review.generate_weekly_review",
+        lambda start, end: generated.append(current["text"]) or {"x": current["text"]})
+    return generated
+
+
+def test_weekly_review_sent_unchanged_skips_before_generation(monkeypatch, tmp_path):
+    current = {"text": "v1", "input": 1}
+    pushes = []
+    _wire_weekly_check(monkeypatch, tmp_path, current, pushes)
+    generated = _count_weekly_generations(monkeypatch, current)
+    scheduler = SimpleNamespace()
+    triggers.check_weekly_review(scheduler)
+    triggers.check_weekly_review(scheduler)
+    triggers.check_weekly_review(SimpleNamespace())  # 新进程只能依赖回执+输入版本
+    assert generated == ["v1"]
+    assert pushes == ["v1"]
+
+
+def test_weekly_review_sent_with_new_input_generates_correction(monkeypatch, tmp_path):
+    current = {"text": "v1", "input": 1}
+    pushes = []
+    _wire_weekly_check(monkeypatch, tmp_path, current, pushes)
+    generated = _count_weekly_generations(monkeypatch, current)
+    monkeypatch.setattr(triggers, "_WEEKLY_REVIEW_CORRECTION_COOLDOWN", timedelta(0))
+    scheduler = SimpleNamespace()
+    triggers.check_weekly_review(scheduler)
+    current.update(text="v2", input=2)
+    triggers.check_weekly_review(scheduler)
+    assert generated == ["v1", "v2"]
+    assert pushes == ["v1", "v2"]
+
+
+def test_weekly_review_unsent_generates_and_pushes(monkeypatch, tmp_path):
+    current = {"text": "v1", "input": 1}
+    pushes = []
+    _wire_weekly_check(monkeypatch, tmp_path, current, pushes)
+    generated = _count_weekly_generations(monkeypatch, current)
+    triggers.check_weekly_review(SimpleNamespace())
+    assert generated == ["v1"]
+    assert pushes == ["v1"]
+    assert (tmp_path / "weekly.json").exists()
+
+
+def test_weekly_review_delivery_failure_retries_generation(monkeypatch, tmp_path):
+    current = {"text": "v1", "input": 1}
+    pushes = []
+    _wire_weekly_check(monkeypatch, tmp_path, current, pushes)
+    generated = _count_weekly_generations(monkeypatch, current)
+    attempts = []
+    monkeypatch.setattr(triggers, "_push_review_text",
+                        lambda scheduler, text, label, **kw: attempts.append(text) or False)
+    scheduler = SimpleNamespace()
+    triggers.check_weekly_review(scheduler)
+    triggers.check_weekly_review(scheduler)
+    assert generated == ["v1", "v1"]
+    assert attempts == ["v1", "v1"]
+    assert pushes == []
+    assert not (tmp_path / "weekly.json").exists()
+
+
+def test_weekly_review_input_version_tracks_db_wal_and_daily_files(monkeypatch, tmp_path):
+    import app.core.paths as paths
+
+    db = tmp_path / "trades.db"
+    reviews = tmp_path / "reviews"
+    reviews.mkdir()
+    monkeypatch.setattr(paths, "get_trade_records_db", lambda: db)
+    monkeypatch.setattr(paths, "get_reviews_dir", lambda: reviews)
+    start, end = "2026-12-28", "2027-01-01"
+    v0 = triggers._weekly_review_input_version(start, end)
+    db.write_text("a", encoding="utf-8")
+    v1 = triggers._weekly_review_input_version(start, end)
+    Path(f"{db}-wal").write_text("wal", encoding="utf-8")
+    v2 = triggers._weekly_review_input_version(start, end)
+    (reviews / "daily_review_2026-12-28.json").write_text("{}", encoding="utf-8")
+    v3 = triggers._weekly_review_input_version(start, end)
+    assert len({v0, v1, v2, v3}) == 4
 
 
 def test_weekly_review_corrections_wait_for_cooldown(monkeypatch, tmp_path):
@@ -96,7 +181,7 @@ def test_weekly_review_corrections_wait_for_cooldown(monkeypatch, tmp_path):
     _wire_weekly_check(monkeypatch, tmp_path, current, pushes)
     scheduler = SimpleNamespace()
     triggers.check_weekly_review(scheduler)
-    current["text"] = "v2"
+    current.update(text="v2", input=2)
     triggers.check_weekly_review(scheduler)
     assert pushes == ["v1"], "冷却期内不得立刻推订正版"
     # 冷却时间归零 (等价于 30 分钟后) → 订正版补推
@@ -115,8 +200,8 @@ def test_weekly_review_corrections_are_capped(monkeypatch, tmp_path):
     monkeypatch.setattr(triggers, "_WEEKLY_REVIEW_CORRECTION_COOLDOWN", timedelta(0))
     scheduler = SimpleNamespace()
     triggers.check_weekly_review(scheduler)          # 首次投递
-    for text in ("v2", "v3", "v4", "v5", "v6"):
-        current["text"] = text
+    for version, text in enumerate(("v2", "v3", "v4", "v5", "v6"), start=2):
+        current.update(text=text, input=version)
         triggers.check_weekly_review(scheduler)
     assert pushes == ["v1", "v2", "v3", "v4"], "最多 3 次订正版, 之后只告警不推送"
     receipt = json.loads((tmp_path / "weekly.json").read_text())

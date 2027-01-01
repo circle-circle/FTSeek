@@ -1227,11 +1227,10 @@ class MarketDataRouter:
     # ── VIX / SPY ─────────────────────────────────────────────────
 
     def _log_vix_fetch(self, vix_est: float, vixy_price: float) -> None:
-        """取数日志降噪 (2026-12-11): 值未变 → DEBUG, 变化才 INFO。
+        """正常 VIX 心跳只落 DEBUG；失败告警与盘前观测汇总保持原级别。
 
-        修前每次取数都打 INFO (prewarm 60s 一腿, 盘前 last_price 恒为昨收 ⇒
-        单日 ~745 行里大量重复同值)。另在 PRE_MARKET 做 record-only 恒等计数,
-        每 60 次 (~1h) 打一条汇总 —— 供"盘前降频"另批裁决取证; 本方法不改取数频率。
+        2027-01-01 R3：值变化仍是正常心跳，不再逐分钟刷 INFO；本方法不改取数频率、
+        数据来源、VIX 数值或任何 regime/交易判断。
         """
         lock = getattr(self, "_vix_log_lock", None)
         if lock is None:  # 绕过 __init__ 的构造路径 (测试 fixture) 也能工作
@@ -1242,7 +1241,7 @@ class MarketDataRouter:
             changed = self._vix_last_logged != vix_est
             self._vix_last_logged = vix_est
         if changed:
-            logger.info(f"[Router] VIX (Futu VIXY last_price代理): VIXY=${vixy_price:.2f} → VIX≈{vix_est:.2f}")
+            logger.debug(f"[Router] VIX (Futu VIXY last_price代理): VIXY=${vixy_price:.2f} → VIX≈{vix_est:.2f}")
         else:
             logger.debug(f"[Router] VIX 未变 (Futu VIXY last_price代理): VIXY=${vixy_price:.2f} → VIX≈{vix_est:.2f}")
         try:

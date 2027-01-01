@@ -18,13 +18,13 @@ def _mk_db(path):
         source_url TEXT, source_published_at TEXT, fetched_at TEXT,
         payload_hash TEXT, raw_artifact TEXT NOT NULL, parse_status TEXT, error TEXT)""")
     conn.execute("""CREATE TABLE canonical_events (
-        event_id TEXT PRIMARY KEY, payload TEXT)""")
+        event_id TEXT PRIMARY KEY, payload TEXT, first_seen_at TEXT)""")
     old = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
     new = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
     conn.execute("INSERT INTO raw_events VALUES ('r-old','S','t','u','p',?, 'h','BODY_OLD','ok','')", (old,))
     conn.execute("INSERT INTO raw_events VALUES ('r-new','S','t','u','p',?, 'h','BODY_NEW','ok','')", (new,))
     conn.execute("INSERT INTO raw_events VALUES ('r-empty','S','t','u','p',?, 'h','','ok','')", (old,))
-    conn.execute("INSERT INTO canonical_events VALUES ('c1','keepme')")
+    conn.execute("INSERT INTO canonical_events VALUES ('c1','keepme',NULL)")
     conn.commit()
     conn.close()
 
@@ -90,7 +90,7 @@ def _mk_source_db(path):
         raw_id TEXT PRIMARY KEY, source_id TEXT, source_tier TEXT,
         source_url TEXT, source_published_at TEXT, fetched_at TEXT,
         payload_hash TEXT, raw_artifact TEXT NOT NULL, parse_status TEXT, error TEXT)""")
-    conn.execute("CREATE TABLE canonical_events (event_id TEXT PRIMARY KEY, payload TEXT)")
+    conn.execute("CREATE TABLE canonical_events (event_id TEXT PRIMARY KEY, payload TEXT, first_seen_at TEXT)")
     now = datetime.now(timezone.utc)
     rows = [
         ("g-5d", "GOOGLE_NEWS_RSS", 5, "G_BODY_5D"),   # 超 3d 窗 → 清
@@ -142,4 +142,58 @@ def test_e1_dry_run_zero_write(tmp_path, monkeypatch):
     conn = sqlite3.connect(str(db))
     assert conn.execute(
         "SELECT raw_artifact FROM raw_events WHERE raw_id='g-5d'").fetchone()[0] == "G_BODY_5D"
+    conn.close()
+
+
+# ── B2/S5 canonical 400 天保留（2027-01-01） ─────────────────────────────
+
+def _mk_canonical_db(path):
+    conn = sqlite3.connect(str(path))
+    conn.execute("""CREATE TABLE raw_events (
+        raw_id TEXT PRIMARY KEY, source_id TEXT, source_tier TEXT,
+        source_url TEXT, source_published_at TEXT, fetched_at TEXT,
+        payload_hash TEXT, raw_artifact TEXT NOT NULL, parse_status TEXT, error TEXT)""")
+    conn.execute("""CREATE TABLE canonical_events (
+        event_id TEXT PRIMARY KEY, first_seen_at TEXT, status TEXT)""")
+    now = datetime.now(timezone.utc)
+    rows = [
+        ("old", now - timedelta(days=401), "UNVERIFIED"),
+        ("recent", now - timedelta(days=399), "UNVERIFIED"),
+        ("missing-time", None, "UNVERIFIED"),
+    ]
+    for event_id, seen_at, status in rows:
+        conn.execute(
+            "INSERT INTO canonical_events VALUES (?,?,?)",
+            (event_id, seen_at.isoformat() if seen_at else None, status),
+        )
+    conn.commit()
+    conn.close()
+
+
+def test_canonical_400_day_retention_is_time_only_and_preserves_missing_time(
+        tmp_path, monkeypatch):
+    db = tmp_path / "es.db"
+    _mk_canonical_db(db)
+    monkeypatch.setattr(ret, "DB", db)
+    out = ret.clean()
+    assert out["canonical_days"] == 400
+    assert out["canonical_rows_to_delete"] == 1
+    assert out["canonical_deleted"] == 1
+    conn = sqlite3.connect(str(db))
+    remaining = {row[0] for row in conn.execute("SELECT event_id FROM canonical_events")}
+    assert remaining == {"recent", "missing-time"}
+    conn.close()
+    # 幂等：第二轮不再删除；raw 无命中也不能提前 return 跳过 canonical 清理。
+    assert ret.clean()["canonical_rows_to_delete"] == 0
+
+
+def test_canonical_dry_run_is_zero_write(tmp_path, monkeypatch):
+    db = tmp_path / "es.db"
+    _mk_canonical_db(db)
+    monkeypatch.setattr(ret, "DB", db)
+    out = ret.clean(dry_run=True)
+    assert out["canonical_rows_to_delete"] == 1
+    assert "canonical_deleted" not in out
+    conn = sqlite3.connect(str(db))
+    assert conn.execute("SELECT COUNT(*) FROM canonical_events").fetchone()[0] == 3
     conn.close()

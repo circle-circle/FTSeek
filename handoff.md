@@ -10,9 +10,9 @@
 
 | 事项 | 下一机械点 | 证据 |
 |---|---|---|
-| R0 净风险/净 RR | 12-28自然审计已验`da_net_risk_summary_v1`：fills4/valid3/geometry4/coverage.75/provisional1，费用未知单列；后续自然审计持续核 | `docs/debates/DEB-20261225-stop-loss-and-net-rr-design.md` §10 |
+| R0 净风险/净 RR | 12-31自然审计已验`da_net_risk_summary_v1`：fills3/valid3/geometry3/coverage1.0/provisional0，费用与几何缺失均0、realized_R<−1=0；后续自然审计持续核 | `docs/debates/DEB-20261225-stop-loss-and-net-rr-design.md` §11 |
 | D0 首日有限修复真实 SIM canary | 下一自然 D0-eligible tick 验证 50/50 分配、patient 状态与旧实验隔离；2027-09-30 死线 | `docs/decisions/RFC-20261228-sim.md` §18–19 |
-| DA/EXT 源头质量与供给可观测性 | 12-28自然五项断言已验；degraded7、RR差异4、事件NEEDS_REVIEW4及来源缺口保留；下一自然运行绑定当前文件身份 | `docs/debates/DEB-20261225-symbol-supply-and-source-validity-audit.md` §8 |
+| DA/EXT 源头质量与供给可观测性 | 根因修复已实施并回放：PTEN prev_close 11.22→11.03；GNVR双缺失改ANALYSIS_UNAVAILABLE不再调LLM；下一自然运行验证；degraded/RR差异/来源缺口继续治理 | `docs/debates/DEB-20261225-symbol-supply-and-source-validity-audit.md` §10 |
 | 推送内容版本与回执一致性 | 下一自然报告验证跨日订正、未知费用与 backfill 修复 | `docs/debates/DEB-20261223-push-versioned-delivery.md` |
 | 周报重复订正版根因修复（RFC-235） | 已改收盘快照+订正版限流；下一 scheduler tick 应只推 1 条订正版随后静默（`logs/ftseek_us.log` 不再每 5 分钟一条 `[周报]…订正版`） | `docs/decisions/RFC-235-weekly-review-capital-close-snapshot.md` |
 | 全量推送盘点与第一批清理 | 下一自然投递窗验收；Hermes delivered 对账、REAL deal_id 实证另批 | `docs/debates/DEB-20261228-push-inventory-and-delivery-cleanup.md` |
@@ -61,6 +61,8 @@
 
 | 事项 | 待裁边界 | 证据 |
 |---|---|---|
+| 2027-01-01 链路减法评估（调度重复/影子存储/运行时空转/代码冗余） | **B1/B2/B4/C1 已落地并重启生效**（MainPID2952622，冒烟8/8，97 定向测试通过，4 个未平仓一致）：对账双跑合一、周报双载体合一、日K错峰（ensure 改 05:25 保住 05:47 replay 依赖）、da-feed 提前至 ET07:30；exit_staging 热文件 131MB→2.34MB、legacy 段冻结于 archive 且结算报告前后逐字节一致；周报生成前查重、日志状态化、101 行不可达块删除。**未做**：B3 裁停采集、R2 regime、C2 归档模块、D5 推送旁路、canonical 实际 DELETE 与 DROP INDEX。下一自然窗复核告警不双扫、replay no_bars 不增、周报订正版仍发 | `docs/debates/DEB-20270101-subtraction-and-duplication-audit.md` §9–§10；备份 `/tmp/crontab.bak-20270101-subtraction-b1`、`/tmp/exit_staging_shadow.jsonl.bak-20270101-pre-split`；未提交 commit |
+| 2027-01-01 智能体框架盘点与清理（已落地） | 用户裁「请执行落地并反馈」后已执行：13 个关闭任务删除（27/27 启用）、ERROR 告警四任务合并为 `*/15 0-8,16-23 * * 1-5`、5 个漂移脚本定向同步（对账测试 3 passed）、18 个无调用方脚本双侧归档（4 个因有测试依赖保留）、两个智能体模型名修复后注册零错误、失效 MCP 与过期定时任务移除、5 个技能失效引用修复＋`playbook-project` 归档、入口文档三处订正＋新建技能索引。**遗留待裁**：Qoder 729 篇自动记忆整体处置、是否立新 OKR、`financial-data-query` 与 `.bashrc` 明文密钥、两组重叠技能合并。未提交、未重启、未改交易链 | `docs/debates/DEB-20270101-agent-framework-inventory-and-cleanup.md` §六执行记录（含回滚方式）、`docs/references/agent-skills-index.md`；备份 `jobs.json.bak-20270101-framework-cleanup` 及各脚本同名备份；合并后 ERROR 告警自然触发窗尚未观察。**当日补修**：合并后系统 crontab 三条兜底仍指旧 job ID 导致同刻双扫，四条 `error_alert_fallback.py` 已统一指向 `9a97c815cf6a`（时间窗不变），台账与线上副本同步，对账测试 3 passed，备份 `/tmp/crontab.bak-20270101-error-alert-merge`，下一自然窗待复核 |
 | I4-4R 历史影子/预注册治理 | 实现反例已修并隔离验证，activation 见 A 区；原批是否补记影子/预注册知情破例仍待裁，不伪造事后影子 | `docs/debates/DEB-20261229-layered-architecture-review.md` §16.8、§17 |
 | L1/L7 执行权威例外矩阵 | 待裁自动/EXT/manual/HK/reduce-only/probe 的权威与共享不变量；queued-trim 已随 MainPID2512116 激活，不顺手迁移或合并 | `docs/debates/DEB-20261229-layered-architecture-review.md` §16.4、§17.8 |
 | D0 治理裁决 | 五槽归属、record-only→真实 canary、死线与授权 framing 仍未裁；自然采样不等于追认，不自动停采/扩样 | `docs/debates/DEB-20261229-layered-architecture-review.md` §7.3、§16.9 |
@@ -89,6 +91,29 @@
 
 - 2026-12-24 及以前流水、2026-12-28 精简前现役队列原文：`docs/archive/handoff-archive-2026-12.md`。
 - 2026-11-30 及以前流水：`docs/archive/handoff-archive-2026-11.md`；更早见同目录既有归档。
+
+## 2027-01-01 · 【用户「按建议执行落地」】B2 存储减法读取侧与保留能力
+
+- **实施**：canonical 复用既有 retention 入口增加 400 天时间窗（无引用登记可证，NULL 时间保留）；signal_snapshots 新库不再建重复 decision 索引并留显式迁移注释；exit_staging 结算器支持 202611 legacy 归档＋热段，写侧不变。
+- **凭据**：`scripts/event_stream_retention.py`、`scripts/exit_staging_shadow_settle.py`、`app/analysis/signal_ic_tracker.py` 及对应 3 个测试文件；设计与边界回写 `docs/debates/DEB-20270101-subtraction-and-duplication-audit.md`「B2 读取侧与保留能力实施记录」。
+- **验证**：定向 **26 passed**、指定 `test_ops_scripts_sync.py` **3 passed**、scoped diff-check 通过；分段测试证明拆前后行序列、解析/intake 与完整结算报告逐键一致。
+- **未验证/未做**：未部署或重启，未跑全仓 pytest，未执行生产清理/VACUUM/DROP INDEX，未切分/压缩生产 JSONL，未触碰既有 `/tmp` 凭据，未 commit/push；生产操作由主会话另裁执行。
+
+## 2027-01-01 · 【用户「是否可以从根源做合理完善和优化」】prev_close与双缺失根因修复
+
+- **PTEN**：`prev_close_reconcile.py`新增零涨跌幅特例，仅盘前价与最新完成日K一致才采用日K纠偏，价格不同/缺价/旧bar继续conflict；真实回放11.22→11.03、effective_chg_pct−1.69→0.00，原始prev_close_raw保留。
+- **GNVR**：新增`_maybe_skip_analysis`，快照与K线双缺失时`ANALYSIS_UNAVAILABLE`并禁止LLM方向/计划，单边可用仍降级；真实回放返回SKIP/UNKNOWN/0，不再无价格锚调LLM。
+- **凭据**：`docs/debates/DEB-20261225-symbol-supply-and-source-validity-audit.md` §10；仓外`prev_close_reconcile.py`、`pipeline.py`及`test_prev_close_reconcile.py`、`test_analysis_availability.py`。
+- **验证**：prev_close/prompt/pipeline/availability联合 **69P**，含零涨跌一致、不同价格冲突、双缺失阻断和单边降级反例；未跑全仓pytest。
+- **部署/未验证**：仅仓外DA Skill由cron新进程加载，未改候选阈值/方向/仓位/REAL/实验判据，未重启/下单/提交或推送；下一自然运行绑定实际行为，未回填历史卡。
+
+## 2027-01-01 · 【用户「请核查确认」】年末自然运行与最新异常复核
+
+- **连续通过**：12-29/30/31方向卡100%含source_quality、claim/fresh不变量无违规、事件简报100%注入。12-31 scanner raw98→kept33/scoring33/0 fail/degraded1、channels_error=[]；仓内165P、仓外52P、完整棘轮/锚点135P/5 warnings。
+- **R0**：fills3/valid3/geometry3/coverage1.0/provisional0，净RR中位1.4696、realized_R+0.1131、风险$914.071、realized_R<−1=0，费用/几何缺失均0，不使用早期2/2或$435.7995旧口径。
+- **残余异常**：PTEN快照prev_close11.22 vs日K11.03偏差1.7226%且pre_change_rate=0；GNVR多源失败/snapshot empty，二者均SKIP/no_instruction无实际坏单。来源重复39、财报渲染20、来源状态18、事件NEEDS_REVIEW6、计划/成交RR差异2仍在。
+- **凭据**：`docs/debates/DEB-20261225-symbol-supply-and-source-validity-audit.md` §9、`DEB-20261225-stop-loss-and-net-rr-design.md` §11；只读审计`/tmp/ftseek-confirm-20261231.json`及最新服务MainPID2926809。
+- **未验证**：全仓pytest未跑；本轮未改代码/config/env/DB、未重启/下单/提交或推送。
 
 ## 2027-01-01 · 【用户「检查所有Agent调整优化合理性，commit以及push，合并main主线」】集成审查与隔离验证
 

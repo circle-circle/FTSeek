@@ -13,6 +13,7 @@ import os
 import time
 import threading
 import json
+import hashlib
 import fcntl
 from datetime import datetime, date, timedelta
 from pathlib import Path
@@ -91,6 +92,64 @@ def _weekly_review_receipt(week_end: str) -> dict:
         return {}
 
 
+def _weekly_review_input_version(week_start: str, week_end: str):
+    """低开销指纹：仅覆盖当前生成器读取的交易 DB 与周内日报文件。
+
+    主库、WAL/journal 和日报均记录存在性、大小、inode 与 mtime/ctime；任何缺失以外的
+    读取异常都返回 None（禁用生成前跳过）。这是偏保守的粗粒度版本：无关 DB 写入也会
+    触发重算，且未来若生成器新增其他输入，必须同步扩展此处，否则不得启用跳过。
+    指纹在生成前取得；生成期间若输入变化，下轮会因版本不同而重算，不会把旧正文误标成新版。
+    """
+    try:
+        from app.core.paths import get_reviews_dir, get_trade_records_db
+        start = datetime.strptime(week_start, "%Y-%m-%d").date()
+        end = datetime.strptime(week_end, "%Y-%m-%d").date()
+        if end < start or (end - start).days > 31:
+            return None
+        db_path = Path(get_trade_records_db())
+        sources = [db_path, Path(f"{db_path}-wal"), Path(f"{db_path}-journal")]
+        daily_dir = get_reviews_dir()
+        sources.extend(
+            daily_dir / f"daily_review_{start + timedelta(days=offset):%Y-%m-%d}.json"
+            for offset in range((end - start).days + 1)
+        )
+        signatures = []
+        for path in sources:
+            try:
+                stat = path.stat()
+                signatures.append((str(path), "present", stat.st_dev, stat.st_ino,
+                                   stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+            except FileNotFoundError:
+                signatures.append((str(path), "missing"))
+            except OSError:
+                return None
+        payload = json.dumps(signatures, ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    except Exception:
+        # 指纹只是优化；任何异常都回到原有生成+内容哈希查重流程。
+        return None
+
+
+def _weekly_review_write_receipt(state: dict) -> None:
+    path = Path(_WEEKLY_REVIEW_PUSH_STATE)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _weekly_review_record_input_version(week_end: str, input_version: str) -> None:
+    """已确认同内容重算后只推进输入版本，不刷新推送时刻或订正计数。"""
+    if not input_version:
+        return
+    try:
+        previous = _weekly_review_receipt(week_end)
+        if not previous.get("pushed_at") or previous.get("input_version") == input_version:
+            return
+        _weekly_review_write_receipt(dict(previous, input_version=input_version))
+    except Exception:
+        logger.warning("[周报] 输入版本状态写入失败（下轮可能重算）", exc_info=True)
+
+
 def _weekly_review_already_sent(week_end: str, content_sha256: str = None) -> bool:
     try:
         state = _weekly_review_receipt(week_end)
@@ -104,18 +163,18 @@ def _weekly_review_already_sent(week_end: str, content_sha256: str = None) -> bo
         return False  # 状态缺失/损坏宁可重推一次，不丢周报
 
 
-def _weekly_review_mark_sent(week_end: str, content_sha256: str = None) -> None:
+def _weekly_review_mark_sent(week_end: str, content_sha256: str = None,
+                             input_version: str = None) -> None:
     try:
         previous = _weekly_review_receipt(week_end)
         previous_sha256 = previous.get("content_sha256")
         is_correction = bool(
             content_sha256 and previous_sha256 and previous_sha256 != content_sha256)
-        path = Path(_WEEKLY_REVIEW_PUSH_STATE)
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps({
+        _weekly_review_write_receipt({
             "week_end": week_end,
             "pushed_at": datetime.now(ET).isoformat(timespec="seconds"),
             "content_sha256": content_sha256 or previous_sha256,
+            "input_version": input_version,
             "supersedes_sha256": (
                 previous_sha256
                 if content_sha256 and previous_sha256 and previous_sha256 != content_sha256
@@ -124,8 +183,7 @@ def _weekly_review_mark_sent(week_end: str, content_sha256: str = None) -> None:
             "correction_count": int(previous.get("correction_count") or 0)
             + (1 if is_correction else 0),
             "legacy_receipt_adopted": bool(previous and not previous_sha256 and content_sha256),
-        }, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, path)
+        })
     except Exception:
         logger.warning("[周报] 跨重启幂等状态写入失败（下轮可能重推）", exc_info=True)
 
@@ -175,8 +233,8 @@ def _weekly_review_correction_block_reason(receipt: dict, now: datetime = None):
         cooldown=_WEEKLY_REVIEW_CORRECTION_COOLDOWN)
 
 
-# Task #30 系统性问题周度归纳 kill switch (2026-09-03, DEB-20260903-trade-attribution-
-# zombie-watch 方案A, 用户裁"按建议执行"): analyze_weekly 唯一数据源 trade_attribution 表
+# Task #30 系统性问题周度归纳 kill switch (DEB-20260903-trade-attribution-zombie-watch,
+# 2026-09-03 方案A, 用户裁"按建议执行"): analyze_weekly 唯一数据源 trade_attribution 表
 # 止于 2026-07-14 (ADR-015 策略隔离), 周五触发只会对着空表静默无操作. 恢复条件: playbook 链
 # 重接归因写入后置 True (与 review_loop 退役⑦ 恢复条件一致).
 _TASK30_SYSTEMIC_ANALYZER_ENABLED = False
@@ -184,8 +242,7 @@ _TASK30_SYSTEMIC_ANALYZER_ENABLED = False
 # Task #16 周频参数优化已退役 (2026-10-03, DEB-20261003 方案A, 用户裁「A」):
 # weekly_optimizer.py + live_backtest_comparison.py 整体删除 (原 kill switch
 # _TASK16_WEEKLY_OPTIMIZER_ENABLED 随之删除 — 模块已不存在, 留 flag = 装饰性配置)。
-# 退役理由/证据/职责归宿见 check_weekly_review 内 Task #16 注释块与
-# docs/debates/DEB-20261003-weekly-optimizer-p26-rebuild.md。
+# 退役理由/证据/职责归宿见 docs/debates/DEB-20261003-weekly-optimizer-p26-rebuild.md。
 # 复活禁止: tests/test_weekly_optimizer_contracts.py 墓碑测试钉住
 # (模块不得复活 + scheduler 不得再引用 + LIVE_CURRENT_PARAMS 虚构基线不得再生)。
 
@@ -870,25 +927,51 @@ def check_weekly_review(scheduler: 'TradingScheduler'):
         try:
             from app.review.weekly_review import generate_weekly_review
             from app.push.reporting import report_content_sha256
+
+            previous_receipt = _weekly_review_receipt(week_end)
+            input_version = _weekly_review_input_version(week_start, week_end)
+            if input_version:
+                # 只有已成功处理过同一输入版本才跳过生成。进程内状态覆盖当轮写回执失败
+                # 与订正达上限；跨重启则必须同时有成功回执、正文哈希和同版本记录。
+                if (getattr(scheduler, "_last_weekly_review", None) == week_end
+                        and getattr(scheduler, "_last_weekly_review_input_version", None) == input_version):
+                    return
+                if (previous_receipt.get("pushed_at")
+                        and previous_receipt.get("content_sha256")
+                        and previous_receipt.get("input_version") == input_version):
+                    scheduler._last_weekly_review = week_end
+                    scheduler._last_weekly_review_content_sha256 = previous_receipt["content_sha256"]
+                    scheduler._last_weekly_review_input_version = input_version
+                    return
+
             report = generate_weekly_review(week_start, week_end)
             review_text = _format_weekly_review(report=report)
             content_sha256 = report_content_sha256(review_text)
-            previous_receipt = _weekly_review_receipt(week_end)
             previous_sha256 = previous_receipt.get("content_sha256")
             if (getattr(scheduler, "_last_weekly_review", None) == week_end
                     and getattr(scheduler, "_last_weekly_review_content_sha256", None) == content_sha256):
+                # 指纹不可用时保留旧去重语义；可用时此分支只兜生成期间的并发变化。
+                if input_version:
+                    scheduler._last_weekly_review_input_version = input_version
+                    _weekly_review_record_input_version(week_end, input_version)
                 return
             if _weekly_review_already_sent(week_end, content_sha256):
                 scheduler._last_weekly_review = week_end
                 scheduler._last_weekly_review_content_sha256 = content_sha256
                 if previous_sha256 is None and previous_receipt:
-                    _weekly_review_mark_sent(week_end, content_sha256)
+                    _weekly_review_mark_sent(week_end, content_sha256, input_version)
+                else:
+                    _weekly_review_record_input_version(week_end, input_version)
+                if input_version:
+                    scheduler._last_weekly_review_input_version = input_version
                 return
             if previous_sha256 and previous_sha256 != content_sha256:
                 block = _weekly_review_correction_block_reason(previous_receipt)
                 if block == "cap":
                     scheduler._last_weekly_review = week_end
                     scheduler._last_weekly_review_content_sha256 = content_sha256
+                    if input_version:
+                        scheduler._last_weekly_review_input_version = input_version
                     logger.warning(
                         "[周报] 订正版已达上限 %d 次/周，内容再变不再推送：%s 至 %s / %s (已推 %s)",
                         _WEEKLY_REVIEW_MAX_CORRECTIONS, week_start, week_end,
@@ -905,113 +988,13 @@ def check_weekly_review(scheduler: 'TradingScheduler'):
                     supersedes_sha256=(previous_sha256 if previous_sha256 != content_sha256 else None)):
                 scheduler._last_weekly_review = week_end
                 scheduler._last_weekly_review_content_sha256 = content_sha256
-                _weekly_review_mark_sent(week_end, content_sha256)
+                if input_version:
+                    scheduler._last_weekly_review_input_version = input_version
+                _weekly_review_mark_sent(week_end, content_sha256, input_version)
                 logger.info(f"[周报] 复盘已确认投递：{week_start} 至 {week_end} / {content_sha256[:12]}")
             else:
                 logger.warning(f"[周报] 投递未确认，保留待重试：{week_start} 至 {week_end}")
                 return
-                
-                # 2026-05-02: 接入完整 review_loop 闭环 (替代已废弃的 AutoTuner)
-                try:
-                    from app.core.review_loop import run_review_loop
-                    loop_result = run_review_loop(report, notifier=scheduler.notifier)
-                    
-                    # 周度特有问题检测
-                    p0_count = len([
-                        a for a in loop_result.get("actions", [])
-                        if "P0" in str(a.get("details", ""))
-                    ])
-                    if p0_count > 0:
-                        logger.warning(f"[WeeklyReview] 检测到 {p0_count} 个 P0 问题")
-                    
-                    logger.info(
-                        f"[ReviewLoop] 周度闭环完成: {loop_result['issues_detected']} 问题, "
-                        f"{loop_result['actions_taken']} 修复"
-                    )
-                except Exception as loop_err:
-                    logger.debug(f"[ReviewLoop] 周度闭环失败 (不影响主流程): {loop_err}")
-                
-                # P3 (2026-05-03): Review Orchestrator 周度增强
-                try:
-                    from app.review.review_orchestrator import get_review_orchestrator
-                    orchestrator = get_review_orchestrator(
-                        notifier=scheduler.notifier,
-                        agent_bridge=scheduler.agent_bridge,
-                    )
-                    # P0 (2026-10-18): 周报已由 _push_review_text 发出, 不再重复推。
-                    orch_result = orchestrator.run_weekly(
-                        week_start, week_end, push_report=False)
-                    logger.info(
-                        f"[Orchestrator] 周复盘增强完成: "
-                        f"mode={orch_result.get('analysis_mode')} | "
-                        f"trades={orch_result.get('trades', 0)}"
-                    )
-                except Exception as oe:
-                    logger.debug(f"[Orchestrator] 周复盘增强失败 (不影响主流程): {oe}")
-
-                # ── Task #16 (2026-05-27): 周频参数优化 — ⛔ 已退役 (2026-10-03) ──
-                # DEB-20261003 方案A (用户裁「A」= 退役收敛): weekly_optimizer.py (957行) +
-                # live_backtest_comparison.py (394行) 整体删除。根因: _replay_trade 是与生产
-                # 退出链零共享代码的 4 参数近似回放 (列名 bug ⇒ SL 反事实从未触发, 头条
-                # sl=-0.4 = tie-break 伪影连续 7 周常量; LIVE_CURRENT_PARAMS 虚构基线三值
-                # 生产配置零命中; 4 参数中 2 个不属于被测链), 它优化的从来不是真实策略。
-                # 退出参数评估职责收敛到既有资产: ①实弹影子 exit_param_shadow +
-                # exit_shadow_graduation 预注册三门 (9/26 裁决留痕) ②官方回放引擎
-                # scripts/exit_replay_backtest.py (复用生产 SSOT _compute_dynamic_effective_sl,
-                # reason_match<0.80 冻结门 + era 分层) ③真源 config/playbook_horizon.yaml。
-                # 周报展示面 = weekly_scorecard_carrier 第三块 exit_shadow_report (真实参数
-                # vs 影子参数对比, 2026-10-03 已落地)。守卫: tests/test_weekly_optimizer_contracts.py
-                # 已由绊线测试转墓碑测试 (钉模块不得复活 + scheduler 不得再引用)。
-                # 历史报告留档 data/optimization_reports/ (零消费者, 仅作伪影证据)。
-                # 详见 docs/debates/DEB-20261003-weekly-optimizer-p26-rebuild.md。
-
-                # ── Task #30 (2026-05-27): 系统性问题周度归纳 ──
-                # 从 trade_attribution 聚合本周系统性问题, 按 systemic_pattern 聚类
-                # 然后推送 Top-3 高优先修复项。于周五 16:00+ ET 触发
-                # (避免依赖周末 scheduler 运行)。
-                # 2026-09-03 DEB-20260903 方案A 退役 (用户裁"按建议执行"): 数据源死表,
-                # 恢复条件见 _TASK30_SYSTEMIC_ANALYZER_ENABLED 注释。
-                try:
-                    if not _TASK30_SYSTEMIC_ANALYZER_ENABLED:
-                        raise RuntimeError(
-                            "Task#30 SystemicIssueAnalyzer 已退役 "
-                            "(DEB-20260903-trade-attribution-zombie-watch: "
-                            "trade_attribution 表止于 2026-07-14)"
-                        )
-                    from app.analysis.systemic_issue_analyzer import SystemicIssueAnalyzer
-                    analyzer = SystemicIssueAnalyzer()
-                    weekly_report = analyzer.analyze_weekly()
-                    if weekly_report and weekly_report.get("total_systemic_issues", 0) > 0:
-                        patterns = weekly_report.get("patterns", {})
-                        top_issues = sorted(
-                            patterns.items(),
-                            key=lambda x: x[1].get("total_loss", 0),
-                        )[:3]
-                        msg_lines = [
-                            f"📋 周度系统性问题报告 ({weekly_report['week']})",
-                            f"共 {weekly_report['total_systemic_issues']} 个系统性问题",
-                        ]
-                        for pattern, data in top_issues:
-                            msg_lines.append(
-                                f"  • {pattern}: {data['count']}次, "
-                                f"损失 ${abs(data.get('total_loss', 0)):.0f}, "
-                                f"严重度={data.get('severity', 'low')}"
-                            )
-                        if scheduler.notifier:
-                            try:
-                                scheduler.notifier.send_text("\n".join(msg_lines))
-                            except Exception as _silent_e:
-                                logger.debug(f"[silent_except:scheduler_triggers.py] {_silent_e}")
-                        logger.info(
-                            f"[系统性问题] 周报生成: {weekly_report['week']}, "
-                            f"issues={weekly_report['total_systemic_issues']}, "
-                            f"patterns={len(patterns)}"
-                        )
-                    else:
-                        logger.info(f"[系统性问题] 本周无系统性问题 ({weekly_report.get('week') if weekly_report else ''})")
-                except Exception as sie:
-                    logger.debug(f"[系统性问题] 周度分析失败: {sie}")
-                # ── Task #30 结束 ──
         except Exception as e:
             logger.error(f"[周报] 复盘推送失败：{e}", exc_info=True)
             

@@ -189,7 +189,12 @@ def _ensure_table():
             conn.execute("CREATE INDEX IF NOT EXISTS idx_snap_date ON signal_snapshots(trade_date)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_snap_realized ON signal_snapshots(realized)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_snap_strategy ON signal_snapshots(strategy_id)")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_snap_decision ON signal_snapshots(decision_id)")
+            # B2/S5 (2027-01-01): decision_id 的 UNIQUE 约束已生成
+            # sqlite_autoindex_signal_snapshots_1，唯一性与等值查询均由它保证；
+            # 新库不再创建重复的 idx_snap_decision。既有库的一次性迁移（由运维
+            # 显式执行，初始化代码绝不自动 DROP）：
+            #     DROP INDEX IF EXISTS idx_snap_decision;
+            # 此迁移不需重建表，也不改变 decision_id 唯一约束或查询结果。
             # P0 fix (2026-06-16): 为已有表添加缺失的 trade_mode 列
             try:
                 conn.execute("ALTER TABLE signal_snapshots ADD COLUMN trade_mode TEXT DEFAULT 'simulate'")

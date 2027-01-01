@@ -64,11 +64,11 @@ print(report)
 **口径纪律 (2026-08-24 修尺子)**: 头条只采信 `day_clustered` 块 (按日聚类, 宪章第9律, 与playbook IC同口径)。`ic_mean`(pooled) 显著性被夸大 ~4 倍 (DEB-20260823 实锤)，仅作诊断参考不得作为结论。报告时格式: "信号IC(日聚类)=day_ic_mean | t | MDE=mde | 可分辨=Yes/No"。distinguishable=False 时必须写"不可分辨(噪声级)"。
 
 ### Step 6: 持仓对账
-position_reconcile.py 已不存在（8/21修复）。改用 live_reconcile_check.py 的落盘结果：
+position_reconcile.py 已不存在（8/21修复）。系统 cron 已独立执行 live_reconcile_check.py；本步只读最近一条落盘产物并摘要，不再重复调用脚本：
 ```bash
-cd /opt/ftseek/FTSeek-US && source venv/bin/activate && env -u PYTHONPATH /opt/ftseek/FTSeek-US/venv/bin/python3  scripts/live_reconcile_check.py 2>&1 | tail -5; tail -2 data/audit/reconcile_live.jsonl
+cd /opt/ftseek/FTSeek-US && tail -n 1 data/audit/reconcile_live.jsonl
 ```
-报告"drift=[] 即零漂移"。若脚本失败，标注原因继续。
+报告"drift=[] 即零漂移"。若无产物或读取失败，标注原因继续。
 
 ### Step 7: OKR 历史对比
 如果 /opt/ftseek/FTSeek-US/data/okr_history.jsonl 存在，读取最后一行与今日对比计算 delta。将今日数据追加到 okr_history.jsonl。

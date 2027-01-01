@@ -125,11 +125,12 @@ def test_task30_systemic_analyzer_disabled_by_default():
     assert st._TASK30_SYSTEMIC_ANALYZER_ENABLED is False
 
 
-def test_task30_gate_is_pinned_in_source():
-    """gate 必须是 try 内 RuntimeError (except logger.debug 优雅吞掉, 周五主流程不受影响),
-    且注释/异常信息携带 DEB 编号与恢复条件指向."""
+def test_task30_unreachable_block_removed_and_retirement_pinned():
+    """C1 删除不可达调用后，保留显式退役开关与模块级恢复条件作墓碑。"""
+    from app.core import scheduler_triggers as st
     src = (PROJECT_ROOT / "app" / "core" / "scheduler_triggers.py").read_text()
+    assert st._TASK30_SYSTEMIC_ANALYZER_ENABLED is False
     assert "_TASK30_SYSTEMIC_ANALYZER_ENABLED = False" in src
-    assert "if not _TASK30_SYSTEMIC_ANALYZER_ENABLED" in src
     assert "DEB-20260903-trade-attribution-zombie-watch" in src
-    assert "已退役" in src and "RuntimeError" in src
+    assert "if not _TASK30_SYSTEMIC_ANALYZER_ENABLED" not in src
+    assert "from app.analysis.systemic_issue_analyzer import SystemicIssueAnalyzer" not in src

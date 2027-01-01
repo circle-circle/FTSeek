@@ -76,6 +76,38 @@ def test_legacy_invalid_and_empty_symbol_rows_never_enter_adjudication(tmp_path,
     assert report["summary"]["n_closed"] == 0
 
 
+def test_legacy_archive_plus_hot_read_is_exactly_equivalent_to_single_file(tmp_path):
+    path, conn = _db(tmp_path)
+    _trade(conn, trade_id=7)
+    shadow = tmp_path / "exit_staging_shadow.jsonl"
+    legacy_rows = [
+        _row(trade_id=None, ts="2026-11-07T10:00:00-05:00"),
+        _row(trade_id=7, ts="2026-11-08T10:00:00-05:00"),
+        {"bad": "legacy-row"},
+    ]
+    hot_rows = [
+        _row(trade_id=7, ts="2026-12-01T10:00:00-05:00", cur=100.3),
+        _row(trade_id=None, symbol="US.LEGACY", ts="2026-12-01T10:00:00-05:00"),
+    ]
+    _write(shadow, legacy_rows + hot_rows)
+    original_lines = shadow.read_text(encoding="utf-8").splitlines(keepends=True)
+    expected_positions, expected_intake = settle.load_positions(shadow)
+    expected_report = settle.build_report(conn, expected_positions, expected_intake, now=NOW)
+
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    _write(archive / "exit_staging_shadow_legacy-202611.jsonl", legacy_rows)
+    _write(shadow, hot_rows)
+
+    # 行级：归档→热段的字节行序列与拆前完全一致（含坏行）。
+    assert list(settle._iter_shadow_lines(shadow)) == original_lines
+    actual_positions, actual_intake = settle.load_positions(shadow)
+    # 解析级与结算级：跨段同仓、legacy 诊断、所有计数和最终报告逐键一致。
+    assert actual_positions == expected_positions
+    assert actual_intake == expected_intake
+    assert settle.build_report(conn, actual_positions, actual_intake, now=NOW) == expected_report
+
+
 def test_actual_crossing_uses_net_pair_and_pre_registered_target_bucket(tmp_path, monkeypatch):
     path, conn = _db(tmp_path)
     _trade(conn, trade_id=1, symbol="US.A", net=0.5)

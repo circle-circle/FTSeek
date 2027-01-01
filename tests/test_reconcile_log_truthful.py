@@ -83,6 +83,17 @@ def test_all_playbook_managed_reports_zero_added(env, caplog):
     assert "内存共 0 个" in lines[0]
 
 
+def test_repeated_noop_reconcile_logs_only_on_state_change(env, caplog):
+    env({"US.AAA": _bp(), "US.BBB": _bp(qty=5, cost=50.0)})
+    sched = _Scheduler()
+    with caplog.at_level(logging.INFO):
+        pm._reconcile_position_store(sched)
+        pm._reconcile_position_store(sched)
+    lines = _done_lines(caplog)
+    assert len(lines) == 1
+    assert "+0 纳管, 2 跳过" in lines[0]
+
+
 def test_mixed_reports_actual_added(env, caplog):
     env({"US.AAA": _bp(), "US.CCC": _bp(qty=7, cost=200.0)})
     sched = _Scheduler()

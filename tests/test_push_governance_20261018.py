@@ -126,7 +126,7 @@ def test_scheduler_triggers_disable_orchestrator_push():
     daily = inspect.getsource(st.check_daily_review)
     weekly = inspect.getsource(st.check_weekly_review)
     assert "push_report=False" in daily, "日复盘未抑制 orchestrator 重复推送"
-    assert "push_report=False" in weekly, "周复盘未抑制 orchestrator 重复推送"
+    assert "orchestrator.run_weekly" not in weekly, "C1 不可达周报增强不得复活"
 
 
 # ══════════ ③ 次日提示内容指纹去重 ══════════

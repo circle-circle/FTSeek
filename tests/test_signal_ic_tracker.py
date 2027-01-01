@@ -78,3 +78,24 @@ def test_non_da_factor_upsert_behavior_is_unchanged(monkeypatch, tmp_path):
             "SELECT factors_json FROM signal_snapshots WHERE decision_id = 'MAIN-1'"
         ).fetchone()[0]
     assert json.loads(raw) == ["new"]
+
+
+def test_fresh_schema_relies_on_unique_decision_index_without_duplicate(
+        monkeypatch, tmp_path):
+    db_path = _use_temp_db(monkeypatch, tmp_path)
+    with sqlite3.connect(db_path) as conn:
+        indexes = {
+            row[1]: row[3]
+            for row in conn.execute("PRAGMA index_list(signal_snapshots)")
+        }
+        assert "idx_snap_decision" not in indexes
+        unique_decision = [
+            name for name, origin in indexes.items()
+            if origin == "u" and name.startswith("sqlite_autoindex_signal_snapshots_")
+        ]
+        assert len(unique_decision) == 1
+        plan = conn.execute(
+            "EXPLAIN QUERY PLAN SELECT id FROM signal_snapshots WHERE decision_id=?",
+            ("DA-1",),
+        ).fetchall()
+        assert any(unique_decision[0] in row[-1] for row in plan)

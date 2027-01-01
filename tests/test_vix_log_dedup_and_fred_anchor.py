@@ -34,7 +34,7 @@ def _reset_opend_log_state(monkeypatch, tmp_path):
 
 # ── 1. 重复成功降噪 ──────────────────────────────────────────────
 
-def test_router_same_value_logs_debug_then_info_on_change(monkeypatch, caplog):
+def test_router_success_heartbeat_is_debug_even_on_change(monkeypatch, caplog):
     r = _bare_router()
     monkeypatch.setattr(vs, "resolve_market_phase", lambda: MarketPhase.TRADING)
     with caplog.at_level(logging.DEBUG, logger="app.data.market_data_router"):
@@ -43,8 +43,8 @@ def test_router_same_value_logs_debug_then_info_on_change(monkeypatch, caplog):
         r._log_vix_fetch(19.20, 22.59)
     infos = [x for x in caplog.records if x.levelno == logging.INFO]
     debugs = [x for x in caplog.records if x.levelno == logging.DEBUG]
-    assert len(infos) == 2          # 首取 + 值变化
-    assert len(debugs) == 1         # 重复同值
+    assert infos == []
+    assert len(debugs) == 3
     assert "18.71" in debugs[0].getMessage()
 
 
