@@ -51,4 +51,11 @@
 
 ## 5. 部署回执
 
-（重启后回填）
+- 提交: `d047c2598`（分支 `fix/20261225-source-quality-observability`，已推送 origin）。共享脏树文件 `config/unified_config.yaml` 仅以 `git hash-object` + `update-index --cacheinfo` 提交本 RFC 的两处清理 hunk（工作区并行未提交的 D0 canary hunk 未被卷入）。
+- 上线: 服务进程于 **2027-01-01 10:29:18 CST** 启动（MainPID 2874093）；本 RFC 代码文件 mtime 10:24:55–10:27:15 均早于该启动时刻，`git diff HEAD` 对 14 个文件为 0（yaml 剩并行 D0 hunk）⇒ 运行中进程加载的代码与本提交一致。该次重启由并行 D0 canary 批触发，未再额外重启以免打断。
+- 重启前核对: `data/ftseek_us.db` `open_positions=4`、`trade_records=1467`；`data/weekly_review_push_state.json` mtime 仍为 08:59:52（无新增推送）。
+- 启动后: 日志 0 ERROR / 0 Traceback；`[周报]` 无新投递（内容 sha 仍 = 回执 1162ecf364ea）；运行探针 `DailyReviewGenerator()._get_capital_state('2026-12-30')` → 97003.0、`_build_capital_trajectory('2026-12-31')` → 14 点。
+
+## 6. 共享 skill 台账
+
+- 2027-01-01 更新 `~/.hermes/skills/devops/ftseek-push-governance/SKILL.md`：新增「同族已修复 (RFC-236)」节（共享 SSOT、限流通用化、默认值对齐、配置清理与实测），并把原「已知同族未修」缩为剩余 orphan 键与 fail-closed 差异。
