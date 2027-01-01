@@ -85,9 +85,6 @@ capital:
       total_pct: 0.25
 catalyst:
   enabled: false
-  postmarket:
-    enabled: true
-    generate_lessons: false
   premarket:
     consensus_threshold: 0.4
     # 2026-10-20 减法批: debate_timeout_seconds/min_severity/scan_news_hours 零读者; 删.
@@ -415,7 +412,6 @@ llm:
     model_agent:
       fallback: qwen
       primary: deepseek
-    news_classifier: qwen-flash
     plan_validator:
       fallback: deepseek
       primary: qwen
@@ -733,19 +729,6 @@ llm_features:
     enabled: false
     # 2027-01-01 RFC-237 死键清理: negative_news_threshold, price_drop_5m_threshold, vix_spike_5m_threshold 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     timeout_sec: 30
-  news_classifier:
-    daily_max_usd: 0.5
-    enabled: true
-    timeout_sec: 20
-  news_multilang:
-    enabled: false
-  news_signal_gen:
-    cooldown_sec: 300
-    enabled: false
-    impacted_min_confidence: 0.7
-    max_position_pct: 0.05
-    min_abs_sentiment: 0.5
-    min_credibility: 0.6
   pre_entry_gate:
     cache_ttl_sec: 300
     daily_max_usd: 1.5
@@ -797,11 +780,6 @@ mode:
     - SPY
     - QQQ
 news_relevance:
-  embedding:
-    enabled: false
-    # 2027-01-01 RFC-237 死键清理: hf_mirror 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
-    model: moka-ai/m3e-small
-    similarity_threshold: 0.5
   entities: {}
   smart_engine:
     enabled: true
@@ -2152,10 +2130,6 @@ recommendations:
   accuracy_tracking:
     # scheduler_triggers.py:273 读; 默认 False ⇒ 准确率追踪此前从未开启
     enabled: false
-  price_calibration:
-    # price_calibrator.py:62 整节读取, 缺省 {} = 全部走模块内 DEFAULTS (含 enabled 默认)
-    # 保持空节仅作锚点; 需要调参时在此覆写 price_calibrator.DEFAULTS 同名键
-    {}
 dynamic_pool:
   # dynamic_pool.py:257 整节读取。子键经 _cfg(dotted_key) 动态拼接, 属静态普查盲区
   # (见本脚本"已知局限"), 故只声明锚点不猜键名 — 猜错键会凭空造出一个假配置面。

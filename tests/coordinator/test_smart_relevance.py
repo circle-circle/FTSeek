@@ -167,27 +167,6 @@ def test_smart_relevance_unicode_safe():
     assert rel.overall_score >= 0
 
 
-# ─── L3 Embedding (可选, lazy 加载) ──────────────────────
-def test_embedding_matcher_lazy_load_no_dep():
-    """sentence-transformers 未装 → is_available 返回 False, 不崩"""
-    from app.news_v2.quality.embedding_matcher import EmbeddingMatcher
-    em = EmbeddingMatcher()
-    # 未装时 _ensure_loaded → False
-    available = em.is_available()
-    # 不崩即可 (不强制 True/False, 取决于环境)
-    assert available in (True, False)
-
-
-def test_embedding_matcher_match_when_unavailable_returns_empty():
-    """不可用时 match_news_to_tickers 返回 []"""
-    from app.news_v2.quality.embedding_matcher import EmbeddingMatcher
-    em = EmbeddingMatcher()
-    # 强制 disabled
-    em._available = False
-    result = em.match_news_to_tickers("Some news")
-    assert result == []
-
-
 # ─── 接入 3 个新闻源后的整合测试 ──────────────────────
 def test_cailianpress_uses_smart_relevance():
     """CailianPressSource._parse 经过 SmartRelevance 过滤"""
@@ -213,6 +192,5 @@ def test_smart_relevance_module_importable():
     for m in [
         "app.news_v2.quality.ticker_dictionary",
         "app.news_v2.quality.smart_relevance",
-        "app.news_v2.quality.embedding_matcher",
     ]:
         importlib.import_module(m)

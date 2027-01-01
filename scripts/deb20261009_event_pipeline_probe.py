@@ -257,7 +257,7 @@ def section_f_news_quality_db() -> dict:
     if dist and dist[0][0] == "other" and dist[0][1] == n:
         print("\n  ⇒ 全表 event_type='other' + tickers 空 + sentiment=0 ⇒ **LLM 分类器只写兜底值**")
         print("     这是「判据字面量≠生产值域 / 空写入」形态: 表在写, 内容恒为兜底")
-        print("     写入方 app/news_v2/processor/llm_classifier.py:227 属已退役 news_v2 链")
+        print("     历史写入方 archive/retired_modules_20270101/app/news_v2/processor/llm_classifier.py:227 属已退役 news_v2 链")
     return {"rows": n, "dist": dist, "tickers_filled": filled}
 
 

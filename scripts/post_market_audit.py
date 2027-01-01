@@ -1121,7 +1121,8 @@ def run_audit(send: bool = True):
                 print(report)
 
         # 催化回看模块已 TOMBSTONE 且生产输入键不存在；不再每日空调用。
-        # 历史实现保留在 app/catalyst/postmarket_review.py，复启须另核输入契约与消费方。
+        # 历史实现归档于 archive/retired_modules_20270101/app/catalyst/postmarket_review.py；
+        # 复启须先恢复模块并另核输入契约与消费方。
 
     finally:
         db.close()

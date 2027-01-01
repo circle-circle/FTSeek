@@ -185,40 +185,6 @@ def test_p0_6_kill_switch_phantom_empty_safe(tmp_path, monkeypatch):
     assert check_kill_switch()
 
 
-# ─── P1-4 per-symbol lock ────────────────────────────────
-def test_p1_4_symbol_lock_independent_symbols():
-    from app.utils.symbol_lock_registry import get_symbol_lock_registry
-    reg = get_symbol_lock_registry()
-    with reg.lock("NVDA", timeout=1.0) as got1:
-        assert got1
-        # 同时另一个 symbol 应能拿到
-        with reg.lock("AMD", timeout=1.0) as got2:
-            assert got2
-
-
-def test_p1_4_symbol_lock_same_symbol_blocks():
-    """同 symbol 在另一线程持锁时, 主线程超时拿不到"""
-    import threading
-    from app.utils.symbol_lock_registry import get_symbol_lock_registry
-    reg = get_symbol_lock_registry()
-    holding = threading.Event()
-    release = threading.Event()
-
-    def hold():
-        with reg.lock("TSLA", timeout=-1):
-            holding.set()
-            release.wait(2)  # 持 2s
-
-    t = threading.Thread(target=hold, daemon=True)
-    t.start()
-    holding.wait(1)
-    # 主线程 0 超时拿
-    with reg.lock("TSLA", timeout=0) as got:
-        assert not got  # 没拿到
-    release.set()
-    t.join()
-
-
 # ─── P1-7 metadata._exit_locked 字段 ───────────────────
 def test_p1_7_position_metadata_exit_locked():
     """metadata._exit_locked 字段在 monitor 中被正确读"""
@@ -264,7 +230,6 @@ def test_all_new_modules_importable():
         "app.utils.datetime_utils",
         "app.utils.atomic_write",
         "app.utils.critical_alerts",
-        "app.utils.symbol_lock_registry",
         "app.observability.watchdog",
     ]
     for m in mods:

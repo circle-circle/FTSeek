@@ -6,7 +6,7 @@
 
 调用点:
 - 盘前: detector.py run_premarket_catalyst_scan 完成后
-- 盘后: postmarket_review.py run_postmarket_catalyst_review 完成后
+- 盘后: 已归档的 postmarket_review 历史实现完成后调用（当前无生产调用）
 """
 
 import logging

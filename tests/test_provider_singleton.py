@@ -59,7 +59,6 @@ def test_no_bare_av_construction_in_hot_paths():
 def test_router_bypass_sites_use_shared_getter():
     targets = (
         "app/recommendations/accuracy_tracker.py",
-        "app/recommendations/price_calibrator.py",
         "app/playbook/data_collector.py",
         "app/us_pipeline/open_checker.py",
     )
