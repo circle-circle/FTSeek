@@ -379,7 +379,10 @@ def run(workdir: Path, db_path: Path) -> dict:
              patch("app.core.scheduler_triggers._MONTHLY_REVIEW_PUSH_STATE",
                    workdir / "data" / "monthly_review_push_state.json"),
              patch("scripts.trigger_gate_report.OUT_PUSH_STATE",
-                   workdir / "data" / "trigger_gate_anchor_push.json")]
+                   workdir / "data" / "trigger_gate_anchor_push.json"),
+             # D0 首日有限修复实臂结算输出，与 conftest 缝表双登记。
+             patch("scripts.d0_first_day_recovery_report.OUT",
+                   workdir / "data" / "shadow" / "d0_first_day_recovery_latest.json")]
     daily_active_pool_module._active_pool_instance = None
     original_pool_init = daily_active_pool_module.DailyActivePool.__init__
 

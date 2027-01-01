@@ -319,24 +319,16 @@ def submit_order(service: "ManualOrderService", order: "ManualOrder",
             service._write_audit(order)
             return {"success": False, "error": "broker_connection_failed"}
 
-        # 2b. [RFC-168] 开仓前置: 账户资金与当前持仓状态须可**实时**确认
-        #     (runtime.capabilities 的服务端等价物 —— 此前该契约只被前端消费,
-        #     "断线只读态" 是 UI 锁不是安全锁, 直接 POST /api/orders 仍会成交)。
-        #     **只作用于开新仓**: 平仓单 (SELL LONG / BUY SHORT) 不受此约束 ——
-        #     断线/数据降级时恰恰最需要能减仓, 拦住它就是"更安全但更危险"。
-        _is_opening = (
-            (order.action == "BUY" and order.direction == "LONG")
-            or (order.action == "SELL" and order.direction == "SHORT")
-        )
-        if _is_opening:
-            from app.web_dashboard.order.write_gates import precheck_place as _pre_place
-            _ok, _msg = _pre_place(service)
-            if not _ok:
-                order.status = "rejected"
-                order.error_msg = _msg
-                service._write_audit(order)
-                return {"success": False, "error": _msg,
-                        "errors": [_msg], "order": asdict(order)}
+        # 2b. 最终提交前以 broker 实时持仓判定方向。客户端 direction 只作请求声明，
+        #     不能证明 SELL+LONG / BUY+SHORT 真是平仓；纯减仓才豁免 kill 与开仓预检。
+        from app.web_dashboard.order.write_gates import precheck_manual_submit as _pre_submit
+        _ok, _msg = _pre_submit(service, order)
+        if not _ok:
+            order.status = "rejected"
+            order.error_msg = _msg
+            service._write_audit(order)
+            return {"success": False, "error": _msg,
+                    "errors": [_msg], "order": asdict(order)}
 
         # 3. 执行下单
         try:

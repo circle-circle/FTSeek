@@ -460,6 +460,9 @@ def request_trim(*, dual, db_path: str, row: Dict[str, Any], meta: Dict[str, Any
     """每笔原交易生命周期最多请求一次 SIM 部分减仓；None=无动作。"""
     if not enabled() or row.get("source_type") != "PLAYBOOK_SIM" or not row.get("decision_id"):
         return None
+    # D0 与 RFC-225 不叠加：独立实验臂只允许一个退出变量。
+    if meta.get("experiment_arm") == "D0_FIRST_DAY_RECOVERY":
+        return None
     if not TRIM_MINUTES_TO_CLOSE_MIN <= minutes_to_close <= TRIM_MINUTES_TO_CLOSE_MAX:
         return None
     night_date = now_et.date().isoformat()

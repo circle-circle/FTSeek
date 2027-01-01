@@ -104,13 +104,13 @@ def fetch_recent_8k(universe_tickers: Optional[set] = None,
     except Exception:
         raw_entries = None
     if raw_entries is None:
-        # [RFC-234 2026-12-31] 顺带刷新 SEC 交易所注册表 (7 天 TTL, 失败静默):
+        # [RFC-234 2026-12-31] 顺带刷新 SEC 交易所注册表 (7 天 TTL, 失败降级留痕):
         #   8-K provider 已是 EDGAR 网络节拍 (10min TTL), 交易所表刷新挂这里, 读路径零网络。
         try:
             from app.data.listing_exchange import refresh_if_stale as _refresh_exchange_map
             _refresh_exchange_map()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("[8K] SEC 交易所表刷新异常 (继续 8-K 主链): %s", exc, exc_info=True)
         try:
             raw_entries = _parse_entries(_fetch_atom())
             CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)

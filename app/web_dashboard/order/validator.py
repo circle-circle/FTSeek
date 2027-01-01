@@ -38,14 +38,31 @@ def validate_order(service: "ManualOrderService", order: "ManualOrder") -> List[
     """
     errors: List[str] = []
 
-    # 0. [P0 2026-06-13] Kill Switch 检查 (最高优先级)
+    # I4-4R (2026-12-29): 未知控制态新仓 fail-close；合法退出/减仓不因急停读不确定被阻。
+    # 手动 REAL 是授权/路由例外，不是安全控制态例外。
+    _is_opening = (
+        (order.action == "BUY" and order.direction == "LONG")
+        or (order.action == "SELL" and order.direction == "SHORT")
+    )
+
+    # 0. [P0 2026-06-13] Kill Switch 检查 (最高优先级; 仅拦开仓)
     try:
         from app.us_pipeline.emergency_interceptor import check_kill_switch
-        if check_kill_switch():
-            errors.append("🚨 紧急停止开关已激活，所有交易被拦截")
+        if _is_opening and check_kill_switch():
+            errors.append("🚨 紧急停止开关已激活或状态不可判定，已阻止开仓")
             return errors
     except Exception as _ks_err:
-        logger.debug(f"[手动下单] Kill Switch 检查跳过: {_ks_err}")
+        if _is_opening:
+            logger.warning(
+                f"[手动下单] Kill Switch 状态不可判定，已阻止开仓: {_ks_err}",
+                exc_info=True,
+            )
+            errors.append("🚨 紧急停止状态不可判定，已阻止开仓 (control_state_unknown)")
+            return errors
+        logger.warning(
+            f"[手动下单] Kill Switch 读取失败，平仓/减仓不因此阻断: {_ks_err}",
+            exc_info=True,
+        )
 
     # 1. 基础参数校验
     if not order.symbol:
@@ -103,11 +120,6 @@ def validate_order(service: "ManualOrderService", order: "ManualOrder") -> List[
     # 仓位集中度检查已移除 (2026-06-26): 手动 Dashboard 下单由用户决策,
     # 已有 kill switch + 金额上限 + 购买力 + 回撤 + BLACKOUT + 预算80% + 价格偏离 足够保护.
     # pre_trade_safety_check 的单品种/方向/总敞口上限适用于自动 pipeline, 不适用于手动下单.
-    _is_opening = (
-        (order.action == "BUY" and order.direction == "LONG")
-        or (order.action == "SELL" and order.direction == "SHORT")
-    )
-
     # 7.5. [P0 2026-06-14] 购买力检查 (开仓前必须有足够 buying_power)
     # 修复 (2026-06-15): capital_safety 缓存可能滞后 30s,
     # 当缓存值不足以通过时, 实时查询 broker 二次确认

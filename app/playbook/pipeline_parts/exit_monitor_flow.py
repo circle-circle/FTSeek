@@ -114,9 +114,15 @@ def monitor_playbook_exits(
             arm_conn.row_factory = sqlite3.Row
             _arm_connections[db_path] = arm_conn
             source_type = "PLAYBOOK_SIM" if _arm_target == "sim" else "PLAYBOOK_LIVE"
-            arm_rows = arm_conn.execute("""
+            _entry_session_sql = (
+                "entry_session"
+                if "entry_session" in {row[1] for row in arm_conn.execute(
+                    "PRAGMA table_info(trade_records)")}
+                else "'' AS entry_session"
+            )
+            arm_rows = arm_conn.execute(f"""
                 SELECT id, symbol, direction, entry_price, quantity, metadata_json, entry_time, source_type,
-                       decision_id, futu_order_id
+                       decision_id, {_entry_session_sql}, futu_order_id
                 FROM trade_records
                 WHERE source_type = ?
                   AND (exit_price = 0 OR exit_price IS NULL OR exit_time = '' OR exit_time IS NULL)
@@ -748,6 +754,10 @@ def monitor_playbook_exits(
                 # 注入共用函数所需字段
                 meta["_skip_allowed"] = _skip_allowed
                 meta["_source_type"] = _src  # 2026-08-15 Q3: 水下仓隔夜豁免需SIM/LIVE判别
+                meta["_entry_session"] = str(
+                    r["entry_session"] if "entry_session" in r.keys() else "")  # D0 仅 regular DA SIM
+                if not meta.get("decision_id") and "decision_id" in r.keys() and r["decision_id"]:
+                    meta["decision_id"] = str(r["decision_id"])  # DA 指令身份在独立列，勿只靠 attribution
                 meta["_log_tag"] = "playbook sim"
                 meta["_symbol"] = symbol
                 meta["_qty"] = qty  # 2026-07-30 D4: 保本线费用感知需股数换算每股往返成本
@@ -1074,7 +1084,7 @@ def monitor_playbook_exits(
                 # peak/trough/mfe/mae metadata 写回 (每一轮, 含退出轮 — 这是修复的核心)
                 # 2026-08-13: + _pe_armed_now/等待轮 — patient_exit 状态必须持久化 (重启安全,
                 #   否则重启后等待态丢失, 仓位回正常规则链被 DEAD_SIGNAL_EXIT 重复 arm).
-                _pe_state_changed = _pe_armed_now or bool(_pe_state)
+                _pe_state_changed = _pe_armed_now or bool(_pe_state) or bool(meta.pop("_d0_record_dirty", False))
                 if peak_price != float(meta.get("peak_price", 0)) or _cur_mfe > 0 or _cur_mae > 0 or _trough != _trough_old or _inval_shadow_new or _exit_shadow_new or _bar_track_new or _pe_state_changed or _thesis_shadow_new:
                     # 2026-08-05: _high_atr_stall_shadow_pts 已改 JSON-safe list (门B跨轮去重需持久), 不再 pop
                     for _k in ("_log_tag", "_symbol", "_skip_allowed"):

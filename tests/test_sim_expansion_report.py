@@ -252,13 +252,13 @@ def test_unknown_net_stays_null_and_summary_reports_coverage(tmp_path):
     assert summary["resolved_count"] == 3
     assert summary["rejected_count"] == 1
     assert summary["known_net_assignment_count"] == 2
-    assert summary["known_net_coverage"] == pytest.approx(0.5)
+    assert summary["known_net_coverage"] == pytest.approx(2 / 3, abs=1e-6)
     assert summary["known_net_coverage_over_resolved"] == pytest.approx(2 / 3, abs=1e-6)
     assert summary["actual_net_sum_usd"] == pytest.approx(3.0)
     assert summary["avg_win_usd"] == pytest.approx(8.0)
     assert summary["avg_loss_usd"] == pytest.approx(-5.0)
     assert summary["mfe_known_count"] == 3
-    assert summary["mfe_coverage"] == pytest.approx(0.75)
+    assert summary["mfe_coverage"] == pytest.approx(1.0)
     assert summary["mfe_mean_pct"] == pytest.approx((2.0 + 1.0 + 0.5) / 3)
     assert summary["mae_known_count"] == 3
     assert summary["mae_mean_pct"] == pytest.approx((0.5 + 1.5 + 0.2) / 3)
@@ -281,6 +281,9 @@ def test_unknown_net_stays_null_and_summary_reports_coverage(tmp_path):
     assert rejected_arm["assignment_count"] == 1
     assert rejected_arm["actual_net_sum_usd"] is None
     assert rejected_arm["known_net_assignment_count"] == 0
+    assert rejected_arm["known_net_coverage"] is None
+    assert rejected_arm["mfe_coverage"] is None
+    assert rejected_arm["mae_coverage"] is None
 
     separation = result["separation"]
     assert separation["actual_sim_net_usd"]["included"] is True
@@ -635,3 +638,25 @@ def test_daily_mode_archives_immutably_and_refreshes_latest(tmp_path, monkeypatc
     assert archive_json.read_text(encoding="utf-8") == archive_before
     assert report.main(args) == 0
     assert (archive_dir / "2026-12-21_v3.json").exists()
+
+
+def test_daily_mode_rejects_latest_archive_alias_before_writing(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    with sqlite3.connect(db) as conn:
+        _instruction(conn, 1, symbol="US.ALPHA", skip_reason="gate", outcome="missed")
+    archive_dir = tmp_path / "archive"
+    monkeypatch.setattr(report, "DAILY_ARCHIVE_DIR", archive_dir)
+    archive_json = archive_dir / "2026-12-21.json"
+    latest_md = tmp_path / "latest.md"
+    latest_md.write_text("OLD DERIVED", encoding="utf-8")
+    args = [
+        "--daily", "--from", "2026-12-21", "--to", "2026-12-21",
+        "--db", str(db), "--entry-confirm-artifact", str(tmp_path / "absent.json"),
+        "--output-json", str(archive_json), "--output-md", str(latest_md),
+    ]
+
+    with pytest.raises(SystemExit, match="distinct paths"):
+        report.main(args)
+
+    assert not archive_json.exists()
+    assert latest_md.read_text(encoding="utf-8") == "OLD DERIVED"

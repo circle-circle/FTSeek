@@ -276,6 +276,17 @@ class HKOrderService:
             if not self.connect():
                 return {"success": False, "error": "broker 未连接"}
 
+            # I4-4R: 所有调用方（不止 /api/hk/orders）都在最终券商提交前，
+            # 以实时持仓证明纯减仓；新开/加仓/翻向在 kill ACTIVE/UNKNOWN 时拒绝。
+            from app.web_dashboard.order.write_gates import precheck_hk_place
+            gate_ok, gate_msg = precheck_hk_place(self, order)
+            if not gate_ok:
+                order.status = "rejected"
+                order.error_msg = gate_msg
+                self._append_audit("submit", order)
+                return {"success": False, "error": gate_msg,
+                        "warnings": order.warnings}
+
             try:
                 from futu import TrdEnv, TrdSide, OrderType as FutuOrderType, RET_OK
                 trd_side = TrdSide.BUY if order.action == "BUY" else TrdSide.SELL
@@ -377,7 +388,7 @@ class HKOrderService:
         try:
             from futu import TrdEnv, RET_OK
             ret, data = self._broker_ctx.position_list_query(
-                trd_env=TrdEnv.REAL, acc_id=self._acc_id(),
+                trd_env=TrdEnv.REAL, acc_id=self._acc_id(), refresh_cache=True,
             )
             if ret != RET_OK:
                 logger.warning(f"[港股直通] 持仓查询失败: {data}")

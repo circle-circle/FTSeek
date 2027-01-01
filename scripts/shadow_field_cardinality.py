@@ -67,6 +67,8 @@ FIELD_RULES = {
                    "min_entropy": 0.20},
     "borrow_data_basis": {"min_unique": 2, "max_top_share": 0.95,
                           "min_entropy": 0.20},
+    # D0 治疗/对照分流：n≥30 后若塌缩为单臂，哈希分配或身份传播已失效。
+    "assignment": {"min_unique": 2, "max_top_share": 0.90, "min_entropy": 0.40},
 }
 
 
@@ -138,6 +140,30 @@ def _load_instructions(cutoff: str) -> list:
     return out
 
 
+def _load_d0_assignments(cutoff: str) -> list:
+    """D0 资格记录中的 assigned 布尔值；缺失记录不进入分母。"""
+    if not _DB.exists():
+        return []
+    conn = sqlite3.connect(f"file:{_DB}?mode=ro", uri=True)
+    values = []
+    try:
+        rows = conn.execute(
+            "SELECT metadata_json FROM trade_records "
+            "WHERE source_type='PLAYBOOK_SIM' AND trade_date>=?", (cutoff,)).fetchall()
+    finally:
+        conn.close()
+    for (raw,) in rows:
+        try:
+            meta = json.loads(raw or "{}")
+        except json.JSONDecodeError as exc:
+            print(f"[W2] invalid D0 metadata_json skipped: {type(exc).__name__}", file=sys.stderr)
+            continue
+        d0 = meta.get("d0_first_day_recovery")
+        if isinstance(d0, dict) and d0.get("eligible") is True and isinstance(d0.get("assigned"), bool):
+            values.append(str(d0["assigned"]).lower())
+    return values
+
+
 def collect(days: int) -> list:
     cutoff = (date.today() - timedelta(days=days)).isoformat()
     results = []
@@ -186,6 +212,9 @@ def collect(days: int) -> list:
             for s in surfaced]
     vals = [v for v in vals if v is not None]
     results.append(check_field("ue_scan", "borrow_data_basis", vals))
+
+    # D0 真实 canary 分流基数：治疗与对照缺一即异常（n≥30 才判 DEGEN）。
+    results.append(check_field("d0_first_day_recovery", "assignment", _load_d0_assignments(cutoff)))
 
     return results
 

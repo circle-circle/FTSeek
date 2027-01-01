@@ -1036,7 +1036,8 @@ def stage_audit(
             if (source == "metadata_stale" or tr["symbol"] != inst["symbol"]
                     or _norm_dir(tr["direction"]) != _norm_dir(inst["direction"])
                     or (tr["decision_id"] and tr["decision_id"] != inst["decision_id"])
-                    or tr["_meta"].get("experiment_arm") == "EXT_X1"):
+                    or tr["_meta"].get("experiment_arm") == "EXT_X1"
+                    or tr["_meta"].get("experiment_arm") == "D0_FIRST_DAY_RECOVERY"):
                 identity_conflicts += 1
                 continue
         if linked:

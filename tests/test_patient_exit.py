@@ -518,3 +518,37 @@ class TestMonitorPatientExitStateMachine:
         assert not row["exit_price"]
         assert row["exit_reason"] != "uncommitted"
         assert any(call.args[0] == bad_symbol for call in alerts.call_args_list)
+
+    def test_d0_assignment_uses_row_identity_columns(self, env):
+        """D0 的 decision_id/session 可从独立列补齐；metadata 缺字段不得导致零分配。"""
+        from app.playbook.first_day_recovery import ARM, allocation_bucket
+        env["conn"].execute("ALTER TABLE trade_records ADD COLUMN entry_session TEXT")
+        treatment_id = next(i for i in range(1, 100) if allocation_bucket(i) < 50)
+        env["cfg"]._d.update({
+            "d0_first_day_recovery_enabled": True,
+            "d0_first_day_recovery_allocation_pct": 50,
+            "loser_overnight_enabled": True,
+            "loser_overnight_max_hold_days": 5,
+            "loser_overnight_max_depth_pct": 99,
+        })
+        env["conn"].execute(
+            "INSERT INTO trade_records (id,symbol,direction,entry_price,entry_time,quantity,"
+            "source_type,metadata_json,exit_price,entry_session,decision_id) "
+            "SELECT ?,symbol,direction,entry_price,entry_time,quantity,source_type,"
+            "metadata_json,exit_price,entry_session,decision_id FROM ("
+            "SELECT ? AS id,'US.TEST' AS symbol,'LONG' AS direction,100.0 AS entry_price,"
+            "? AS entry_time,10 AS quantity,'PLAYBOOK_SIM' AS source_type,"
+            "? AS metadata_json,0 AS exit_price,'regular' AS entry_session,"
+            "'DA-test-row-identity' AS decision_id)",
+            (treatment_id, treatment_id,
+             (env["fixed_now"] - timedelta(minutes=120)).isoformat(),
+             json.dumps({"stop_loss": 96.0, "cohort": "A", "horizon": "short", "peak_price": 100.0})))
+        env["conn"].commit()
+        self._set_quote(env, "US.TEST", 99.3)
+        assert monitor_playbook_sim_exits(env["scheduler"]) == 0
+        metadata = self._meta_after(env)
+        assert metadata["decision_id"] == "DA-test-row-identity"
+        assert metadata.get("experiment_arm") == ARM, json.dumps(metadata, ensure_ascii=False, sort_keys=True)
+        assert metadata["d0_first_day_recovery"]["assigned"] is True
+        assert "patient_exit" in metadata
+        assert env["close_calls"] == []

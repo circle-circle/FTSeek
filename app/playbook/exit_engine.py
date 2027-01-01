@@ -1058,17 +1058,49 @@ def _check_playbook_exit_rules(direction, entry_price, current_price, initial_sl
         if _ds_held_minutes >= _ds_minutes and peak_profit_pct < _ds_mfe_pct:
             # 8/17 净口径: 豁免的"水下"判定用净盈亏 — 毛 0<毛<费用 的微盈仓是净水下,
             #   同样在修复窗口内, 不该因"毛利>0"被误判失去豁免而出场白跑 (NVDA 8/17 实弹).
-            if _loser_overnight_exempt(meta.get("_source_type", ""), entry_time_str, _profit_net_pct):
-                # W_WEEK 豁免: 水下仓正在多日修复窗口内, 不因死信号提前出局.
-                _dsx_log_key = f"{_symbol}:{date.today().isoformat()}"
-                if _dsx_log_key not in _LOSER_DS_EXEMPT_LOGGED:
-                    _LOSER_DS_EXEMPT_LOGGED.add(_dsx_log_key)
-                    logger.info(
-                        f"[规则3.3-死信号·W_WEEK豁免] {_symbol} {direction} held={held_minutes:.0f}min "
-                        f"peak={peak_profit_pct:.2f}%<{_ds_mfe_pct}% — SIM水下仓多日持有豁免, "
-                        f"转 SL/EOD转正/{_pb_cfg.get('loser_overnight_max_hold_days', 5)}日上限链"
-                    )
-            else:
+            _w_week_exempt = _loser_overnight_exempt(
+                meta.get("_source_type", ""), entry_time_str, _profit_net_pct)
+            _d0_treatment = False
+            if _w_week_exempt:
+                # D0 SIM canary: only this exact DEAD_SIGNAL→W_WEEK intersection is eligible.
+                # Assignment happens here (not at entry and never by outcome), 50/50 by trade_id.
+                try:
+                    from app.playbook.first_day_recovery import (
+                        ARM as _D0_ARM, build_assignment as _d0_build)
+                    _d0_assignment = _d0_build(
+                        meta=meta, entry_time_str=entry_time_str,
+                        gross_profit_pct=profit_pct, net_profit_pct=_profit_net_pct,
+                        mfe_pct=peak_profit_pct, held_minutes=_ds_held_minutes, pb_cfg=_pb_cfg)
+                except Exception as _d0_err:
+                    _d0_assignment = None
+                    logger.warning(f"[D0] assignment failed; keep W_WEEK baseline: {_d0_err}", exc_info=True)
+                if _d0_assignment:
+                    meta["d0_first_day_recovery"] = _d0_assignment
+                    meta["_d0_record_dirty"] = True
+                    if _d0_assignment["assigned"]:
+                        meta["experiment_arm"] = _D0_ARM
+                        _d0_treatment = True
+                        logger.info(
+                            f"[D0·首日有限修复] {_symbol} {direction} trade={meta.get('_trade_id')} "
+                            f"bucket={_d0_assignment['allocation_bucket']}<"
+                            f"{_d0_assignment['allocation_pct']} gross={profit_pct:.2f}% "
+                            f"→ 交还 DEAD_SIGNAL 给 patient_exit")
+                    else:
+                        logger.info(
+                            f"[D0·对照] {_symbol} {direction} trade={meta.get('_trade_id')} "
+                            f"bucket={_d0_assignment['allocation_bucket']}≥"
+                            f"{_d0_assignment['allocation_pct']} → 保持 W_WEEK")
+                if not _d0_treatment:
+                    # W_WEEK 豁免: 水下仓正在多日修复窗口内, 不因死信号提前出局.
+                    _dsx_log_key = f"{_symbol}:{date.today().isoformat()}"
+                    if _dsx_log_key not in _LOSER_DS_EXEMPT_LOGGED:
+                        _LOSER_DS_EXEMPT_LOGGED.add(_dsx_log_key)
+                        logger.info(
+                            f"[规则3.3-死信号·W_WEEK豁免] {_symbol} {direction} held={held_minutes:.0f}min "
+                            f"peak={peak_profit_pct:.2f}%<{_ds_mfe_pct}% — SIM水下仓多日持有豁免, "
+                            f"转 SL/EOD转正/{_pb_cfg.get('loser_overnight_max_hold_days', 5)}日上限链"
+                        )
+            if not _w_week_exempt or _d0_treatment:
                 exit_reason = "DEAD_SIGNAL_EXIT"
                 exit_price = current_price
                 meta["dead_signal_exit"] = {

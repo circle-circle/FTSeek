@@ -1491,6 +1491,14 @@ playbook:
     patient_exit_max_underwater_pct: 1.0
     patient_exit_stop_pct: 1.5
     patient_exit_deadline_hhmm: 1550
+    # D0 首日弱信号有限修复真实 SIM canary (RFC-20261228-sim §18, 用户「继续，我需要真正的提升和改变」):
+    #   只在实际 DEAD_SIGNAL→W_WEEK 且满足 patient 资格时按 trade_id 50/50 分配；
+    #   治疗臂进入现有 patient_exit，对照臂保持 W_WEEK，两臂都落资格记录。
+    #   不改入场/股数/SL/TP/EXT/REAL；D0 不参与 RFC-225，旧实验统计排除该臂。
+    #   预注册 n≥30、≥20 ET 日、覆盖≥95%、最迟 2027-09-30（按当前 eligible 供给可达，未降 n）。
+    #   回滚: d0_first_day_recovery_enabled=false + systemctl restart ftseek-us（已有仓位继续原 patient 状态）。
+    d0_first_day_recovery_enabled: true
+    d0_first_day_recovery_allocation_pct: 50
     # 2026-10-19 用户裁退役 (基于合理性): W7 昨收分母分裂未修 (10-16 divergent_n=128),
     #   命中仅 13 distinct inst <20; 继续采集只会产出污染样, 10/31 无法有效裁决.
     #   数据保留 (data/short_chase_ban_shadow.jsonl), 重开须先修分母 + 新预注册.

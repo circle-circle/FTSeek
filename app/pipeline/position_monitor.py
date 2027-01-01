@@ -292,6 +292,41 @@ def _partial_close_position(scheduler, position: Position, current_price: float,
     position.metadata = _pc_meta_final
 
 
+def _close_position_and_verify(scheduler, position: Position, current_price: float,
+                                exit_reason: ExitReason) -> bool:
+    """全平后核验最终仓位事实；仅已移除的仓位可视为成功。
+
+    `_close_position` 对首次拒单、待确认和部分异常会保留仓位并直接返回，
+    不能用“没有抛异常”或 `_close_blocked=False` 冒充全平成功。
+    部分平仓不走本函数，仍由 `_partial_close_position` 自己结算。
+    """
+    from app.pipeline.order_executor import _close_position
+
+    _close_position(scheduler, position, current_price, exit_reason)
+    metadata = getattr(position, "metadata", {}) or {}
+    if metadata.get("_close_blocked"):
+        logger.error(
+            f"[退出监控] {position.symbol} 平仓被阻断: "
+            f"{metadata.get('_close_blocked_reason', 'unknown')}"
+        )
+        return False
+    try:
+        remaining = scheduler.position_store.get(position.symbol)
+    except Exception as error:
+        logger.error(
+            f"[退出监控] {position.symbol} 全平结果核验失败，按未成功处理: {error}",
+            exc_info=True,
+        )
+        return False
+    if remaining is not None:
+        logger.warning(
+            f"[退出监控] {position.symbol} 全平结果未确认: position_store 仍有仓位, "
+            "返回失败, 不设置冷却/退出屏障"
+        )
+        return False
+    return True
+
+
 def _load_price_fail_closed_set() -> set:
     """加载 PRICE_FAIL 已关闭的期权代码集合，防止同步循环"""
     try:
@@ -817,8 +852,6 @@ def _check_positions(scheduler):
     def _get_price(sym):
         return price_cache.get(sym)
     def _execute_close(pos, reason):
-        from app.pipeline.order_executor import _close_position
-
         # P0 终极防护 (2026-06-15): DB 级手动持仓检查 — 不依赖内存状态
         # 根因: 进程未重启时, 内存中 Position 可能仍被错误分类为 auto_main
         # 直接查 DB + 手动审计, 确保手动仓位绝不被自动平仓
@@ -904,13 +937,10 @@ def _check_positions(scheduler):
             if close_qty > 0 and close_qty < pos.size:
                 _partial_close_position(scheduler, pos, cp, close_qty, er)
             else:
-                _close_position(scheduler, pos, cp, er)
-            # P0 修复 (2026-05-12): _close_position 内部吞异常，不抛给调用方。
-            # 改为检查 metadata 中的 _close_blocked 标记判断是否真正成功。
-            meta = getattr(pos, "metadata", {}) or {}
-            if meta.get("_close_blocked"):
-                logger.error(f"[退出监控] {pos.symbol} 平仓被阻断: {meta.get('_close_blocked_reason', 'unknown')}")
-                return False
+                # 全平必须同时满足“未 blocked”与“仓位已移除”；
+                # 首次拒单/待确认仍留仓时直接失败，禁止后续冷却和 FLAT_ALL 锁存。
+                if not _close_position_and_verify(scheduler, pos, cp, er):
+                    return False
             # P2 修复 (2026-05-08): 退出后设置信号冷却，防止同一标的立即被重新开仓
             # 根因: QCOM 05-07 单日 15 笔 SHORT，累计 -5.08% — 退出后无冷却导致反复进出
             try:

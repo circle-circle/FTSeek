@@ -248,6 +248,7 @@ def test_main_tail_joined_includes_abandoned_decision_ids(tmp_path, monkeypatch)
     monkeypatch.setattr(st, "OUT", out)
     monkeypatch.setattr(st, "load_sim_pnl", lambda _: [])
     monkeypatch.setattr(st, "load_fills", lambda _: {})
+    monkeypatch.setattr(st, "load_experiment_arm_decision_ids", lambda _arm: set())
     calls = []
 
     def _spy(ids):
@@ -388,6 +389,7 @@ def test_main_tail_uses_open_trade_existence(tmp_path, monkeypatch):
     monkeypatch.setattr(st, "OUT", out)
     monkeypatch.setattr(st, "load_sim_pnl", lambda _: [])
     monkeypatch.setattr(st, "load_fills", lambda _: {})
+    monkeypatch.setattr(st, "load_experiment_arm_decision_ids", lambda _arm: set())
     monkeypatch.setattr(st, "load_trade_by_decision", lambda ids: {})
     existence_calls = []
 
@@ -676,6 +678,7 @@ def test_main_passes_terminal_no_trade_proofs_and_keeps_thresholds(tmp_path, mon
     monkeypatch.setattr(st, "OUT", out)
     monkeypatch.setattr(st, "load_sim_pnl", lambda _: [])
     monkeypatch.setattr(st, "load_fills", lambda _: {})
+    monkeypatch.setattr(st, "load_experiment_arm_decision_ids", lambda _arm: set())
     monkeypatch.setattr(st, "load_trade_by_decision", lambda ids: {})
     monkeypatch.setattr(st, "load_trade_existence_by_decision", lambda ids: set())
     monkeypatch.setattr(st, "_settlement_as_of_et_date",
@@ -705,3 +708,53 @@ def test_main_passes_terminal_no_trade_proofs_and_keeps_thresholds(tmp_path, mon
     # 阈值/判据常量不得被本计量补丁改动
     assert st.RFC158_TAIL_MIN_COVERAGE == 0.95
     assert report["current_cohort"]["tail_objective"]["sample_gate"]["min_coverage"] == 0.95
+
+
+def test_load_experiment_arm_decision_ids_filters_source_and_arm(tmp_path, monkeypatch):
+    db = tmp_path / "arms.db"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE trade_records (decision_id TEXT, source_type TEXT, metadata_json TEXT)")
+    con.executemany(
+        "INSERT INTO trade_records VALUES (?,?,?)",
+        [
+            ("d0-t", "PLAYBOOK_SIM", json.dumps({"experiment_arm": "D0_FIRST_DAY_RECOVERY"})),
+            ("baseline", "PLAYBOOK_SIM", "{}"),
+            ("live-d0", "PLAYBOOK_LIVE", json.dumps({"experiment_arm": "D0_FIRST_DAY_RECOVERY"})),
+            (None, "PLAYBOOK_SIM", json.dumps({"experiment_arm": "D0_FIRST_DAY_RECOVERY"})),
+        ],
+    )
+    con.commit()
+    con.close()
+    monkeypatch.setattr(st, "DB", db)
+    assert st.load_experiment_arm_decision_ids("D0_FIRST_DAY_RECOVERY") == {"d0-t"}
+
+
+def test_main_excludes_d0_before_tail_evidence_and_discloses_count(tmp_path, monkeypatch):
+    rows = [_row(8101, "treatment", False, "d0-1"), _row(8102, "treatment", False, "normal-1")]
+    for row in rows:
+        row.update({"schema": st.SCHEMA_V2, "type": "entry_confirm", "symbol": "US.TAIL",
+                    "direction": "LONG", "opp_cost_pct": 0.1})
+    fwd = tmp_path / "forward.jsonl"
+    fwd.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    out = tmp_path / "latest.json"
+    monkeypatch.setattr(st, "FWD", fwd)
+    monkeypatch.setattr(st, "OUT", out)
+    monkeypatch.setattr(st, "load_sim_pnl", lambda _: [])
+    monkeypatch.setattr(st, "load_fills", lambda _: {})
+    monkeypatch.setattr(st, "load_experiment_arm_decision_ids", lambda _arm: {"d0-1"})
+    monkeypatch.setattr(st, "load_trade_existence_by_decision", lambda ids: set())
+    monkeypatch.setattr(st, "load_terminal_no_trade_proofs", lambda *a, **k: {})
+    evidence_calls = []
+
+    def _no_d0(ids):
+        ids = list(ids)
+        evidence_calls.append(ids)
+        assert "d0-1" not in ids
+        return {d: {"net": 0.0, "exit_reason": "TP"} for d in ids}
+
+    monkeypatch.setattr(st, "load_trade_by_decision", _no_d0)
+    assert st.main() == 0
+    assert ["normal-1"] in evidence_calls
+    tail = json.loads(out.read_text(encoding="utf-8"))["current_cohort"]["tail_objective"]
+    assert tail["arms"]["treatment"]["assigned_n"] == 1
+    assert tail["excluded_experiment_assignments"] == {"D0_FIRST_DAY_RECOVERY": 1}

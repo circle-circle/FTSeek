@@ -4309,6 +4309,35 @@ REGISTRY: list[ShadowItem] = [
               "cron 39 6 * * 2-6（用户 2026-12-02 明确授权每日只读结算）；"
               "回滚=删本条目+cron+配置 enabled=false；真实退出参数不动。",
     ),
+    ShadowItem(
+        id="d0_first_day_recovery",
+        name="D0 首日弱信号有限修复真实 SIM canary (50/50 eligible)",
+        status=ShadowStatus.OBSERVING,
+        description="真实 SIM 单变量退出实验：仅 DEAD_SIGNAL→W_WEEK 且符合 patient 资格的首日 DA RTH 仓，"
+                    "按 trade_id 确定性 50/50 分配；治疗臂交还 DEAD_SIGNAL 给现有 patient_exit，"
+                    "对照臂保持 W_WEEK，两臂均写 d0_first_day_recovery_v1 资格记录。"
+                    "不改入场、尺寸、SL/TP、EXT 或 REAL；D0 不参与 RFC-225，旧实验结算排除该臂。",
+        data_path="data/shadow/d0_first_day_recovery_latest.json",
+        config_key="playbook.execution_parameters.d0_first_day_recovery_enabled",
+        min_n=30,
+        count_mode="json_key:sample_gate.actual_assignments",
+        graduation_criteria="RFC-20261228-sim §18 预注册：总 eligible assignments≥30、配对≥20 ET 日、"
+                            "结局覆盖≥95%，最迟 2027-09-30；主终点为同资格队列治疗-对照净美元差及"
+                            "日聚类 CI80/MDE80，另报最差10%、误伤修复赢家、fill/stop/eod、剔最佳日/笔"
+                            "与单标的集中度。PASS_TO_USER 需净差 CI80 下界>0、治疗自身费后为正、"
+                            "尾部不恶化且稳健性通过；CI80 上界<0 或总增量负且尾部恶化=FAIL；"
+                            "其余 OBSERVE/INSUFFICIENT。胜率和自动转正不是判据。",
+        eval_script="scripts/d0_first_day_recovery_report.py",
+        eval_on_demand=True,
+        stale_expected=False,
+        created="2026-12-28",
+        intent="d0_first_day_recovery",
+        notes="用户 2026-12-28「继续，我需要真正的提升和改变」批准真实 SIM 小流量行为实验。"
+              "分配发生在 60min 实际豁免时点而非入场，避免 10% 入场分流导致命中功效不可达；"
+              "死线由 03-31 延至 09-30 是激活前按当前 eligible 供给修正，n/阈值不降、供给不扩。"
+              "回滚=d0_first_day_recovery_enabled=false + systemctl restart ftseek-us；"
+              "已 armed 的 patient 状态按原规则收尾，不反向补回 W_WEEK。",
+    ),
 
     # ── 2026-09-28 DEB-20260928① 用户裁决落地 (§二十 授权代理终裁) ──────────
     ShadowItem(
@@ -5445,7 +5474,8 @@ REGISTRY: list[ShadowItem] = [
         eval_on_demand=True,
         created="2026-12-08",
         notes="写方=本脚本 (--report 出报告); 环境开关 PLAYBOOK_EVENT_RISK_SHADOW 缺省 false, "
-              "cron 7-59/15 工作日 Asia/Shanghai 与 ext_event_risk */15 错峰。 "
+              "cron 7-59/15 工作日 Asia/Shanghai 与 ext_event_risk */15 错峰; "
+              "cron 带 --non-trading-hourly, 非交易日仅每小时首个15分钟槽实际评估, 其余槽零DB/产物访问。 "
               "回滚=注释 cron 行+.env.us 置0, 每轮现读无需重启。 "
               "ASML(EXT-) 与 ext_event_risk_live_shadow 双重覆盖: 均 record-only 互不消费。 "
               "内存同业映射为影子本地常量, 不改生产 sector map/DA 注入/REAL/MU/HK 手动仓。",

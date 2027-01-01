@@ -10,12 +10,17 @@
 
 | 事项 | 下一机械点 | 证据 |
 |---|---|---|
-| R0 净风险/净 RR | 下一自然审计持续验 `da_net_risk_summary_v1`；缺失数量与未知费用分类不变 | `docs/debates/DEB-20261225-stop-loss-and-net-rr-design.md` |
-| DA/EXT 源头质量与供给可观测性 | 12-28 自然交易日按 §7.3 五项断言验收 | `docs/debates/DEB-20261225-symbol-supply-and-source-validity-audit.md` |
+| R0 净风险/净 RR | 12-28自然审计已验`da_net_risk_summary_v1`：fills4/valid3/geometry4/coverage.75/provisional1，费用未知单列；后续自然审计持续核 | `docs/debates/DEB-20261225-stop-loss-and-net-rr-design.md` §10 |
+| D0 首日有限修复真实 SIM canary | 下一自然 D0-eligible tick 验证 50/50 分配、patient 状态与旧实验隔离；2027-09-30 死线 | `docs/decisions/RFC-20261228-sim.md` §18–19 |
+| DA/EXT 源头质量与供给可观测性 | 12-28自然五项断言已验；degraded7、RR差异4、事件NEEDS_REVIEW4及来源缺口保留；下一自然运行绑定当前文件身份 | `docs/debates/DEB-20261225-symbol-supply-and-source-validity-audit.md` §8 |
 | 推送内容版本与回执一致性 | 下一自然报告验证跨日订正、未知费用与 backfill 修复 | `docs/debates/DEB-20261223-push-versioned-delivery.md` |
+| 周报重复订正版根因修复（RFC-235） | 已改收盘快照+订正版限流；下一 scheduler tick 应只推 1 条订正版随后静默（`logs/ftseek_us.log` 不再每 5 分钟一条 `[周报]…订正版`） | `docs/decisions/RFC-235-weekly-review-capital-close-snapshot.md` |
 | 全量推送盘点与第一批清理 | 下一自然投递窗验收；Hermes delivered 对账、REAL deal_id 实证另批 | `docs/debates/DEB-20261228-push-inventory-and-delivery-cleanup.md` |
 | RFC-233 挑战者断言核销阶段 0 | 下一 cron 自然 tick 验收；record-only，不做生产回填 | `docs/decisions/RFC-233-challenger-claim-checks.md` |
-| P0 测量/对账 | 只看自然结算；entry-confirm 维持 OBSERVE，不启动价格经济实验 | `docs/debates/DEB-20261223-entry-price-and-tail-design.md` |
+| P0 测量/对账 | 只看自然结算；entry-confirm 当前 INSUFFICIENT（coverage_ok=false），不启动价格经济实验、不扩量/取消 holdout | `data/shadow/entry_confirm_forward_latest.json`、`docs/debates/DEB-20261229-layered-architecture-review.md` §16.5 |
+| I4-4R kill fail-close 收敛批 2 | 已激活 MainPID2512116/冒烟8/8；重启后仓位与639/981账本不变、启动err0；下一自然/隔离故障窗复核，真实券商验收未闭 | `docs/debates/DEB-20261229-layered-architecture-review.md` §17.8 |
+| FLAT_ALL 全平结果真实性 | 已激活 MainPID2526072/冒烟8/8；首次拒单/留仓不锁存、确认移除才成功；重启后四仓与639/981不变；真实券商拒单自然事件未闭 | `docs/debates/DEB-20261229-entry-exit-instruction-logic-audit.md` §13 |
+| P1-A 净额口径收敛：报告证据子项已修 | rejected/counterfactual-only 改为 N/A，daily latest/archive alias 已拒；冻结 snapshot 覆盖4/6=0.666667、净额+$35.94不变；scripts-only 待下一自然 tick，其余 V12/V13 不自动推进 | `docs/debates/DEB-20261229-layered-architecture-review.md` §17.3、§17.5 |
 | 批次 1 控制回执真实性 | 启用紧急令牌前，须真实券商历史单与最终回读验收 | `docs/debates/DEB-20261216-end-to-end-control-and-evidence.md` |
 | 全链优化实施批 | scripts-only 项待自然 tick；REAL 端到端另批 | `docs/debates/DEB-20261218-fulltrace-optimization-implementation.md` |
 | `da_frequency_cap_pivot_shadow` | 原 12-28 死线结算；不追样、不改阈值 | `docs/debates/DEB-20261204-edge-gated-frequency-no-theory-trade-less.md` |
@@ -40,7 +45,7 @@
 | DA/EXT SIM 扩样与证据链 | 继续原配额与原 cohort；单日不能证明零挤占或经济有效 | `docs/debates/DEB-20261218-win-small-loss-large-offline-replay.md`、`docs/debates/DEB-20261221-x1-shared-budget-and-architecture-review.md` |
 | ① EXT RFC-220 前瞻＋M3/C10＋RFC-222 | 2027-02-28 或原样本门；只采证，不自动复活/放大/接实盘 | `docs/decisions/RFC-220-ext-premarket-revival-forward-window-preregistration.md` |
 | ② RFC-188 staged_lock | n≥120 或预注册时间分支；经济证据未过 | `docs/decisions/RFC-188-staged-lock-shadow.md` |
-| ③ entry-confirm forward | 已达样本门并 OBSERVE；继续 CI/MDE，不扩量、不取消 holdout | `docs/decisions/RFC-158-entry-confirm-reopen-v2-preregistration.md` |
+| ③ entry-confirm forward | 当前 INSUFFICIENT（coverage_ok=false）；继续自然采证与 CI/MDE，不扩量、不取消 holdout、不改 95% 门、不作 PASS/FAIL | `data/shadow/entry_confirm_forward_latest.json`、`docs/debates/DEB-20261229-layered-architecture-review.md` §16.5 |
 | 盘后 R1 停新开仓 | R1 持续保持；S0 覆盖车道已验收，不再单列执行项 | `docs/debates/DEB-20261205-da-thesis-afterhours-trading-plan.md` |
 | RFC-221 夜盘新制度 | ≥30 行且 ≥10 ET 日；永久测量，不产生夜盘交易授权 | `docs/decisions/RFC-221-overnight-shadow-cron-preregistration.md` |
 | 夜盘→DA 离线影子输入包 | 累计 ≥10 ET 日；生产 DA prompt/评分/门禁不变 | `docs/debates/DEB-20261207-overnight-da-input-shadow.md` |
@@ -56,6 +61,10 @@
 
 | 事项 | 待裁边界 | 证据 |
 |---|---|---|
+| I4-4R 历史影子/预注册治理 | 实现反例已修并隔离验证，activation 见 A 区；原批是否补记影子/预注册知情破例仍待裁，不伪造事后影子 | `docs/debates/DEB-20261229-layered-architecture-review.md` §16.8、§17 |
+| L1/L7 执行权威例外矩阵 | 待裁自动/EXT/manual/HK/reduce-only/probe 的权威与共享不变量；queued-trim 已随 MainPID2512116 激活，不顺手迁移或合并 | `docs/debates/DEB-20261229-layered-architecture-review.md` §16.4、§17.8 |
+| D0 治理裁决 | 五槽归属、record-only→真实 canary、死线与授权 framing 仍未裁；自然采样不等于追认，不自动停采/扩样 | `docs/debates/DEB-20261229-layered-architecture-review.md` §7.3、§16.9 |
+| V4-R2 capital/drawdown UNKNOWN | 是否 mandatory 新仓 fail-close 另裁；不与 I4-4R kill 修复捆绑，不改闸 | `docs/debates/DEB-20261229-layered-architecture-review.md` §10.7、§16.9 |
 | DEB-20261216 后续批次 | 批次 2 多腿账务、真实券商端到端及其余正式尺子切换另批 | `docs/debates/DEB-20261216-end-to-end-control-and-evidence.md` |
 | 全链能力/治理审查 A–E | 报告内建议未获整包授权；不继承其他生产任务授权 | `docs/debates/DEB-20261213-ftseek-full-chain-capability-governance-audit.md` |
 | 工作环境审查建议 | 权限/Hook、模型目录、Agent/Skills/MCP/记忆/调度/升级改动另裁 | `docs/debates/DEB-20261213-codex-work-environment-capability-audit.md` |
@@ -72,13 +81,130 @@
 - 11 月及 12 月初已关闭项、12-11/12-12 队列清理结果，原文见归档；旧条目不得自动续做。
 - RTH fade 已 FAIL 停采，fee_gate_shadow 已 KILLED；数据与历史核算代码留档，生产 fee_gate 不动。
 - RFC-232 已实施激活；DA 研报年龄/跨日标注已完成首轮报告。后续如有新行为变更须另批，不占当前执行队列。
-- FCX 部分减仓与 RIVN 生产修复已完成，仅保留 B 区自然经济观察。
 - 全链路异常首批闭环：REAL MU 回灌、Playbook FLAT_ALL 持久归属过滤、CB 活性、DA brief、日报净额建议及 REAL 周报开仓判据已修复；实现 244P、REAL 周报25P、棘轮106P，MainPID2480483 冒烟8/8；实现`4ab9c26fa`已进`origin/main`。后续仅自然观察，证据见 `docs/debates/DEB-20261229-full-chain-and-records-review.md`。
+- FCX 部分减仓与 RIVN 生产修复已完成，仅保留 B 区自然经济观察。
+- 原指令风险冻结实施前预筛为 NO_GO：12-01～24 成交90/可算88，58不变、11合法缩量、19无费用交集需拒单；严格B净增量−$219.9656不优于同规模C−$217.8219，合法缩量11笔亦−$4.9017。不接SIM、不改生产sizing；复跑与边界见 `docs/decisions/RFC-20261228-sim.md` §20。
 
 ## 历史归档指针
 
 - 2026-12-24 及以前流水、2026-12-28 精简前现役队列原文：`docs/archive/handoff-archive-2026-12.md`。
 - 2026-11-30 及以前流水：`docs/archive/handoff-archive-2026-11.md`；更早见同目录既有归档。
+
+## 2027-01-01 · 【用户「检查所有Agent调整优化合理性，commit以及push，合并main主线」】集成审查与隔离验证
+
+- **结论/整改**：对当前分支与工作树统一审查，覆盖 D0 SIM canary、FLAT_ALL 结果真实性、queued trim owner、HK/US kill fail-close、entry-confirm/净额报告、OTC/资金快照、事件影子非交易日降频及治理文档。修复分支既有 4 处 `except:pass/continue` 与 `listing_exchange` 3 处 debug 吞错（仅 warning+exc_info 留痕，控制流不变），补 RFC-233 cron 台账；隔离复跑另发现并修复 3 个 entry-confirm main 测试直读生产库的问题，新增 2 个 D0 排除契约；独立源码审查确认并推动修复 D0 报告 `sqlite3.Row.get` 崩溃，新增真实 SQLite eligible 行契约，限定范围内无其他阻断发现。14 个 `US_TEST` 交易笔记作为测试污染排除，未混入提交。
+- **凭据**：暂存集成补丁共 **183 文件**（源码/测试、DEB/RFC、版本化 Obsidian 研究笔记），提交以本交接所在 commit 的 `git show --stat` 可核；未改 `.env`/生产 DB/券商配置，secrets 扫描 0 命中。D0 隔离细节见 `docs/decisions/RFC-20261228-sim.md` §21。
+- **验证**：主工作区受影响面 **577P**（`/tmp/ftseek-all-agent-integration-20270101.log`）；HEAD `f35eb298b` 干净 worktree 仅应用暂存补丁后受影响面 **580P**（`/tmp/ftseek-all-agent-isolated-integration-20270101.log`）＋完整棘轮 **51P**（`/tmp/ftseek-all-agent-isolated-ratchet-20270101.log`）＋锚点/归档契约 **40P**（`/tmp/ftseek-all-agent-isolated-anchor-contracts-20270101.log`）。首轮隔离 3F 已修复后复跑至全绿。`py_compile`、undefined-names、stale-index、staged diff-check 全通过；测试框架报告既有豁免的生产 `earnings_calendar` 写入 2 次，未隐瞒。
+- **未验证**：未跑全仓 pytest、未做真实券商/REAL 验收，D0 自然分配与经济效果仍待原预注册窗口；未重启主服务，日志卫生改动须下次按需重启后生效。commit/push/main fast-forward 回执以最终命令输出为准。
+
+## 2026-12-29 · 【用户「按照建议执行」】FLAT_ALL 全平结果真实性修复激活
+
+- **已落地并激活**：全平必须同时满足未blocked与position_store已移除；首次拒单、待确认、查询异常或仓位仍在返回False，不设置信号冷却/退出屏障、不让FLAT_ALL锁存。部分平仓路径不变。MainPID **2526072**、17:41:01 CST、NRestarts=0、冒烟8/8、8901 LISTEN；重启后SIM四仓/REAL0与639 BOOKED/981 TERMINAL不变，启动段错误0。
+- **凭据**：实现 `app/pipeline/position_monitor.py` + 新 `tests/test_position_close_result_truth.py`；记录 `docs/debates/DEB-20261229-entry-exit-instruction-logic-audit.md` §13、handoff A区与本条。未改peak/3%/owner/SL/TP/confidence/REAL，未commit/push。
+- **验证**：工作树邻近78P；HEAD `fbaa61af0`+补丁隔离80P `/tmp/ftseek-flat-all-close-truth-head-targeted.log`、隔离棘轮51P/4 warnings `/tmp/ftseek-flat-all-close-truth-head-ratchet.log`；WIP棘轮 `/tmp/ftseek-flat-all-close-truth-wip-ratchet.log`；py_compile/undefined-names/diff-check `/tmp/ftseek-flat-all-close-truth-final-diffcheck.log`；重启冒烟 `/tmp/ftseek-flat-all-close-truth-restart-smoke.log`。
+- **未验证**：真实券商首次拒单自然事件未发生；未跑全仓pytest、未做REAL订单。既有pdt_guard测试写生产库豁免触发2次已披露；Q1权限/peak与Q3–Q10均另批，不自动推进。
+
+## 2026-12-29 · 【用户「请复查…给出你的建议」】入出场/指令链审计独立复核
+
+- **结论**：FLAT_ALL保留最高安全优先级，但原文多处需纠偏。首次拒单→position_monitor忽略返回→假True→1800s锁存为最直接工程修复候选；owner对陈旧行与成交→补录空窗的静态覆盖均可确认，待自然事件。peak/3%不先重置，先裁活动状态与新开仓/owner权限并补circuit map。
+- **主要纠偏**：推送为修复前0/7、修复后2/2，不是当前2/9；R0 fills=2116–2119，coverage.75因COIN费用未知而非EXT缺卡；confidence中性有明确设计/C12，关闭Q5；ok_dimensions需版本化count/bitmask契约，effective_ok不得接门；BWXT低ATR与no_trigger可同时为真；RR触达不能由exit_price越过TP推断。
+- **凭据**：`docs/debates/DEB-20261229-entry-exit-instruction-logic-audit.md` §12 与本交接，共2文档；R0复跑 `/tmp/ftseek-entry-exit-audit-r0-20261228.json`。未改代码/config/DB/cron/prompt/env，未重启/下单/推送/commit/push。
+- **验证**：R0复跑命令见DEB §12.3；完整棘轮/治理束日志 `/tmp/ftseek-entry-exit-independent-review-ratchet.log`，文档diff-check `/tmp/ftseek-entry-exit-independent-review-diffcheck.log`。
+- **未验证**：未做FLAT_ALL故障注入、未跑全仓pytest、未复核10-27 peak原始九快照或逐笔9/9归属；重启后无自然FLAT_ALL样本。建议不构成实施授权。
+
+## 2026-12-29 · 【用户「同意执行」】原指令风险冻结预筛否决 / 未接生产
+
+- **结论**：第一批仅核风险冻结，严格执行前预筛为 **NO_GO / NOT_PROMOTE**。88笔可算中58不变、11合法缩量、19无费用交集需拒单；B净增量−$219.9656，不优于同规模C−$217.8219；11笔合法缩量亦−$4.9017。未改生产sizing、未开SIM canary、未新增指标或实验，不同时动选股/退出/止盈止损/REAL。
+- **凭据**：`docs/decisions/RFC-20261228-sim.md` §20、`handoff.md` D区与本条，共2文档；复跑脚本 `/tmp/ftseek_risk_freeze_preflight_20261229.py`、输出 `/tmp/ftseek-risk-freeze-preflight-20261229.json`。SQLite mode=ro钉住 `data/ftseek_us.db`，未改代码/config/DB/cron/prompt/env，未重启/下单/推送/commit/push。
+- **验证**：`PYTHONDONTWRITEBYTECODE=1 ./venv/bin/python -I /tmp/ftseek_risk_freeze_preflight_20261229.py` → fills90/evaluable88/unchanged58/feasible11/no_intersection19、B<0、合法缩量<0、B≤C机器断言全过；完整棘轮/治理束日志 `/tmp/ftseek-risk-freeze-nogo-ratchet.log`，文档diff-check `/tmp/ftseek-risk-freeze-nogo-diffcheck.log`。
+- **未验证**：未做连续L1、队列/部分成交或数量变化后的退出路径回放；未跑全仓pytest、真实SIM或REAL。历史代理足以否决本候选，不外推所有未来费用制度。
+
+## 2026-12-29 · 【用户「这个我觉得只是增加了一个评测维度，现有项目中是否有类似的评测和对比内容？」】AMR 优先级纠偏
+
+- **结论**：质疑成立；现有全DA固定窗、成交scorecard、方向反事实、量能/订单流与横截面选择研究均与AMR预筛重叠，AMR公式及配对框架也已在12-28 DEB/RFC。撤回“AMR-only唯一优先机械点”，降级为B3可选补实验，不单独开发新评测维度。只有未来成为预注册换序规则并证明相对B0可执行净增量才是策略候选，当前无此证据。
+- **凭据**：`docs/debates/DEB-20261229-ftseek-alpha-enhancement-v1.md` §16.6、本交接；仅2文档累积改动，无代码/config/DB/cron/prompt/env或交易行为变化。
+- **验证**：沿用本轮完整棘轮/治理 **51P/4 warnings** `/tmp/ftseek-alpha-v1-independent-review-ratchet.log`；文档diff-check `/tmp/ftseek-alpha-v1-independent-review-diffcheck.log`。
+- **未验证**：无新AMR回放或收益结论；未跑全仓pytest、HEAD隔离或生产实验，未重启/下单/推送/commit/push。
+
+## 2026-12-29 · 【用户「请分析文档…确认有哪些值得优化落地和调整」】Alpha V1 独立复核
+
+- **结论**：采纳全候选、固定60m、同批对照、净成本与严格 OOS 尺子，不整包重复实施。下一唯一推荐离线点为 AMR-only 的真实 DA budget-cut 配对预筛，先过 map_version、行业ETF同步bar与报价覆盖门；MRA/PIE/CSP/EV 模型不并行。D0 已是真实 SIM canary，四阶段/RFC-188/固定TP不重复开发；风险冻结仓位留作另一独立离线变量。
+- **关键边界**：DA 1h 全宇宙等权超额代理 n789/52日/+2.46bps/日簇t0.26，仅支持 UNPROVEN；18批/37 cut 是 DA 深析名额竞争，不等于资金竞争。历史缺连续双边报价与行业ETF同步分钟数据，OHLC 只能标代理，不能给可成交或生产 PASS。未新增现役执行项或 SIM/REAL 授权。
+- **凭据**：`docs/debates/DEB-20261229-ftseek-alpha-enhancement-v1.md` §16 与本交接，共2文档；B0/B2只读复算、`data/selection_ic_latest.json`、D0与entry-confirm自然产物、RFC-20261228 §13.5。未改代码/config/DB/cron/prompt/env，未重启/下单/推送/commit/push。
+- **验证**：完整棘轮/治理束 **51 passed / 4 warnings**，日志 `/tmp/ftseek-alpha-v1-independent-review-ratchet.log`；scoped `git diff --check` 与新DEB no-index whitespace检查 `/tmp/ftseek-alpha-v1-independent-review-diffcheck.log`。
+- **未验证**：未跑全仓pytest、HEAD隔离或新AMR经济回放；未逐笔重建AMZN/META/AVGO订单链，未核外部实时行情、行业ETF历史可补性和当前券商可借；没有任何候选收益改善已获证。
+
+## 2026-12-29 · 【用户「允许」】安全收敛实施批 2 激活回执
+
+- **已激活**：执行项目规定重启命令成功，MainPID **2512116**、15:35:42 CST、NRestarts=0；启动冒烟 **8/8 exit=0**。重启后 SIM 4仓/REAL 0、639 BOOKED/981 TERMINAL、exit_ledger 两表0均不变，8901 LISTEN，启动时段错误匹配0。
+- **凭据**：`docs/debates/DEB-20261229-layered-architecture-review.md` §17.8、`handoff.md` 顶部；本回执仅改上述2文档，未 commit/push，未改其他代码/config/cron/DB/prompt/env。
+- **验证**：`systemctl restart ftseek-us && PYTHONPATH=. ./venv/bin/python scripts/startup_smoke_check.py --wait 90` → `/tmp/ftseek-i4-4r-optimization-restart-smoke.log`；重启后 systemctl/SQLite mode=ro/ss/启动日志只读复核；最终文档 diff-check `/tmp/ftseek-i4-4r-optimization-final-diffcheck.log`。
+- **未验证**：真实券商、自然/故障注入窗、全仓 pytest、HEAD 隔离复跑与经济验收未做；V8-1/V8-5 仅部署验收闭合，自然/真实券商验收 OPEN。scripts-only 报告下一自然 tick 待验。
+
+## 2026-12-29 · 【用户「请合理优化落地」】安全收敛实施批 2 / 激活阻断
+
+- **已落地**：US/HK 最终提交前以刷新后的 broker 持仓证明纯减仓，flat/超平/翻向不再借标签绕过 kill；正数 SHORT 可正常回补。position_sync queued+periodic trims 在下单前重核 Playbook/MANUAL/明确 legacy，unknown/config 失败全取消。sim_expansion rejected 改为 N/A，daily 四路径 alias 拒绝。AGENT 冒烟/旁路硬编码计数去漂移。
+- **边界**：不改信号、阈值、仓位、退出参数、实验分配或正式 verdict；未改 config/cron/DB/prompt/env，未 REAL 自动交易、commit/push。首轮4项测试失败与独立复审4项边界问题均修复后复验，未跳过。
+- **凭据**：`docs/debates/DEB-20261229-layered-architecture-review.md` §17；本批 6 个实现文件 + 5 个测试文件 + AGENT/DEB/handoff 共 14 文件。冻结 snapshot 隔离产物 `/tmp/ftseek-sim-expansion-optimized-20261228.{json,md}`：coverage4/6=0.666667、rejected null、净额+$35.94不变。未 commit/push。
+- **验证**：`PYTHONPATH=. ./venv/bin/python -m pytest -q tests/web_dashboard/test_i4_4r_kill_failclose.py tests/web_dashboard/test_i4_4r_final_submit.py tests/web_dashboard/test_write_path_gates.py tests/web_dashboard/test_trade_ui_gates_contract.py tests/web_dashboard/test_manual_order_p0_contracts.py tests/test_position_sync_trim_ownership.py tests/test_sim_expansion_report.py tests/execution/test_kill_switch_state.py tests/execution/test_kill_switch_failclose.py tests/execution/test_auto_gate_failclose.py` → **97P**（`/tmp/ftseek-i4-4r-optimization-targeted.log`）；邻近 **170P**（`/tmp/ftseek-i4-4r-optimization-neighbors.log`）；完整棘轮/根目录 **51P/4 warnings**（`/tmp/ftseek-i4-4r-optimization-ratchet.log`）；py_compile、undefined-names、最终 diff-check（`/tmp/ftseek-i4-4r-optimization-final-diffcheck.log`）。
+- **激活阻断**：重启前 SIM 4仓/REAL 0、639 BOOKED/981 TERMINAL、exit_ledger 0，其他 playbook WIP 已在 MainPID2496157 内。`systemctl restart ftseek-us && PYTHONPATH=. ./venv/bin/python scripts/startup_smoke_check.py --wait 90` 被 Auto Mode classifier 拦截，**未执行重启或冒烟，未换方式绕过**。app 修复待激活；scripts-only 待下一自然 tick。
+- **未验证**：全仓 pytest、HEAD 隔离复跑、真实券商、主服务激活/自然 tick/经济验收未做；V8-1/V8-5 部署与自然验收 OPEN。L1/L7、D0、V4-R2 继续待裁。
+
+## 2026-12-29 · 【用户「请复查codex对系统进行的核查分析」】分层评审独立复核
+
+- **结论**：Codex 的证据分层与 V13-1 因 S3 不可分离而停止降级成立，但 I4-4R 实现被静态反证：HK UNKNOWN 误拦 SELL、US manual 通用路由可用 action+direction 标签绕过 kill；position_sync queued trims 最终执行前无 owner 复核。V8-1 回到 IMPLEMENTATION_OPEN；L1/L7 唯一执行权威与已证实 direct-broker 路径须重裁。entry-confirm 正式产物为 INSUFFICIENT（coverage_ok=false），顶部 OBSERVE 已纠偏；D0/V4-R2 补入 C 区。
+- **边界**：只读源码/测试/自然产物/冻结审计 JSON/治理文档；仅改 DEB 与 handoff，未改生产代码/config/cron/DB/prompt/env，未重启/交易/推送/退役/commit/push。P1 的 S4 收窄为精确字段缺口；新增 daily alias 与 rejected N/A 混零，不自动实施。
+- **凭据**：`docs/debates/DEB-20261229-layered-architecture-review.md` §16、`handoff.md` 顶部 A/B/C；本批文档 2 文件，复核前 DEB sha256 `f3199975c7b4f8e6beeaf3442fc7cdfe1a780263313808a92d54b2d8a0fe6056`。未 commit/push。
+- **验证**：`PYTHONPATH=. ./venv/bin/python -m pytest -q tests/test_hermes_runbook_pointers.py tests/test_except_pass_ratchet.py tests/test_hardcoded_utc4_ratchet.py tests/test_naive_datetime_now_ratchet.py tests/test_pipeline_size_ratchet.py tests/test_w2_field_cardinality_ratchet.py tests/test_w456_log_hygiene_ratchet.py` → 日志 `/tmp/ftseek-layered-independent-review-ratchet.log`；`git diff --check -- handoff.md` 与 DEB no-index 空白检查 → `/tmp/ftseek-layered-independent-review-diffcheck.log`。
+- **未验证**：未跑全仓 pytest、生产 CLI、运行时/自然/故障注入或真实券商验收；position_sync/probe 仅静态可达，不宣称真实误单；HEAD 隔离复跑未做。V8-1/V8-5/V8-9/V12/V13 与整体实证不关闭，生产修复与激活待用户裁决。
+
+## 2026-12-29 · 【用户「继续」】P1-A1 V13-1 源码语义确认 / 首选零差微批降级
+
+- **结论**：V13-1 `CONFIRMED_NOT_SEPARABLE / DOWNGRADE_TO_P1_A2`；G13-2 `FAIL/DOWNGRADE`；`P1-A1-SIM-EXPANSION-PERF-ONLY` 停止。`sim_expansion_report.v1` 的 `summarize()` 混合 assignment/coverage/经济表现，`known_net_coverage` 分母含 rejected/pending；era/A9 进 trade load SQL 会改 linkage/scope，只过滤经济子集会破坏 coverage/reconcile。自然产物缺显式 `closed_n/unknown_net_assignment_count/fee_basis`，新增披露=输出变更⇒P1-A2。
+- **边界**：只读源码/测试合同/自然产物/冻结 snapshot/crontab；未 import 候选、未运行候选 CLI、未改 app/scripts/config/cron/生产 DB/prompt/env；未重启/测试/交易/推送/退役/commit/push。既有 app/scripts WIP 精确 14 行保留。历史参数可达 pre-era/A9，但历史业务差 `NOT_MEASURED`，不标全局零差。实施准入 **NOT_GRANTED**。
+- **凭据**：DEB §15；`data/audits/p1_v13_1_20261229/{source_confirmation,parameter_surface,disclosure_gap,artifact_integrity}.json`；生成脚本 `/tmp/ftseek_p1_v13_1_source_confirmation.py`，复核脚本 `/tmp/ftseek-p1-v13-1-verify.py`。候选 hash `8a73e71fbd04…`；12-28 JSON `f6ca72d936db…`，latest 与 dated hash 相同；SIM snapshot `81a8bc7c6907…`。未 commit/push。
+- **验证**：`PYTHONDONTWRITEBYTECODE=1 python3 /tmp/ftseek_p1_v13_1_source_confirmation.py` → `/tmp/ftseek-p1-v13-1-selection.log`：`P1_V13_1_SELECTION_OK`、WIP 14、candidate/natural hash OK。`PYTHONDONTWRITEBYTECODE=1 python3 /tmp/ftseek-p1-v13-1-verify.py` → `/tmp/ftseek-p1-v13-1-verify.log`：JSON 4、artifact integrity、WIP exact 14、candidate/snapshot/natural hash、disclosure scan、frozen parameter counts、DEB/handoff anchors、handoff diff-check、DEB no-index whitespace rc=1 空输出均 OK，末尾 `P1_V13_1_VERIFY_OK`。
+- **未验证**：G13-3…G13-10 `NOT_EXECUTED`；G12-2…G12-7 `NOT_EXECUTED`；未跑测试/服务/自然窗/经济验收；历史业务差未测量；68 个未映射候选与部分正式 artifact 身份缺口未闭；V13、V12、V8-3 与整体实证 **NOT_CLOSED**。待用户确认 V13-1 降级，并选择下一机械点：A=V13-2 只读确认 fallback `post_market_audit.py`；B=P1-A2 设计处理 `sim_expansion_report` 混合分母/披露缺口。不自动第二点。
+
+## 2026-12-29 · 【用户「继续」】P1-A1 零差候选选择 / parity 门设计落档
+
+- **已落档**：DEB §13.8 记录用户确认 P1-A0；§14 落 P1-A1 设计：scripts-only 条件候选排序、G13-1–G13-10 parity 门、未来窗口陷阱、生产披露既有性规则、混合分母 rule、合成/参数矩阵、单文件回滚与停层纪律。首选 `sim_expansion_report.py` 表现分离条件点；fallback `post_market_audit.py` performance views；`entry_window_cohort.py` 后置；`weekly_trade_summary.py` 因 gross fallback 非简单零差。
+- **边界**：仅设计＋隔离审计产物；未打开实现源码语义；未改 `app/`/`scripts/`/config/cron/生产 DB/prompt/env；未重启/测试/交易/推送/退役/commit/push。既有 `app/`+`scripts/` WIP 精确 14 行保留，不提交不上线。实施准入 **NOT_GRANTED**。
+- **凭据**：DEB §14；`data/audits/p1_a1_20261229/{selection_manifest,candidate_shortlist,parity_gate_design,artifact_integrity}.json`；生成脚本 `/tmp/ftseek_p1_a1_design_selection.py`，复核脚本 `/tmp/ftseek-p1-a1-design-verify.py`。候选 hash：sim_expansion `8a73e71fbd04…`、post_market `d173db5d12d9…`、entry_window `6e64151dc140…`、weekly `f3f16fcd8601…`；sim_expansion 12-28 JSON `f6ca72d936db…`，latest 与 dated hash 相同。未 commit/push。
+- **验证**：`PYTHONDONTWRITEBYTECODE=1 python3 /tmp/ftseek_p1_a1_design_selection.py` → `/tmp/ftseek-p1-a1-design-selection.log`：`P1_A1_SELECTION_OK`、WIP 14、candidate hash 4、sim artifact hash OK，rc=0。`PYTHONDONTWRITEBYTECODE=1 python3 /tmp/ftseek-p1-a1-design-verify.py` → `/tmp/ftseek-p1-a1-design-verify.log`：JSON 4、artifact integrity 3、WIP exact 14、candidate hash 4、snapshot hash 2、sim hash、DB descriptive、design status、doc anchors、handoff diff-check、DEB no-index whitespace rc=1 空输出均 OK。A0 身份复核 `/tmp/ftseek-p1-a0-identity-recheck-20261229.log` 末尾 `P1_A0_VERIFY_OK`。工具性修正：设计脚本读取 A0 键 `a10_closed_excl_a9`，不改生产。
+- **未验证**：V13-1–V13-6 `OPEN`；G13-2–G13-10 `NOT_EXECUTED`；G12-2–G12-7 `NOT_EXECUTED`；未跑测试/服务/自然窗/经济验收；68 个未映射候选与部分正式 artifact 身份缺口未闭；V12、V8-3 与整体实证 **NOT_CLOSED**。下一步须用户确认 P1-A1 设计，并另行授权 V13 只读源码确认与首个 scripts-only 零差微批；任一门失败停/降级，不自动第二点。
+
+## 2026-12-29 · 【用户「继续」】P1-A0 只读 golden baseline / 分类台账
+
+- **已执行**：按 §12.10 确认点进入 P1-A0；冻结 SIM/LIVE 只读 snapshot、canonical/db_utils/旧 census hash、自然与正式源 artifact 身份；刷新静态 census 与 18 簇分类台账。SIM A10 剔 A9 closed1084/known1075/unknown9/coverage99.17%/known net −$4280.2767；unknown 9 行 external_close gross +$161.98。LIVE closed17/known4/unknown13，unknown gross +$384.07。entry-confirm 仍 INSUFFICIENT，da-frequency TOO_EARLY，exit_scorecard 身份冻结；不改 verdict。
+- **边界**：只读取证 + 隔离落档；未改 app/scripts/config/cron/生产 DB/prompt/env，未重启/测试/交易/推送/退役；未执行 parity/diff 迁移。既有 app/scripts WIP 保留，不提交不上线。
+- **凭据**：DEB §13；`data/audits/p1_a0_20261229/{manifest,census_refresh,db_baseline,classification_ledger,artifact_integrity,formal_artifact_identity}.json` 与 SIM/LIVE snapshot；生成脚本 `/tmp/ftseek_p1_a0_readonly_baseline.py`，复核脚本 `/tmp/ftseek-p1-a0-verify.py`。未 commit/push。
+- **验证**：`PYTHONDONTWRITEBYTECODE=1 python3 /tmp/ftseek-p1-a0-verify.py` → `/tmp/ftseek-p1-a0-verify.log`：JSON 6/6、WIP exact 14、candidate hash 119、snapshot/formal hash、DB baseline 内部一致、artifact integrity 11、scoped diff-check 均 OK；初次日志的路径拼接/porcelain 前导空格工具性失败已修正并落 DEB §13.7。
+- **未验证**：未跑测试/服务/自然窗/经济验收；未做 G12-2–G12-7 回放；68 个未映射候选与部分正式 artifact 身份缺口未闭；V12-1–V12-10、V8-3 与整体实证 **NOT_CLOSED**；P1-A1 实施未授权。
+
+## 2026-12-29 · 【用户「是」】P1-A 净额残余消费方分类 / golden replay 设计落档
+
+- **已落档**：P1-A 设计评审写入 DEB §12；唯一净额语义权威仍为 `app/review/net_basis.resolve_net_pnl`；否决 A2 缺列毛额回退与费用补零；落档七类消费方 taxonomy、golden baseline/parity/diff/formal-shadow/risk/frozen 回放门与 P1-A0–A3 微批。
+- **边界**：仅设计，不重复创建 net_basis；不改代码/config/cron/DB/prompt/env，不重启/交易/推送/退役/发布；不切正式 verdict 源、不改阈值/四锁/仓位/退出参数/实验分配、不改风险闸、不重写冻结历史。P1-B push 旁路与 P1-C test DB 隔离保持排队。
+- **凭据**：`docs/debates/DEB-20261229-layered-architecture-review.md` §12 + 本交接；本轮仅文档改动，DEB 当前为未跟踪新文件，handoff 保留前批既有回执；未 commit/push。
+- **验证**：治理文档锚点核对；`git diff --check -- handoff.md` 无输出；`git diff --no-index --check /dev/null docs/debates/DEB-20261229-layered-architecture-review.md` 无 whitespace 输出（no-index rc=1 仅表示有差异）；锚点 DEB §12 L2201、handoff L21/L86。
+- **未验证**：未打开实现源码、未跑测试、未查运行 DB、未触服务/自然窗/经济验收；V12-1–V12-10、V8-3 与整体实证 **NOT_CLOSED**；不自动实施。
+
+## 2026-12-29 · 【用户「授权」】I4-4R SIM-first 收敛批 1 激活回执
+
+- **已激活**：manual/HK 新仓 kill ACTIVE/UNKNOWN/读异常 fail-close；退出/减仓不因 kill 读不确定被阻；HK kill 检查先于普通 `HK_PLACE` env 闸。F03 pre-commit 假绿/自动 stage WIP 修复；AGENT 白名单摘要纠偏；新增 7 例隔离契约测试。
+- **边界**：SIM-first 安全收敛；不改阈值/四锁/仓位/退出参数/实验分配，不 REAL 自动交易、不推送、不退役、不合并六日亏、不 owner-aware 自动全平、不追认 D0/证据工厂。其他 agent WIP 重启前已在进程内，本次保留 worktree，不声称本批新激活它们。
+- **凭据**：`docs/debates/DEB-20261229-layered-architecture-review.md` §11；本批 2 个 app 文件 + 1 个新测试 + AGENT/handoff/DEB；`.git/hooks/pre-commit` 本地 hook（sha256 `aa25381f68da40a13d8b56377fb9cf0eee03ad6de55c9992a557c80a2a120448`）。未 commit/push。
+- **验证**：定向 **56 passed**（`/tmp/ftseek-i4-4r-20261229-verify.log`），治理指针 **7 passed**；`systemctl restart ftseek-us` rc=0，MainPID **2496157**、12:31:04 CST、NRestarts=0；启动冒烟 **8/8 exit=0**（`/tmp/ftseek-i4-4r-20261229-restart-smoke.log`）。重启后只读：SIM 4 未平 CAT/PDD/AAPL/COIN、REAL 0；playbook_exits 639 BOOKED/981 TERMINAL 无在途；exit_ledger 空；8901 LISTEN；启动段后 248 行零 Traceback/ImportError/ModuleNotFoundError/CRITICAL/ERROR（`/tmp/ftseek-i4-4r-20261229-postrestart-verify.log`）。
+- **未验证**：全仓 pytest、自然/故障注入窗、真实券商 E2E、手动 REAL 实证、经济验收未验；V8-1 与整体实证 **NOT_CLOSED**。下一 P1 净额口径/push 旁路/test 隔离另批，不自动实施。
+
+## 2026-12-29 · 【用户「请核查」】12-28自然产物独立验收与残余异常
+
+- **通过**：仓内165P、仓外52P、完整棘轮/锚点135P/5 warnings。12-28 scanner health raw40→kept22/scoring22/0 fail，channels_error=[]、degraded7单列；19/19 source_quality且计数不变量通过；19/19事件简报注入且latest=12-28；FDA文件无普通获批；审计summary=OK，可执行7张、半导体3/7=42.86%。
+- **R0**：fills4/valid3/geometry4/coverage.75/provisional1，净RR中位1.5006、realized_R+0.0356、风险$834.669、realized_R<−1=0，费用未知1单列，早期2/2口径不引用。
+- **残余异常**：7可执行分析→6指令，但NVDA为`_signal_gate=BLOCK`不是漏单；degraded7、计划/成交RR差异4、source duplicate21、earnings render gap19、source status gap19、事件NEEDS_REVIEW4仍在。12-28文件后仍有evidence/audit修复，下一自然运行须绑定当前文件身份。
+- **凭据**：`docs/debates/DEB-20261225-symbol-supply-and-source-validity-audit.md` §8、`DEB-20261225-stop-loss-and-net-rr-design.md` §10；只读审计`/tmp/ftseek-independent-check-20261228.json`、12-28 pipeline/checkpoint/DB及当前服务MainPID2480483。
+- **未验证**：下一自然运行与全仓pytest未验；本轮未改代码/config/env/DB、未重启/下单/提交或推送。
 
 ## 2026-12-29 · 【用户「完成修复闭环」】全链异常首批修复与激活
 
@@ -87,13 +213,85 @@
 - **验证**：联合244P、REAL周报25P、完整棘轮106P，py_compile/bash-n/undefined-names/diff-check通过。MainPID**2480483**、启动冒烟**8/8**、Dashboard 8901 LISTEN、启动err0；四笔SIM未平与639/981出场账本不变，CB findings空，`flat_all_close_calls=[]`。
 - **部署/未验证**：其他Agent WIP临时stash后已恢复；实现`4ab9c26fa`已push并fast-forward合入`origin/main`，本回执文档另行提交；未真推/下单、未跑全仓pytest。第二次REAL幂等写复跑被Auto Mode拦截，未重试，随后只读核验。下一自然DA/周报/退出事件继续观察，不伪造经济PASS。
 
+## 2026-12-29 · 【用户「请复查全链路和记录是否符合预期，是否正常」】全链只读复核补充
+
+- **结论**：不能简单判全链路正常。服务、投递与 SIM 出场账本大体正常；REAL 持仓快照与账本脱节、CB 表停更、日报残留套话需整改。MU FLAT_ALL 竞态与上一条全链复查一致，broker0 阻止重复卖出，但状态异常存在。
+- **正常面**：自然日报/周报文件 hash 与回执一致，周报真实【订正版】；IC/标的表现无独立自推，Hermes failed/unknown/pending=0；DA scanner attempted=succeeded=22、source_quality OK；R0 valid3/4、费用未知1；factor 三 horizon 层已更新；639/639 BOOKED、981/981 TERMINAL，SIM 四仓与 reconcile ok。
+- **异常面**：REAL 最新快照 US.MU LONG10 vs open_positions size=0/pending_sync，另有两条6月 NVDA/AAPL 坏行；CB 两表止12-07而 latest12-29刷新；38笔中2笔费用未知仅36可核；自然日报合计已实现-$8.79仍写“执行正常”。当日3错误+385警告，I4=8/I13=2/W1×2/W7=10多项有历史登记。
+- **凭据**：新增`docs/debates/DEB-20261229-full-chain-and-records-review.md`；DA只读回放`/tmp/ftseek-fullchain-20261228-da-audit.json`；日志`logs/ftseek_us.log-20261229:4214-4233`、`:12302-12303`，REAL `live_position_snapshots/open_positions/trade_records`只读SQL。
+- **未验证**：未调用券商/模型、未改代码/config/DB/cron、未重启/真推/下单、未跑全仓pytest。REAL MU仅为12-28 09:10Z快照，不外推当前实时仓位；其他Agent未提交exit WIP不在本次结论范围，本记录不授权自动修REAL或删历史行。
+
+## 2026-12-29 · 【用户「美股已经完成交易，请复查确认链路是否合理正常」】全链复查
+
+- **结论**：真实订单、平仓、恢复对账均闭合，D0 在线但 0 命中，无 REAL 自动交易。服务 active/running、NRestarts=0，Dashboard 8901 LISTEN，D0 配置 true/50/patient=true，哈希 exit-edda2b325231。新记录至 #2119，已平 4 笔净 +$35.94；outbox 未结 0、exit_intents 639 BOOKED、exit_legs 981 TERMINAL、未结算 0。
+- **D0 正常未触发**：ORCL 60m MFE 0.5672%、COIN 0.3393% 均高于 0.15%，META/MU 提前保本退出；最新 D0 报告 eligible=0/INSUFFICIENT，未强行造样。
+- **唯一异常面**：MU 已被 Playbook 平仓后，旧 PositionMonitor 以账户 drawdown 3.22% 触发 FLAT_ALL，并读到内存 SHORT vs Broker LONG；broker 零持仓检查阻止重复卖出，Ghost 清理后一致。属共享退出层陈旧状态竞态，不是实际方向错单，但仍需治理告警时序，未宣称零异常。
+- **凭据**：`docs/decisions/RFC-20261228-sim.md` §18.6、`data/shadow/d0_first_day_recovery_latest.json`、`/tmp/d0-first-day-recovery-20261229-review.json`、日志 `logs/ftseek_us.log-20261229:4224-4246`。当前 SIM 未平 CAT/PDD/AAPL/COIN，另有既有 MANUAL NVDA/AAPL。
+- **验证**：最终部署回归 **313 passed / 5 warnings**；本次复查只读 DB/日志/配置/systemd，D0 报告自然刷新；未跑新一轮全仓 pytest。
+- **下一机械点**：继续等自然 D0-eligible tick，验分配/patient/旧实验排除；观察 FLAT_ALL 陈旧状态告警是否重现。无新增经济 PASS，未改代码、配置、DB、cron，未重启、下单或推送。
+
 ## 2026-12-28 · 【用户「按照顺序执行修复」】来源质量与事件契约分层修复
 
 - **已落地**：真实 collector 故障不再冒充 EMPTY；评分输入故障单列 degraded；EVENT/TECHNICAL 与零 claim 分类纠正；审计坏卡不崩溃、版本/重跑身份显式 UNVERIFIED；主分析畸形 fail-closed、挑战者异常降级；retry-invalid 支持损坏/hash 异常 artifact；FDA 行业词误判收窄；R0 fill/outcome 净额同源。未改候选阈值、方向、仓位、REAL、退出参数或实验分配。
 - **凭据**：本批触及主仓5实现文件、5测试文件、2份DEB及本交接；仓外 Skill 4实现文件、4测试文件，均保留同文件既有WIP。主记录 `docs/debates/DEB-20261225-symbol-supply-and-source-validity-audit.md` §7.7、R0记录 `DEB-20261225-stop-loss-and-net-rr-design.md` §9；文件身份 `/tmp/ftseek-repair-sha256.txt`；未提交、未push。
 - **验证**：主仓联合束 **159 passed**；仓外完整套件 **198 passed / 1 skipped**；完整棘轮/根目录治理 **51 passed / 4 warnings**；py_compile、undefined-name、scoped diff-check通过。12-24旧checkpoint只读回放 `artifact=OK / UNAVAILABLE=24`，R0 `valid_n=1 / coverage=0.5 / provisional_n=1 / risk=$309.7845`；产物 `/tmp/ftseek-repair-audit-20261224.json`、日志 `/tmp/ftseek-repair-audit-20261224.log`；12-28复核产物 `/tmp/ftseek-repair-audit-20261228.json`。
 - **部署回执**：主仓实现 `f91ad20fa`；其余 app/scripts/config WIP 临时 stash 后，22:18:11 CST 重启，MainPID **2405442**、NRestarts=0，启动冒烟 **8/8通过**，8901 LISTEN、启动日志零Traceback/CRITICAL/ERROR。重启前核 CAT/AVGO/PDD/MSFT/AAPL 五笔未平及633 BOOKED/972 TERMINAL，重启后不变；其他WIP已恢复。仓外cron激活另验。
-- **未执行/未验证**：未跑主仓全量pytest。12-28自然产物21:26 CST落盘后，最终审计器复核 `artifact=OK`、19卡无新契约错误，scanner `degraded=7`；但生成进程结束后仍有evidence/audit修复，不据此宣称全部修复已激活，待下一自然运行绑定文件身份。未重跑生产DA、重启、下单、推送或生产回填；主仓常驻进程激活另凭部署回执。
+- **未执行/未验证**：未跑主仓全量pytest。12-28自然产物21:26 CST落盘后，最终审计器复核 `artifact=OK`、19卡无新契约错误，scanner `degraded=7`；但生成进程结束后仍有evidence/audit修复，不据此宣称全部修复已激活，待下一自然运行绑定文件身份。未重跑生产DA、下单、推送或生产回填。
+
+## 2026-12-28 · 【用户「claude code已更新优化落地，请复查」】D0 真实 SIM canary 独立复查
+
+- **结论**：D0 实施代码/隔离/部署**复核通过**；0 样本 INSUFFICIENT 属预期（盘前未开盘）；entry-confirm 跨实验影响实证为零。治理缺口 A 回执/B 五槽/D 设计转向/E 授权 framing 已 surface 待用户裁，不阻塞自然采样。
+- **复核命中**：资格门+确定性 50/50+幂等+无订单调用；治疗→patient arm/对照→W_WEEK；RFC-225 硬跳过；settle/audit/基数/registry 隔离缝。D0+patient **58 passed** 复跑、邻近 8 文件束 **278 passed**。部署 PID **2378983**（18:30:42 CST，NRestarts=0），冒烟 8 实质 ✓（唯一 [!]=新鲜度守卫对既有重启，非缺陷），0 Traceback，3 仓均多日非首日。
+- **跨实验零影响实证**：entry-confirm 新旧输出递归 diff 仅 3 叶（generated_at+两处 D0=0 纯遥测），verdict=OBSERVE、样本门、两臂经济逐叶一致；EXT_X1 新排除冗余（窗内 6 笔均 gate_mode=research_momentum 既有排除，EXT-* decision_id 不 join DA 队列）。
+- **凭据**：`docs/decisions/RFC-20261228-sim.md` §19、`docs/debates/DEB-20261228-sim-payoff-and-plan-drift.md` §11；`/tmp/d0-report-review2.json`、`/tmp/d0-review-smoke.log`、`/tmp/entry-confirm-forward-d0-filter-check.json` vs `data/shadow/entry_confirm_forward_latest.json`。
+- **验证**：58 passed 复跑（19:31）；递归逐叶 diff；EXT_X1 6 笔 metadata 直查（mode=ro）；systemctl PID/时间戳；重启后日志 0 Traceback/0 ERROR；D0 报告复跑 0 assignment INSUFFICIENT。
+- **未执行/未验证**：自然 D0 分配与经济结果（0 样本，待今晚 22:30 CST 开盘后自然 tick）；全仓 pytest；实现者 §18.5 正式部署回执仍欠；五槽归属/设计转向确认未裁。复查未重启/下单/推送/commit，未改生产代码/config/db/cron。
+
+## 2026-12-28 · 【用户「继续执行」】B2 离线四阶段价值审计
+
+- **已落地**：新增 `scripts/deb20261228_opportunity_value_audit.py` 与 4 个契约测试，按 ANALYSIS/TRIGGER/CONFIRMED/FILL 输出原卡与代码再生几何、空间消耗、风险扩张和净风险；无新增采样、无生产模块导入，SQLite `mode=ro`。
+- **核心读数**：原卡毛 RR 中位 ANALYSIS 1.80531→TRIGGER 0.666421→CONFIRMED 0.955208→FILL 0.990621（阶段人群不同）；fill 原卡净 RR 0.961228(n79)、再生毛 RR 1.519745(n90)。79 笔费用可核成交原止损净风险中位 $180.055、有效止损 $213.810，逐笔扩张中位 +$63.080。只支持离线风险冻结候选，不生成 RR 门或直接缩仓。
+- **凭据**：`docs/decisions/RFC-20261228-sim.md` §17、`docs/debates/DEB-20261228-sim-payoff-and-plan-drift.md` §9；输出 `/tmp/rfc-20261228-opportunity-value-b2.json`。
+- **验证**：B2 定向 **4 passed**；B0+B2+完整棘轮/根目录治理束 **59 passed / 4 warnings**；undefined-name、阶段分母/身份/费用/解析错误机器断言与 scoped `git diff --check` 通过。
+- **未执行/未验证**：B1 前向影子、confirm 新 L1、B3 映射/方向采样、真实 SIM treatment 与 REAL 未执行；未跑全仓 pytest；审计结果不是拒单/缩仓反事实收益。
+
+## 2026-12-28 · 【用户「复查 Agent 更新，如果无误直接落地执行」】RFC-20261228 B0 只读实施
+
+- **已落地**：原独立复核脚本新增 readiness 与半日市/假日 AST 口径；ANALYSIS 307/307 checkpoint 时点及 plan 唯一匹配，三源 268/176/109、成交 90，容量 18 批/37 cut，行业 10/37。新增 4 个 B0 契约测试。仅 scripts/tests/docs，无 `app/`、配置、DB、cron 改动，未重启、下单或推送。
+- **关键修正**：§15 把 paired days 误读为命中日，已更正；命中预测改为同窗 6/90（1 unknown），死线期望 22.235/21.0、已平敏感性 17.697，仍不足 30，旧 24.7/23.3 混窗读数不再使用。12-24 截止 12:50。
+- **凭据**：`docs/decisions/RFC-20261228-sim.md` §16、`docs/debates/DEB-20261228-sim-payoff-and-plan-drift.md` §8、`scripts/deb20261228_sim_payoff_independent_review.py`、`tests/test_deb20261228_sim_b0_readiness.py`；输出 `/tmp/rfc-20261228-sim-b0-readiness.json`。
+- **验证**：B0 定向 **4 passed**，undefined-name 与机器断言通过；旧 D0 54/9/4、ANALYSIS 307/307、容量 37 cut、投影 21.0 均复核。B0 + 完整棘轮/根目录治理束 **55 passed / 4 warnings**；scoped `git diff --check` 通过。
+- **未执行/未验证**：B1 死线/样本门仍需三选一，B2/B3 报价、映射与五槽未解决，B4/REAL 未授权；sector clobber 未修。未跑全仓 pytest；B0 仅测量，不产生收益结论。
+
+## 2026-12-28 · 【用户「读取 RFC-20261228-sim 给出复查分析建议并更新」】SIM 配对挑战独立复查
+
+- **结论**：三条主轴机制成立、数字可复现，但**实施未就绪**；当前仅 B0 只读，B1–B3 需用户裁 + 五槽归属/授权，B1 不自动优先。RFC 追加 §15（不改 §§1–14 历史），DEB 追加 §7 指针。
+- **关键修正**：① D0 前向功效与死线矛盾——90 笔/17 入场日=5.294/日（18 日历交易日=5.0/日）、命中率 4/54=7.41%，到 2027-03-31 约 63 交易日期望 ≈24.7（交易日口径 23.3）命中 < n≥30（需 ≈76.5 日），到期大概率 INSUFFICIENT；② W_WEEK 日志去重键 `symbol:date.today()`（server 日期/进程内存集）非 trade_id，PDD #2014 单日 4 条重记，前向须自产 arm 事件；③ 影子禁写 A 的 `meta["patient_exit"]` 等生产消费键（arm 写仅 `exit_monitor_flow.py:875`，`pipeline.py:3234` 是平仓后回写）；④ `experiment_arm` 只标 EXT_X1（写点仅 `extended_hours_entry_executor.py`，`execution_flow.py:113/123` 是排除读取），空≠无 overlay（confirm 139 treatment/37 holdout、RFC-225 腿在 AMZN/PDD），record-only 不得按它排除 overlay；⑤ 三遥测源交集仅 109/307=35.5%（ANALYSIS raw plan 307/307 但时点未联结），须逐阶段报分母；⑥ 行业映射不可冻结，`sector_limits.py:85` merge clobber，DA 覆盖 10/37=27%（BABA/PDD 双 sector；另模块缺陷本批不修）。正向：容量竞争确实存在（18 批/37 budget_cut/9 批有 cut）。
+- **凭据**：`docs/decisions/RFC-20261228-sim.md` §15、`docs/debates/DEB-20261228-sim-payoff-and-plan-drift.md` §7；只读补证脚本 `/tmp/rfc20261228_sim_rereview_supplement{,2}.py`，SQLite `mode=ro` 钉住 `data/ftseek_us.db`。未改 `app/`、config、db、cron，未重启/下单/推送。
+- **验证**：`PYTHONDONTWRITEBYTECODE=1 python3 -I scripts/deb20261228_sim_payoff_independent_review.py` 复跑命中 D0 54/9/4、TP 26/0、L1 61+5+1、RR 244/36；补证脚本输出 90/17 入场日(18 交易日)、experiment_arm 全空、三遥测源 268/176/109（ANALYSIS 307/307）、confirm 决策行无 bid/ask、行业 10/37、容量 18/37、死线期望命中 ≈24.7/23.3；归档 `/tmp/rfc-20261228-sim-rereview-{existing,supplement,supplement2}.json`；scoped `git diff --check` 通过。
+- **未验证**：无连续盘口可成交回放，D0 仅乐观预筛；63 交易日为 weekday-减假日近似；四阶段缺口未逐指令归因；sector_limits clobber 未修；经济增量/五槽归属/任何 SIM·REAL 行为变更未验收；未跑全仓 pytest（无生产代码改动）。
+
+## 2026-12-28 · 【用户「方案是否有遗漏：选股/竞争/方向/入出场/止损止盈」】完整性复核
+
+- **结论**：三主线路径不变，但原实施清单需补全候选容量竞争、S1/S2/S3 分策略定义、快速失败/跳空/结构失效分治、仓位与组合相关性、盈利右尾和委托执行等独立病因。RFC 追加 §14 全生命周期研究地图；补全不等于并行上线，仍一次一变量。
+- **凭据**：`docs/decisions/RFC-20261228-sim.md` §14；P0 三主轴不变，P1 依次验证竞争、方向策略与风险冻结，P2 再考虑委托和盈利延续，明确不重启统一阈值/RR 硬门/原价忠实执行。未改生产代码、配置或实验分配。
+- **验证**：RFC scoped `git diff --check` 通过；完整棘轮/根目录治理束 **51 passed / 4 warnings**。
+- **未验证**：未跑全仓 pytest；新增研究地图尚未实施或产生经济结果，未授权真实 SIM treatment 或 REAL。
+
+## 2026-12-28 · 【用户「围绕错误成本/正确收益…三方向如何判断落地」】SIM 配对挑战实施设计
+
+- **结论**：真实 D0 与现役退出实验不能在不污染对照的前提下直接叠加，第一阶段采用同机会/同入场/同行情的 record-only 配对影子。RFC 追加 §13：D0 前向有限修复、分析→触发→确认→成交四阶段价值审计、原方向/同票反向/行业ETF/备选/固定60分钟对照；真实 SIM treatment 只能在单轴经济通过后另批干净 cohort。方向轴前向可采，历史仅能做 bar-close 代理，缺连续 L1/ETF/逐时借券，不能冒充决策级可成交回放。
+- **关键边界**：G=$3 仅原例不是判据；历史 D0 4 个命中中 AMZN/PDD 均叠 RFC-225，B 已退出不得复制未来减仓，B 在仓须复用同规则。四阶段审计不复活 RFC-215 已封闭的原价忠实执行轴，不设 RR 硬门。D0 建议 n≥30/≥20 ET 日/覆盖≥95%、最迟 2027-03-31，胜率仅披露。
+- **凭据**：`docs/decisions/RFC-20261228-sim.md` §13（B0–B4 文件、状态机、判据与完成定义）；handoff C 区新增待裁行。仅改 RFC/交接及仓外用户偏好记忆，未改 `app/`、配置、数据库、cron，未重启、下单或推送。
+- **验证**：`git diff --check -- docs/decisions/RFC-20261228-sim.md handoff.md`；完整棘轮/根目录治理束 **51 passed / 4 warnings**。
+- **未验证**：未跑全仓 pytest；B0–B3 尚未实施，D0 配对影子、四阶段覆盖和方向固定窗经济结果均未产生，未授权真实 SIM treatment 或 REAL。
+
+## 2026-12-28 · 【用户「Agent优化分析…核查合理性以及哪些可以落地提升」】SIM payoff/plan drift 独立复核
+
+- **结论**：原 DEB §1–2 复算一致，首日 W_WEEK 先于 patient exit 的机制成立，但无交易行为变更获证。12-01～12-14 按入场 ET 日仅 4/54 笔满足 D0，乐观净回本改善 $2.2141/DA 入场、去最佳 AMZN 后总改善仅 $6.89；沿用 G=$3 则不进入完整回放。26 笔 TP 吞单零触达；61 笔非合并 L1 锁利/保本退出 last→fill 均值 +1.159bps，不支持另造执行机制。计划→提交 RR 中位 1.8→1.5 是真实漂移但非缺陷证明。
+- **凭据**：原 DEB 追加 §6 独立复核与落地顺序；新增只读 `scripts/deb20261228_sim_payoff_independent_review.py`，SQLite `mode=ro` 且钉住实际 `data/ftseek_us.db`。未改 `app/`、配置、数据库、cron，未重启、下单或推送。
+- **验证**：`PYTHONDONTWRITEBYTECODE=1 python3 -I scripts/deb20261228_sim_payoff_independent_review.py` → D0 54/9/4、unknown 0、TP 26/0、执行 61+5 partial excluded+1 missing、RR 244 paired/36 fills，输出 `/tmp/deb20261228-sim-payoff-independent-review.json` 并机器断言；`scripts/check_undefined_names.py` 与 scoped `git diff --check` 通过；完整棘轮/根目录治理束 `tests/test_hermes_runbook_pointers.py tests/test_except_pass_ratchet.py tests/test_hardcoded_utc4_ratchet.py tests/test_naive_datetime_now_ratchet.py tests/test_pipeline_size_ratchet.py tests/test_w2_field_cardinality_ratchet.py tests/test_w456_log_hygiene_ratchet.py` → **51 passed / 4 warnings**。
+- **未验证**：未跑全仓 pytest；D0 只是乐观预筛，不是连续盘口可成交回放；方向/行业与冻结原风险预算未做经济验收。下一项仅建议把 plan-drift/TP/L1 汇总接入现有 DA 审计及补费用地板前后测量，未实施生产行为变更。
 
 ## 2026-12-28 · 【用户「按照建议执行」】上下文与自动记忆瘦身
 

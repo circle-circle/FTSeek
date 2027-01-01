@@ -47,6 +47,8 @@ DA- 决策的 PLAYBOOK_SIM 持仓此前无事件再评估)。本影子对每只�
   <out>/report.json         --report 模式原子覆盖
 
 跑法: cron `7-59/15 * * * 1-5` (与 ext_event_risk */15 错峰), timeout 300。
+     cron 带 --non-trading-hourly: 非交易日仅每小时首个 15 分钟槽实际评估, 其余槽零 DB/产物访问;
+     交易日仍每 15 分钟; 手工运行不带该开关则不做 cadence 跳过。
      --dry 只打印不落盘; --report 汇总样本/延迟/经济/门进度; --as-of ISO 覆盖 (测试用)。
 """
 from __future__ import annotations
@@ -67,6 +69,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts import shadow_runtime  # noqa: E402
+from app.playbook.shadow_tracker import is_trading_day  # noqa: E402
 import scripts.ext_event_risk_shadow as _ers  # noqa: E402
 from scripts.ext_event_risk_shadow import (  # noqa: E402
     MATERIALITY_THRESHOLD,
@@ -232,6 +235,12 @@ def _is_fresh(event: Dict[str, Any]) -> bool:
 
 def _et_date(dt: datetime) -> date:
     return dt.astimezone(ET).date()
+
+
+def _non_trading_hourly_skip(now_dt: datetime) -> bool:
+    """cron 非交易日只保留每小时首个 15 分钟槽; 日历未知时 fail-closed 抛错。"""
+    local = now_dt.astimezone(ET)
+    return not is_trading_day(local.date()) and local.minute >= 15
 
 
 def load_open_sim_positions(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
@@ -603,6 +612,9 @@ def run(args: argparse.Namespace) -> int:
         if args.as_of
         else datetime.now(timezone.utc)
     )
+    if args.non_trading_hourly and _non_trading_hourly_skip(now_dt):
+        print(f"NON_TRADING_CADENCE_SKIP et={now_dt.astimezone(ET).isoformat()} next_slot=hourly")
+        return 0
     out_dir = Path(args.output_dir)
     pairs_path = out_dir / "pairs.jsonl"
     settle_path = out_dir / "settlements.jsonl"
@@ -922,6 +934,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--overnight-dir", default=str(DEFAULT_OVERNIGHT_DIR))
     parser.add_argument("--output-dir", default=str(DEFAULT_OUTPUT_DIR))
     parser.add_argument("--as-of", default=None, help="ISO timestamp override (testing)")
+    parser.add_argument("--non-trading-hourly", action="store_true",
+                        help="cron: 非交易日仅每小时首个15分钟槽执行; 交易日不变")
     parser.add_argument("--dry", action="store_true", help="print preview, zero writes")
     parser.add_argument("--report", action="store_true", help="aggregate pairs/settlements report")
     args = parser.parse_args(argv)

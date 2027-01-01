@@ -144,6 +144,10 @@ RESEARCH_ARM_GATE_MODE = "research_momentum"
 EXCLUDE_RESEARCH_ARM_SQL = (
     "COALESCE(json_extract(metadata_json, '$.gate_mode'), '') != 'research_momentum'"
 )
+EXCLUDE_INDEPENDENT_ARMS_SQL = (
+    "COALESCE(json_extract(metadata_json, '$.experiment_arm'), '') "
+    "NOT IN ('EXT_X1','D0_FIRST_DAY_RECOVERY')"
+)
 
 # ── RFC-158 §12 终态未成交证据化记 0 (2026-12-23 用户裁「按照建议执行」) ──────
 # 只修 resolution 计量; 不改 §10 阈值/holdout/生产入场。只接受 T1/T2a:
@@ -276,6 +280,7 @@ def load_sim_pnl(since_date: str):
             "WHERE source_type='PLAYBOOK_SIM' AND COALESCE(exit_price,0) > 0 "
             "  AND COALESCE(pnl_net, realized_pnl) IS NOT NULL "
             f"  AND {EXCLUDE_RESEARCH_ARM_SQL} "
+            f"  AND {EXCLUDE_INDEPENDENT_ARMS_SQL} "
             f"{mom_exclude_sql}"
             "  AND trade_date >= ?", (since_date,)):
         out.append(dict(r))
@@ -490,6 +495,21 @@ def load_trade_existence_by_decision(decision_ids):
     finally:
         con.close()
     return out
+
+
+def load_experiment_arm_decision_ids(arm: str):
+    """Return decision_ids assigned to an independent experiment arm (read-only)."""
+    con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+    try:
+        rows = con.execute(
+            "SELECT DISTINCT decision_id FROM trade_records "
+            "WHERE source_type='PLAYBOOK_SIM' "
+            "AND COALESCE(json_extract(metadata_json,'$.experiment_arm'),'') = ?",
+            (arm,),
+        ).fetchall()
+        return {str(row[0]) for row in rows if row[0]}
+    finally:
+        con.close()
 
 
 def _settlement_as_of_et_date():
@@ -1351,6 +1371,11 @@ def main():
     holdout_ok = a_hold["n"] >= RFC158_HOLDOUT_MIN_N
     hold_cur = [r for r in hold if r.get("_gen") == verdict_gen]
     tail_rows = treat_cur + hold_cur
+    # D0 是独立退出实验：其 assignment 不进入 RFC-158 的 treatment/holdout 经济分母，
+    # 但也不能被当成 confirmed_no_trade=0。过滤发生在成交/终态证据装载之前。
+    d0_decision_ids = load_experiment_arm_decision_ids("D0_FIRST_DAY_RECOVERY")
+    tail_excluded_d0_n = sum(str(r.get("decision_id") or "") in d0_decision_ids for r in tail_rows)
+    tail_rows = [r for r in tail_rows if str(r.get("decision_id") or "") not in d0_decision_ids]
     # P0-3 (DEB-20261128 §14.6): 取全部 tail_rows 的 decision_id (原仅 still_triggers 行) ⇒
     # 全 ABANDONED 但 gate 竞态有成交的 assignment 也能按实际成交 ground truth 对账。
     # 取数超集不改既有 confirmed 行的 joined 条目 (当前数据无全弃单有成交例)。
@@ -1365,6 +1390,7 @@ def main():
         as_of_et_date=_settlement_as_of_et_date())
     tail = tail_objective(tail_rows, tail_joined, tail_actual_trade_ids,
                           terminal_no_trade=tail_terminal_no_trade)
+    tail["excluded_experiment_assignments"] = {"D0_FIRST_DAY_RECOVERY": tail_excluded_d0_n}
 
     _m1 = a_t.get("avoidance_rate") is not None and a_t["avoidance_rate"] >= MIN_AVOID
     _m2 = (a_t.get("opp_cost_mean_pct") is not None

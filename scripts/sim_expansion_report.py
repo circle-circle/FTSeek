@@ -793,13 +793,18 @@ def summarize(
     symbols = sorted({a["symbol"] for a in assignments if a.get("symbol")})
     days = sorted({a["date"] for a in assignments if a.get("date")})
     status_counts = Counter(a.get("outcome_status") for a in assignments)
-    known = [a for a in assignments if a.get("actual_net_usd") is not None]
+    # counterfactual-only 是 NOT_APPLICABLE，不是“实际净额未知”，不得计成 0% 覆盖。
+    actual_assignments = [
+        a for a in assignments if a.get("net_status") != "COUNTERFACTUAL_ONLY"
+    ]
+    actual_n = len(actual_assignments)
+    known = [a for a in actual_assignments if a.get("actual_net_usd") is not None]
     known_values = [float(a["actual_net_usd"]) for a in known]
     wins = [v for v in known_values if v > 0]
     losses = [v for v in known_values if v < 0]
     flats = [v for v in known_values if v == 0]
-    mfe_values = [_num(a.get("mfe_pct")) for a in assignments]
-    mae_values = [_num(a.get("mae_pct")) for a in assignments]
+    mfe_values = [_num(a.get("mfe_pct")) for a in actual_assignments]
+    mae_values = [_num(a.get("mae_pct")) for a in actual_assignments]
     mfe_known = [float(v) for v in mfe_values if v is not None]
     mae_known = [float(v) for v in mae_values if v is not None]
     reasons = Counter(a.get("skip_reason") for a in assignments if a.get("skip_reason"))
@@ -818,7 +823,7 @@ def summarize(
         "resolved_count": resolved_n,
         "unknown_outcome_count": status_counts.get("unknown", 0),
         "known_net_assignment_count": len(known),
-        "known_net_coverage": _round(len(known) / n) if n else None,
+        "known_net_coverage": _round(len(known) / actual_n) if actual_n else None,
         "known_net_coverage_over_resolved": _round(len(known) / resolved_n) if resolved_n else None,
         "actual_net_sum_usd": _round(sum(known_values)) if known_values else None,
         "actual_net_mean_per_known_assignment_usd": _mean(known_values),
@@ -828,10 +833,10 @@ def summarize(
         "avg_win_usd": _mean(wins),
         "avg_loss_usd": _mean(losses),
         "mfe_known_count": len(mfe_known),
-        "mfe_coverage": _round(len(mfe_known) / n) if n else None,
+        "mfe_coverage": _round(len(mfe_known) / actual_n) if actual_n else None,
         "mfe_mean_pct": _mean(mfe_known),
         "mae_known_count": len(mae_known),
-        "mae_coverage": _round(len(mae_known) / n) if n else None,
+        "mae_coverage": _round(len(mae_known) / actual_n) if actual_n else None,
         "mae_mean_pct": _mean(mae_known),
         "rejection_reason_counts": dict(sorted(reasons.items())),
         "arm_counts": dict(sorted(arms.items())),
@@ -1104,7 +1109,7 @@ def render_markdown(report: Dict[str, Any]) -> str:
         ("resolved", "resolved_count"),
         ("unknown outcome", "unknown_outcome_count"),
         ("已知净额赋值数", "known_net_assignment_count"),
-        ("净额覆盖率（/赋值）", "known_net_coverage"),
+        ("净额覆盖率（/实际赋值，剔除 counterfactual-only）", "known_net_coverage"),
         ("净额覆盖率（/已 resolved）", "known_net_coverage_over_resolved"),
         ("实际净额合计 USD（仅已知）", "actual_net_sum_usd"),
         ("已知净额均值 USD", "actual_net_mean_per_known_assignment_usd"),
@@ -1320,6 +1325,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         for destination in (output_json, output_md):
             if destination.exists():
                 raise SystemExit(f"refusing to overwrite existing report: {destination}")
+    if args.daily:
+        publication_paths = (output_json, output_md, archive_json, archive_md)
+        if len({path.resolve() for path in publication_paths}) != len(publication_paths):
+            raise SystemExit(
+                "--daily latest and dated archive paths must be four distinct paths"
+            )
     for destination in (output_json, output_md):
         if not destination.parent.is_dir():
             raise SystemExit(f"report parent does not exist: {destination.parent}")

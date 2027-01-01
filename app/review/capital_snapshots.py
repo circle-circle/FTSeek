@@ -65,8 +65,11 @@ def close_snapshots(query: Callable[[str, tuple], List[Dict]],
                     candidate = int(get_close_minutes(day))
                     if 0 < candidate <= 24 * 60:
                         close_minutes = candidate
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning(
+                        "[capital_snapshots] %s 收盘时刻读取失败，按 16:00 ET 兜底: %s",
+                        day, exc, exc_info=True,
+                    )
             day_open_et = datetime.combine(day, datetime.min.time())
             # snapshot_time 落库为 CST naive ISO; to_cst(naive)=按 ET 解释换算 CST。
             # 上界补 .999999 使「恰好 close+容差」当秒快照也含入。

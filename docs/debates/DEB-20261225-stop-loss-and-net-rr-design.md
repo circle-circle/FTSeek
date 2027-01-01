@@ -158,3 +158,12 @@
   `PROVISIONAL`，故 `provisional_n=1`；该分类不改变有效净额样本与风险总额。
 - **边界**：仅修只读测量，未改交易、SL/TP、尺寸、REAL、数据库字段或实验判据；
   未跑主仓全量 pytest，未重启、下单、推送、提交或生产回填。
+
+---
+
+## 10. R0独立复核（2026-12-29，Claude Code，只读）
+
+- 12-28自然审计：`fills=4 / valid_n=3 / geometry_valid_n=4 / coverage=0.75 / provisional_n=1`；`planned_net_rr_median=1.5006`、`realized_r_median=+0.0356`、`winner_capture_r_median=+0.0356`、`realized_r_lt_minus_1_n=0`、`planned_net_risk_usd_sum=$834.669`。
+- 分类保持诚实：`geometry_invalid_n=0`、`quantity_invalid_n=0`、`invalid_fees_n=0`、`fees_missing_n=1`。一笔费用未知被单列，未进入valid_n、净RR/realized_R中位数或风险总额。
+- 与§8/§9修正后的口径一致：`valid_n`只计费用已知且resolved净额样本；`geometry_valid_n`只表达价格/数量几何有效；`provisional_n`单列。早期§7.3的2/2与$435.7995不再作为当前有效汇总引用。
+- 验证：仓内功能165P、仓外52P、完整棘轮/锚点135P/5 warnings；未跑全仓pytest。未改生产/config/env/DB、未重启/下单/提交或推送。

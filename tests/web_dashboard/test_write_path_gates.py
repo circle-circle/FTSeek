@@ -8,6 +8,7 @@
   3. **开关**: 一行环境变量即可关闸回滚, 不必改 yaml (避开热重载 60s 延迟窗)。
 """
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -282,9 +283,12 @@ def test_place_disabled_by_switch(monkeypatch):
 
 def test_hk_place_blocked_by_kill_switch(monkeypatch):
     from app.web_dashboard.order import write_gates
-    monkeypatch.delenv("FTSEEK_DASHBOARD_WRITE_GATES", raising=False)
+    monkeypatch.setenv("FTSEEK_DASHBOARD_WRITE_GATES", "off")
     import app.us_pipeline.emergency_interceptor as interceptor
     monkeypatch.setattr(interceptor, "check_kill_switch", lambda: True)
-    ok, msg = write_gates.precheck_hk_place()
+    svc = FakeService()
+    svc.get_positions_with_status = lambda: {"rows": [], "error": None}
+    order = SimpleNamespace(symbol="HK.00700", action="BUY", quantity=100)
+    ok, msg = write_gates.precheck_hk_place(svc, order)
     assert ok is False
     assert "紧急停止" in msg

@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 from typing import Any, Tuple
 
@@ -349,46 +350,164 @@ def precheck_protection_confirm(service: Any, symbol: str) -> Tuple[bool, str]:
 
 
 # ─────────────────────────────────────────────────────────────
-#  港股下单 (缺 kill switch / 资本水位 / 回撤熔断)
+#  最终提交前的方向判定 (broker 事实，不信客户端 direction 标签)
 # ─────────────────────────────────────────────────────────────
 
-def precheck_hk_place() -> Tuple[bool, str]:
-    """港股开仓前置校验。
+def _signed_position(rows: Any, symbol: str) -> float:
+    """返回带符号持仓：LONG>0 / SHORT<0 / flat=0；歧义或坏值不得猜测。"""
+    matched = []
+    for row in rows:
+        if str(row.get("code") or row.get("symbol") or "") != symbol:
+            continue
+        try:
+            raw_qty = float(row.get("qty", 0) or 0)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{symbol} 持仓数量不可解析") from exc
+        if not math.isfinite(raw_qty):
+            raise ValueError(f"{symbol} 持仓数量非有限值")
+        if raw_qty == 0:
+            continue
+        side = str(row.get("position_side") or "").strip().upper()
+        if side not in ("", "LONG", "SHORT"):
+            raise ValueError(f"{symbol} 持仓方向不可判定: {side!r}")
+        if side == "LONG" and raw_qty < 0:
+            raise ValueError(f"{symbol} 持仓数量与方向矛盾")
+        # 与 live_ledger/sim_entry_budget 同口径：正数 SHORT 也是空头；
+        # side 缺失时仅接受券商带符号 qty 推断，正数默认 LONG。
+        matched.append(-abs(raw_qty) if side == "SHORT" or raw_qty < 0 else abs(raw_qty))
+    if len(matched) > 1:
+        raise ValueError(f"{symbol} 存在多条非零持仓，无法唯一判定")
+    return matched[0] if matched else 0.0
 
-    hk_order_service.validate() 只做格式/整手/当日单数/金额/价格偏离,
-    **无 kill switch / 无资本水位 / 无回撤熔断** ⇒ 港股绕过了美股 validator
-    的全部全局闸。此处补齐开仓侧的三条全局闸 (与美股口径一致)。
+
+def _classify_order(action: str, quantity: int, direction: Any,
+                    current_qty: float) -> Tuple[str, str]:
+    """区分 OPENING / REDUCE_ONLY / REJECT；拒绝超平与一单翻向。
+
+    US 传 direction=LONG/SHORT，标签还须与 broker 持仓一致；HK 无 direction，
+    由 action + broker 持仓判定。任何含新开/加仓或翻向的请求都归 OPENING。
     """
-    if not gate_enabled("HK_PLACE"):
-        return True, ""
+    action = str(action or "").upper()
+    if action not in ("BUY", "SELL") or quantity <= 0:
+        return "REJECT", "订单 action/quantity 无效"
+    if current_qty == 0 and direction is None:
+        return "OPENING", ""
 
+    if direction is None:  # HK
+        if current_qty > 0 and action == "SELL":
+            if quantity > current_qty:
+                return "REJECT", "卖出数量超过现有多头持仓；请先平仓，不得一单翻向"
+            return "REDUCE_ONLY", ""
+        if current_qty < 0 and action == "BUY":
+            if quantity > abs(current_qty):
+                return "REJECT", "买入数量超过现有空头持仓；请先平仓，不得一单翻向"
+            return "REDUCE_ONLY", ""
+        return "OPENING", ""
+
+    direction = str(direction or "").upper()
+    if direction not in ("LONG", "SHORT"):
+        return "REJECT", "订单 direction 无效"
+    opening_label = (action == "BUY" and direction == "LONG") or (
+        action == "SELL" and direction == "SHORT"
+    )
+    if opening_label:
+        if (direction == "LONG" and current_qty < 0) or (
+            direction == "SHORT" and current_qty > 0
+        ):
+            return "REJECT", "订单方向与现有持仓相反；请走专用平仓口，不得一单翻向"
+        return "OPENING", ""
+
+    # US 平仓标签必须由真实同向持仓和数量证明，不能在 flat 时当成开反向仓。
+    if direction == "LONG":
+        if current_qty <= 0:
+            return "REJECT", "没有可平的多头持仓；不得以 SELL+LONG 名义开空"
+        if quantity > current_qty:
+            return "REJECT", "卖出数量超过多头持仓；请走专用平仓口，不得一单翻向"
+    else:
+        if current_qty >= 0:
+            return "REJECT", "没有可平的空头持仓；不得以 BUY+SHORT 名义开多"
+        if quantity > abs(current_qty):
+            return "REJECT", "买入数量超过空头持仓；请走专用平仓口，不得一单翻向"
+    return "REDUCE_ONLY", ""
+
+
+def _kill_clear_for_opening(kind: str) -> Tuple[bool, str]:
+    """普通 env 开关不得旁路 kill；仅在已证明 OPENING 时调用。"""
     try:
         from app.us_pipeline.emergency_interceptor import check_kill_switch
         if check_kill_switch():
-            return _deny("hk_kill_switch", "🚨 紧急停止开关已激活, 港股下单被拦截")
-    except Exception as e:
-        logger.warning(f"[write_gates] 港股 Kill Switch 检查异常: {e}", exc_info=True)
-
-    try:
-        from app.risk.capital_safety import get_capital_safety_system, WaterLevel
-        cs = get_capital_safety_system()
-        ok, msg = cs.can_open_position()
-        if not ok:
-            wl = getattr(cs._state, "water_level", None)
-            if wl == WaterLevel.BLACKOUT:
-                return _deny("hk_capital_blackout", f"🚨 资本安全 BLACKOUT 熔断: {msg}")
-            logger.warning(f"[write_gates] 港股下单: 资本安全 {wl} 警告 (不阻断): {msg}", exc_info=True)
-    except Exception as e:
-        logger.warning(f"[write_gates] 港股资本安全检查异常: {e}", exc_info=True)
-
-    try:
-        import importlib
-        sc_mod = importlib.import_module("app.core.scheduler_core")
-        sched = getattr(sc_mod, "_scheduler_instance", None)
-        dd = getattr(getattr(sched, "risk_engine", None), "drawdown_controller", None) if sched else None
-        if dd is not None and not dd.is_trading_allowed():
-            return _deny("hk_drawdown", f"回撤熔断: {dd.get_block_reason() or '日回撤超限'}")
-    except Exception as e:
-        logger.warning(f"[write_gates] 港股回撤检查异常: {e}", exc_info=True)
-
+            return _deny(kind, "🚨 紧急停止开关已激活或状态不可判定，已阻止开仓")
+    except Exception as exc:
+        return _deny(
+            "control_state_unknown",
+            f"🚨 紧急停止状态不可判定 ({exc})，已阻止开仓 (control_state_unknown)",
+        )
     return True, ""
+
+
+def precheck_manual_submit(service: Any, order: Any) -> Tuple[bool, str]:
+    """US manual 最终提交闸：broker 证明纯减仓才豁免 kill 与开仓预检。"""
+    try:
+        from futu import RET_OK
+        ret, data = service._broker_ctx.position_list_query(
+            trd_env=service._trd_env(), acc_id=service._acc_id(), refresh_cache=True,
+        )
+        if ret != RET_OK or data is None:
+            return _deny("positions_not_authoritative", "券商持仓查询失败，无法判定订单方向")
+        current_qty = _signed_position((row for _, row in data.iterrows()), order.symbol)
+    except Exception as exc:
+        return _deny("positions_query_failed", f"券商持仓查询异常 ({exc})，无法判定订单方向")
+
+    kind, reason = _classify_order(order.action, order.quantity, order.direction, current_qty)
+    if kind == "REJECT":
+        return _deny("order_position_mismatch", reason)
+    if kind == "REDUCE_ONLY":
+        return True, ""
+
+    ok, msg = precheck_place(service)
+    if not ok:
+        return False, msg
+    return _kill_clear_for_opening("manual_kill_switch")
+
+
+def precheck_hk_place(service: Any, order: Any) -> Tuple[bool, str]:
+    """HK 最终提交闸：纯减仓保持可达；新开/加仓/翻向 kill fail-close。"""
+    try:
+        snapshot = service.get_positions_with_status()
+        if snapshot.get("error"):
+            return _deny("hk_positions_not_authoritative", f"港股持仓查询失败: {snapshot['error']}")
+        current_qty = _signed_position(snapshot.get("rows") or [], order.symbol)
+    except Exception as exc:
+        return _deny("hk_positions_query_failed", f"港股持仓查询异常 ({exc})，无法判定订单方向")
+
+    kind, reason = _classify_order(order.action, order.quantity, None, current_qty)
+    if kind == "REJECT":
+        return _deny("hk_order_position_mismatch", reason)
+    if kind == "REDUCE_ONLY":
+        return True, ""
+
+    if gate_enabled("HK_PLACE"):
+        try:
+            from app.risk.capital_safety import get_capital_safety_system, WaterLevel
+            cs = get_capital_safety_system()
+            ok, msg = cs.can_open_position()
+            if not ok:
+                wl = getattr(cs._state, "water_level", None)
+                if wl == WaterLevel.BLACKOUT:
+                    return _deny("hk_capital_blackout", f"🚨 资本安全 BLACKOUT 熔断: {msg}")
+                logger.warning(f"[write_gates] 港股下单: 资本安全 {wl} 警告 (不阻断): {msg}", exc_info=True)
+        except Exception as e:
+            logger.warning(f"[write_gates] 港股资本安全检查异常: {e}", exc_info=True)
+
+        try:
+            import importlib
+            sc_mod = importlib.import_module("app.core.scheduler_core")
+            sched = getattr(sc_mod, "_scheduler_instance", None)
+            dd = getattr(getattr(sched, "risk_engine", None), "drawdown_controller", None) if sched else None
+            if dd is not None and not dd.is_trading_allowed():
+                return _deny("hk_drawdown", f"回撤熔断: {dd.get_block_reason() or '日回撤超限'}")
+        except Exception as e:
+            logger.warning(f"[write_gates] 港股回撤检查异常: {e}", exc_info=True)
+
+    # kill 放在业务查询之后、券商提交之前，缩小 ACTIVE/UNKNOWN 的竞态窗。
+    return _kill_clear_for_opening("hk_kill_switch")

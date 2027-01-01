@@ -276,3 +276,23 @@ venv/bin/python scripts/deb20261210_da_research_age_shadow.py --from 2026-12-10 
 - 重启前未平仓为 CAT SHORT3、AVGO LONG6、PDD LONG31、MSFT LONG10、AAPL LONG14；`playbook_exits.db` 为 633 BOOKED / 972 TERMINAL。其余 `app/scripts` 与非本批配置改动临时 stash，工作区仅保留本提交后执行 `systemctl restart ftseek-us`。
 - 重启于 **22:18:11 CST**，MainPID **2405442**、NRestarts=0；`startup_smoke_check.py --wait 90` **8/8 通过**，Dashboard 127.0.0.1:8901 LISTEN，启动日志无 Traceback/CRITICAL/ERROR。重启后 5 笔未平仓及 633/972 账本不变，其他 WIP 已恢复。
 - 仓外 Skill 仍由 cron 新进程加载；本节只证明主仓常驻进程已加载本提交，不把仓外全部修复视为已激活。
+
+---
+
+## 8. 独立验收（2026-12-29，Claude Code，只读）
+
+### 8.1 自然产物五项断言
+
+1. **scanner health通过**：12-28 `stages.signal.data_quality.schema=scanner_supply_health_v1`；raw=40、quality_gate kept=22、scoring attempted/succeeded=22/22、failed=0；`channels_error=[]`，`insider_movers`是`EMPTY/disabled`而非错误。`degraded=7`（snapshot empty）单列，未伪装成健康无降级。
+2. **方向卡契约通过**：19/19含`source_quality.record_only=true`；claim计数均满足`claim_count=linked+unlinked`，`fresh_linked_event_claim_count<=linked_claim_count`，无缺失分析时间。EVENT 7张中3张`EVENT_WITH_FRESH_LINK`、4张`EVENT_UNLINKED_OR_STALE`，其余12张`NOT_APPLICABLE`。
+3. **审计消费端通过**：`da_source_quality_summary_v1.verification_status=OK`；可执行7张，行业最高Semiconductors 3/7=42.86%，未触发≥50%集中告警。12-24旧卡仍`UNAVAILABLE`，未回填。
+4. **事件简报通过**：12-28 19/19 `injected=true/reason=injected`；latest as_of=2026-12-28，`validation_errors=[]`、`warnings=[]`、`challenger_degraded=false`。
+5. **FDA与R0**：`event_symbols_2026-12-28.json`只有财报临近项，无普通获批冒充FDA。R0净R输出存在且有效样本口径符合后续§8/§9修正。
+
+### 8.2 需要保留的异常与边界
+
+- 7张可执行分析只有6条指令，但US.NVDA的`_signal_gate.decision=BLOCK`（score=6、decision_conf=0.35），不是漏单；其余6条全部有身份匹配。
+- `degraded=7`、`plan_vs_filled_rr_mismatch=4`、source duplicate=21、earnings render gap=19、source status gap=19、事件型`NEEDS_REVIEW=4`仍是真实待治理项，不能写成“全链无异常”。
+- 12-28文件生成于当日21:26，之后仍有evidence/audit修复；本验收证明该自然文件含有上述契约，**不能替代下一次自然运行对当前全部修复的文件身份绑定验证**。
+- 仓内功能测试 **165 passed**、仓外 **52 passed**；完整棘轮/锚点 **135 passed / 5 warnings**，无既有失败。
+- 本轮只读，未改生产/config/env/DB、未重启/下单/提交或推送；未跑全仓pytest。

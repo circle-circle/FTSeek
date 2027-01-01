@@ -3583,6 +3583,72 @@ class USPositionSync:
         except Exception:
             return 4.0
 
+    def _filter_trim_execution_ownership(self, trims_to_execute: Dict) -> Dict:
+        """最终 trim 前重核 owner；queued 项不得绕过 Playbook/MANUAL 排除。
+
+        新仓发现阶段的 _pending_trims 可能先于归属落库排队，因此周期扫描里的
+        continue 不是完整护栏。这里以 trade_records 的 Playbook SSOT + 当前
+        open_positions 行重新判定；行缺失、字段未知或查询失败一律不自动减仓。
+        """
+        if not trims_to_execute:
+            return {}
+        try:
+            from app.core.config_container import get_config
+            raw_manual = get_config().get("risk.self_managed_symbols", []) or []
+            if not isinstance(raw_manual, (list, tuple, set)):
+                raise TypeError("risk.self_managed_symbols 不是列表")
+            manual_symbols = {str(s).strip() for s in raw_manual if str(s).strip()}
+        except Exception as exc:
+            logger.critical("[减仓 owner复核] self-managed 配置不可读，取消全部 queued trim: %s", exc, exc_info=True)
+            return {}
+
+        allowed = {}
+        conn = None
+        try:
+            conn = safe_sqlite_connect(_get_db_path(), timeout=10)
+            conn.execute("PRAGMA busy_timeout=5000")
+            for symbol, trim_info in trims_to_execute.items():
+                try:
+                    from app.playbook.pipeline import is_playbook_open_position
+                    if (
+                        symbol in manual_symbols
+                        or symbol.replace("US.", "", 1) in manual_symbols
+                        or is_playbook_open_position(symbol)
+                    ):
+                        logger.info("[减仓 owner复核] %s 属 manual/Playbook，取消 queued trim", symbol)
+                        continue
+                    row = conn.execute(
+                        "SELECT trader_type, owner FROM open_positions WHERE symbol=?",
+                        (symbol,),
+                    ).fetchone()
+                    if row is None:
+                        logger.critical("[减仓 owner复核] %s 无当前持仓行，取消 queued trim", symbol)
+                        continue
+                    trader_type = str(row[0] or "").strip().upper()
+                    owner = str(row[1] or "").strip().lower()
+                    if trader_type == "MANUAL" or owner == "manual":
+                        logger.info("[减仓 owner复核] %s 属 MANUAL，取消 queued trim", symbol)
+                        continue
+                    if trader_type != "AUTO" or owner != "auto":
+                        logger.critical(
+                            "[减仓 owner复核] %s 非明确 legacy(AUTO/auto)，取消 queued trim: trader_type=%r owner=%r",
+                            symbol, trader_type, owner,
+                        )
+                        continue
+                    allowed[symbol] = trim_info
+                except Exception as exc:
+                    logger.critical(
+                        "[减仓 owner复核] %s 查询失败，取消 queued trim: %s",
+                        symbol, exc, exc_info=True,
+                    )
+        except Exception as exc:
+            logger.critical("[减仓 owner复核] DB 连接失败，取消全部 queued trim: %s", exc, exc_info=True)
+            return {}
+        finally:
+            if conn is not None:
+                conn.close()
+        return allowed
+
     def _execute_pending_trims_and_check_all_oversized(self):
         """根因修复 (2026-06-05): 执行超限减仓 + 扫描所有持仓
         
@@ -3617,7 +3683,7 @@ class USPositionSync:
             
             # 🔴 P0 (2026-06-13): 周期扫描必须过滤 self_managed, 防止对手动仓位触发减仓
             try:
-                from app.utils.watchlist_manager import get_all_manual_symbols
+                from app.core.config_container import get_all_manual_symbols
                 _scan_self_managed = get_all_manual_symbols()
             except Exception:
                 _scan_self_managed = set()
@@ -3677,7 +3743,10 @@ class USPositionSync:
         except Exception as e:
             logger.debug(f"[仓位扫描] 扫描失败: {e}")
         
-        # 2. 执行减仓
+        # 2. 最终执行前重核 queued + periodic 的实时 owner，防止排队顺序绕过排除。
+        trims_to_execute = self._filter_trim_execution_ownership(trims_to_execute)
+
+        # 3. 执行减仓
         if not trims_to_execute:
             return
         

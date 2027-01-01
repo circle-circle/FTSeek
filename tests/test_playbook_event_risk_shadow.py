@@ -113,6 +113,33 @@ def test_flag_off_disabled_zero_access(tmp_path, monkeypatch, capsys):
     assert not out.exists()
 
 
+@pytest.mark.parametrize("minute,expected", [(7, False), (14, False), (22, True), (37, True), (52, True)])
+def test_non_trading_hourly_slot(monkeypatch, minute, expected):
+    monkeypatch.setattr(per, "is_trading_day", lambda _day: False)
+    now = datetime(2027, 1, 1, 13, minute, tzinfo=timezone.utc)
+    assert per._non_trading_hourly_skip(now) is expected
+
+
+def test_trading_day_keeps_every_cron_slot(monkeypatch):
+    monkeypatch.setattr(per, "is_trading_day", lambda _day: True)
+    for minute in (7, 22, 37, 52):
+        now = datetime(2026, 12, 31, 13, minute, tzinfo=timezone.utc)
+        assert per._non_trading_hourly_skip(now) is False
+
+
+def test_non_trading_off_slot_zero_db_or_artifact_access(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv(per.ENV_FLAG, "1")
+    monkeypatch.setattr(per, "is_trading_day", lambda _day: False)
+    out = tmp_path / "out"
+    rc = per.main([
+        "--non-trading-hourly", "--as-of", "2027-01-01T13:22:00+00:00",
+        "--trade-db", str(tmp_path / "missing.db"), "--output-dir", str(out),
+    ])
+    assert rc == 0
+    assert "NON_TRADING_CADENCE_SKIP" in capsys.readouterr().out
+    assert not out.exists()
+
+
 def test_open_sim_sql_ssot_semantics(tmp_path):
     conn = _mk_trade_db(tmp_path / "t.db")
     _ins_trade(conn, 1)                                        # ✓ PB_SIM open + decision_id

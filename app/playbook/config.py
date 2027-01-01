@@ -214,6 +214,9 @@ class PlaybookConfig:
                 "patient_exit_max_underwater_pct": self.get("patient_exit_max_underwater_pct", 1.0),
                 "patient_exit_stop_pct": self.get("patient_exit_stop_pct", 1.5),
                 "patient_exit_deadline_hhmm": self.get("patient_exit_deadline_hhmm", 1550),
+                "d0_first_day_recovery_enabled": self.get("d0_first_day_recovery_enabled", False),
+                "d0_first_day_recovery_allocation_pct": self.get(
+                    "d0_first_day_recovery_allocation_pct", 50),
                 "mfe_stall_exit_shallow_hold_enabled": self.get("mfe_stall_exit_shallow_hold_enabled", True),
                 "mfe_stall_exit_shallow_pct": self.get("mfe_stall_exit_shallow_pct", 1.0),
                 "time_exit_overnight_daily_reset_enabled": self.get(

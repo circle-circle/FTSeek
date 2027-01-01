@@ -110,6 +110,7 @@ def _parse_exchange_payload(payload: Any) -> Dict[str, str]:
                 tk = str(row[i_t] or "").strip().upper()
                 ex = row[i_e]
             except (IndexError, TypeError, KeyError):
+                logger.warning("[listing_exchange] 跳过畸形 SEC 交易所行", exc_info=True)
                 continue
             if tk:
                 out[tk] = str(ex).strip() if ex else ""
@@ -159,7 +160,7 @@ def _ensure_map() -> Dict[str, str]:
         try:
             _MAP = _parse_exchange_payload(json.loads(Path(CACHE_FILE).read_text()))
         except Exception as exc:
-            logger.debug("[listing_exchange] 交易所表解析失败 (fail-open): %s", exc)
+            logger.warning("[listing_exchange] 交易所表解析失败 (fail-open): %s", exc, exc_info=True)
             _MAP = {}
     else:
         _MAP = {}
@@ -197,7 +198,7 @@ def refresh_if_stale(timeout: float = _FETCH_TIMEOUT_SEC) -> bool:
         logger.info("[listing_exchange] SEC 交易所表已刷新: %d 只 ticker", len(_MAP))
         return True
     except Exception as exc:
-        logger.debug("[listing_exchange] SEC 交易所表刷新失败 (用本地缓存/fail-open): %s", exc)
+        logger.warning("[listing_exchange] SEC 交易所表刷新失败 (用本地缓存/fail-open): %s", exc, exc_info=True)
         return False
 
 
@@ -255,6 +256,7 @@ def _read_unsupported_file() -> Dict[str, float]:
         try:
             until = float(v.get("until") if isinstance(v, dict) else v)
         except (TypeError, ValueError):
+            logger.warning("[listing_exchange] 跳过畸形 OTC 负缓存项", exc_info=True)
             continue
         key = _ticker(k)
         if key:
@@ -324,7 +326,7 @@ def note_otc_unsupported(symbol: Any, reason: str = "") -> bool:
         _UNSUP_STAMP = -1.0  # 下次读强制重载
         return True
     except Exception as exc:
-        logger.debug("[listing_exchange] OTC 负缓存写入失败 (忽略): %s", exc)
+        logger.warning("[listing_exchange] OTC 负缓存写入失败 (fail-open): %s", exc, exc_info=True)
         return False
 
 

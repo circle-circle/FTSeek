@@ -90,14 +90,8 @@ def register(app, templates):
             reason=str(body.get("reason", "")),
             acknowledge_price_warning=bool(body.get("acknowledge_price_warning", False)),
         )
-        # [RFC-168] 港股开仓补齐全局闸: hk_order_service.validate() 只做
-        #   格式/整手/当日单数/金额/价格偏离, **无 kill switch / 无资本水位 /
-        #   无回撤熔断** ⇒ 港股绕过了美股 validator 的全部全局闸。此处补齐
-        #   开仓侧三条全局闸 (只作用于开仓; 港股平仓/撤单不受此约束)。
-        from app.web_dashboard.order.write_gates import precheck_hk_place as _pre_hk
-        _ok, _msg = _pre_hk()
-        if not _ok:
-            return api_error("ORDER_ERROR", _msg, 400)
+        # I4-4R 最终闸在 HKOrderService.submit_order 的 place_order 前执行：
+        # 由 broker 实时持仓区分纯减仓与新开/加仓/翻向，不在路由层信 direction/action 标签。
 
         result = await asyncio.to_thread(
             svc.submit_order, order, body.get("idempotency_key"))
