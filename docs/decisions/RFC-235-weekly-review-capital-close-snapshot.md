@@ -64,6 +64,22 @@
 - 不改月报/其他报告面；不新增 DB 字段或表；不改任何交易阈值/配置。
 - 订正版上限后的内容变更不再推送（只 `WARNING` 日志），需人工看日志处理——这是为了给刷屏设硬上界。
 
-## 5. 部署回执
+## 5. 部署回执（2027-01-01 09:06 CST）
 
-（重启后回填：MainPID、启动日志、下一 tick 的周报投递条数与静默验证）
+- **提交**: `3a996d83f`（分支 `fix/20261225-source-quality-observability`，已 push origin）。
+- **重启前置核验**: `open_positions=4 / trade_records=1467`；工作区其余未提交文件 mtime 全部早于上次启动
+  2026-12-31 21:48:06（= 已载入当前进程的同一份 WIP），本次重启**未新增载入他人 WIP**（相对上一进程仅本次 2 个 app 文件变化）。
+- **重启**: `systemctl restart ftseek-us`，MainPID `2805601 → 2862279`，08:29:32 CST `active`；
+  启动日志无 Traceback/ERROR；`open_positions=4 / trade_records=1467` 不变。
+- **首个 tick**（08:29:48）: 新码生效，算出新内容 `1162ecf364ea`（与只读复算一致），距上次推送 1.6 分钟 → 命中 `cooldown` 暂缓。
+- **冷却到期后的第一个 tick**（08:59:52）: 推送 **1 条**【订正版】`1162ecf364ea`（钉钉 `send_text 成功`）；
+  回执 `{"content_sha256":"1162ecf364ea…","supersedes_sha256":"6a32ddea0b0f…","correction_count":1}`。
+- **随后静默**: 09:04:52 tick 起同内容直接 `already_sent` 跳过，至 09:06 无新 `[周报] 复盘已确认投递`。
+
+## 6. 共享 skill 编辑台账
+
+- 修改 `~/.hermes/skills/devops/ftseek-push-governance/SKILL.md`：把「修复形状」改写为「已落地修复 (RFC-235)」，
+  记录收盘+2min 容差依据、`to_cst` 换算与上界 `.999999` 写法、`correction_count` 回执字段、
+  冷却分支**不得**更新内存 sha 缓存（否则到期不重试）、history 2 万行保留上限。
+  依据本 RFC；不接受把取数改回 `capital_state` 或去掉收盘冻结的改法。
+
