@@ -58,7 +58,11 @@ OUT = BASE / "data" / "config_key_census_latest.json"
 # 扫描语料: 运行时代码. 排除 archive (历史脚本不算活消费)、本脚本自身
 # (docstring 提及的死键名会自污染语料)、tests (测试钉死≠运行时消费)。
 # A3 修复: 根目录 *.py (main.py 等) 也是运行时消费大户, 必须入语料。
-SCAN_DIRS = [BASE / "app", BASE / "scripts"]
+# RFC-237 (2027-01-01): config/*.py 也入语料 — config/config_loader.py 是
+#   ConfigContainer 的 legacy 导出层 (config_container.py:481 直接 import),
+#   它用 self.get('a.b.c') 读键; 原 SCAN_DIRS 漏 config/ ⇒
+#   execution.slippage.check_enabled 等真消费被误判 orphan (清理前差点误删)。
+SCAN_DIRS = [BASE / "app", BASE / "scripts", BASE / "config"]
 ROOT_PY = sorted(BASE.glob("*.py"))
 EXCLUDE_PARTS = {"archive"}
 EXCLUDE_FILES = {Path(__file__).resolve()}
@@ -130,18 +134,14 @@ FILE_EXEMPT = {
 #   "含敏感形字段, 建议随下批死键清除"→删), 豁免条目随之注销 — 哨兵口径:
 #   键消失而豁免还挂着 = 注册表与配置脱节, 必须同步。
 LEAF_EXEMPT = {
-    # 2026-09-24 登记 (982895f21, DEB-20260918 质检口径批引入, 当时漏登记):
-    # reasoning_effort 是**嵌套消费** — 它位于 llm.features.universe_expansion_reasoning
-    # .extra_body 内, extra_body 整字典经 app/llm/unified_service.py 原样透传给 LLM API
-    # (DashScope/GLM thinking 参数), 普查扫描器按叶子名找 get()/[] 直接消费看不到它。
-    # 实证: unified_config.yaml:512-517 (extra_body.enable_thinking+reasoning_effort),
-    # unified_service.py:50/77/94/111 (extra_body 透传), daily_llm_token_report.py:275
-    # (以该键落库时刻为锚)。勿删该键 (GLM-5.3 未传时默认 max ⇒ UE brief 烧满输出预算
-    # schema_failed, 见 unified_config 行内注释与 [[ue-thinking-ab-control-arm]] 教训)。
-    "unified_config.yaml:reasoning_effort": (
-        "extra_body 嵌套透传消费 (unified_service.py → LLM API), 扫描器盲区非死键; "
-        "982895f21 DEB-20260918 质检口径批引入"
-    ),
+    # 2027-01-01 RFC-237: 原 "unified_config.yaml:reasoning_effort" 哨兵已摘除 —
+    #   它的真消费是 extra_body 嵌套透传 (unified_service.py → LLM API);
+    #   语料新增 scripts/da_model_ab_replay.py:356 `body["reasoning_effort"]="high"`
+    #   (同名 API 参数, 非配置读取) 后普查判 referenced, "哨兵须非 referenced" 条件
+    #   不再成立 (口径未漂, 是盲区被同名词遮蔽)。**该 yaml 键保留勿删**:
+    #   GLM-5.3 未传 reasoning_effort 时默认 max ⇒ UE brief 烧满输出预算 schema_failed
+    #   (见 unified_config 行内注释与 [[ue-thinking-ab-control-arm]] 教训)。
+    #   若未来它又翻 orphan, 门禁会按"新增死键"报红 → 按本注重新登记豁免, 不要删键。
 }
 
 # 自验证集 (普查口径漂移哨兵):
@@ -156,6 +156,10 @@ SELF_CHECK_DEAD = sorted(LEAF_EXEMPT)
 SELF_CHECK_EXTERNAL = sorted(EXTERNAL_CONSUMED)
 
 _DEF_TEMPLATE = r'^\s*["\']{}["\']\s*:'
+# RFC-237: dataclass 字段定义 (`name: int = 30`) 也是"注册非消费" — config/
+#   config_loader.py 的 OptionsConfig 死类字段若不识别, 会把已无读者的键
+#   误判 referenced (阻止死键清理)。仅在整行只出现一次该词时按定义行跳过。
+_FIELD_DEF_TEMPLATE = r'^\s*{}\s*:\s*[^=]+='
 
 # ── 门禁核心 ──────────────────────────────────────────────────────────── #
 def exemption_for(fname: str, leaf: str):
@@ -292,6 +296,7 @@ def classify_leaf(leaf, corpus_or_index):
 
     word = re.compile(r"\b" + re.escape(leaf) + r"\b")
     def_line = re.compile(_DEF_TEMPLATE.format(re.escape(leaf)))
+    field_def_line = re.compile(_FIELD_DEF_TEMPLATE.format(re.escape(leaf)))
     files = set()
     referenced = False
     for path, line in candidates:
@@ -301,8 +306,9 @@ def classify_leaf(leaf, corpus_or_index):
         if not hits:
             continue
         files.add(path)
-        # 定义行 = 行首 "leaf": 且本行仅一次出现; 两次以上必含 .get/取值引用
-        if len(hits) == 1 and def_line.match(line):
+        # 定义行 = 行首 "leaf": 或 dataclass 字段 `leaf: T = ...`, 且本行仅一次
+        # 出现; 两次以上必含 .get/取值引用
+        if len(hits) == 1 and (def_line.match(line) or field_def_line.match(line)):
             continue
         referenced = True
     if referenced:

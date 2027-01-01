@@ -19,7 +19,7 @@ broker:
     commission_per_share: 0.01
     commission_min_per_order: 1.99
     commission_max_pct_of_amount: 0.003
-    platform_fee: 0.0
+    # 2027-01-01 RFC-237 死键清理: platform_fee 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     settlement_per_share: 0.003
     sec_fee_schedule:
     - from: '1900-01-01'
@@ -94,7 +94,7 @@ catalyst:
   reverse_catalyst:
     enabled: false
     min_change_pct: 0.03
-    quick_debate_rounds: 1
+    # 2027-01-01 RFC-237 死键清理: quick_debate_rounds 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     quick_debate_timeout: 60
   sector_mapping:
     telecom:
@@ -135,7 +135,7 @@ catalyst:
     - XPEV
     - LI
   sources:
-    cls_interval_minutes: 2
+    # 2027-01-01 RFC-237 死键清理: cls_interval_minutes 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     csrc:
       enabled: false
       interval_seconds: 300
@@ -151,15 +151,14 @@ data_sources:
       timeseries: 1800
       vix: 60
     premium: false
-    rate_limit_per_day: 500
-    rate_limit_per_min: 5
+    # 2027-01-01 RFC-237 死键清理: rate_limit_per_day, rate_limit_per_min 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
   finnhub:
     api_key: ${FINNHUB_API_KEY}
     cache_ttl:
       news: 7200
       quote: 60
       sentiment: 3600
-    rate_limit_per_min: 60
+    # 2027-01-01 RFC-237 死键清理: rate_limit_per_min 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     refill_interval_sec: 1.0
   priority:
     fallback: alphavantage
@@ -172,7 +171,7 @@ data_sources:
       spy: 900
       timeseries: 1800
       vix: 60
-    rate_limit_per_min: 8
+    # 2027-01-01 RFC-237 死键清理: rate_limit_per_min 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     refill_interval_sec: 7.5
   futu_lv3:
     stock_sub_types:
@@ -229,9 +228,7 @@ diagnostics:
       time: '20:30'
   shadow_account:
     lookback_days: 30
-  statistical_validator:
-    n_simulations: 1000
-    # 2026-10-20 减法批: risk_free_rate 零读者; 删.
+  # 2027-01-01 RFC-237 死键清理: [diagnostics.statistical_validator 整块] 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
 dual_mode:
   aggressive:
     max_daily_auto_trades: 5
@@ -261,7 +258,7 @@ dual_mode:
     min_signal_strength: 50
     position_scale_factor: 1.0
     stop_loss_tighten_factor: 1.0
-  default_aggression: conservative
+  # 2027-01-01 RFC-237 死键清理: default_aggression 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
   exposure_control:
     global_max_total: 0.8
 dynamic_exit:
@@ -324,7 +321,7 @@ llm:
   defaults:
     cache_dir: data/llm_cache
     divergence_threshold: 0.5
-    voting_timeout_seconds: 60
+    # 2027-01-01 RFC-237 死键清理: voting_timeout_seconds 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
   features:
     adaptive_tuner:
       fallback: qwen
@@ -714,10 +711,7 @@ llm_budget:
     halt_pct: 1.0
     warn_pct: 0.7
   daily_max_usd: 5.0
-  per_module:
-    attribution: 2.0
-    premarket: 1.0
-    weekly_proposal: 2.0
+  # 2027-01-01 RFC-237 死键清理: [llm_budget.per_module 整块] 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
 llm_features:
   adaptive_tuner:
     enabled: false
@@ -737,10 +731,8 @@ llm_features:
     cooldown_sec: 3600
     daily_max_usd: 0.3
     enabled: false
-    negative_news_threshold: 0.6
-    price_drop_5m_threshold: 0.03
+    # 2027-01-01 RFC-237 死键清理: negative_news_threshold, price_drop_5m_threshold, vix_spike_5m_threshold 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     timeout_sec: 30
-    vix_spike_5m_threshold: 0.2
   news_classifier:
     daily_max_usd: 0.5
     enabled: true
@@ -807,13 +799,13 @@ mode:
 news_relevance:
   embedding:
     enabled: false
-    hf_mirror: https://hf-mirror.com
+    # 2027-01-01 RFC-237 死键清理: hf_mirror 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     model: moka-ai/m3e-small
     similarity_threshold: 0.5
   entities: {}
   smart_engine:
     enabled: true
-    relevance_threshold: 0.4
+    # 2027-01-01 RFC-237 死键清理: relevance_threshold 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
 news_sources:
   cn:
     cailianpress:
@@ -862,14 +854,14 @@ news_sources:
     instances:
     - priority: 1
       url: https://rsshub.rssforever.com
-      verify_ssl: false
+      # 2027-01-01 RFC-237 死键清理: verify_ssl 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     - priority: 2
       url: https://rsshub.app
-      verify_ssl: false
+      # 2027-01-01 RFC-237 死键清理: verify_ssl 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     - priority: 3
       url: https://rsshub.pseudoyu.com
-      verify_ssl: false
-    retention_hours: 48
+      # 2027-01-01 RFC-237 死键清理: verify_ssl 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
+    # 2027-01-01 RFC-237 死键清理: retention_hours 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     sources:
       us_bloomberg:
         interval_min: 3
@@ -896,11 +888,7 @@ news_sources:
 news_v2:
   enabled: false
   mode: observe
-  observe:
-    data_dir: ~/.hermes/ftseek/data/v2_collection_us/
-    log_passed: true
-    log_rejected: true
-    report_interval: 10
+  # 2027-01-01 RFC-237 死键清理: [news_v2.observe 整块] 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
   quality_gate:
     dedup:
       db_path: ~/.hermes/ftseek/data/news_dedup_us_v2.db
@@ -909,8 +897,7 @@ news_v2:
       ttl_hours: 48
     max_age_minutes: 120
     relevance:
-      force_pass_geo: true
-      force_pass_immediate: true
+      # 2027-01-01 RFC-237 死键清理: force_pass_geo, force_pass_immediate 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
       min_score: 0.1
   skip_market_hours: true
   immediate_scan:
@@ -918,7 +905,7 @@ news_v2:
     cooldown_seconds: 300
     require_trading_hours: true
     min_urgency: IMMEDIATE
-    allow_keyword_match: true
+    # 2027-01-01 RFC-237 死键清理: allow_keyword_match 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     title_blacklist:
     - sponsored
     - promoted
@@ -945,8 +932,7 @@ observability:
   failure_tracking:
     enabled: true
     # 2026-10-20 减法批: retention_days 零读者; 删.
-  metrics:
-    collect_interval: 10
+  # 2027-01-01 RFC-237 死键清理: [observability.metrics 整块] 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
   notification:
     check_interval: 300
     quiet_hours:
@@ -967,36 +953,26 @@ options:
   enabled: false
   force_close_dte: 2
   max_bid_ask_spread_pct: 0.05
-  max_cost_pct: 0.005
+  # 2027-01-01 RFC-237 死键清理: max_cost_pct, preferred_dte, stop_loss_ratio, time_decay_warning, [options.quick_exit 整块] 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
   max_cost_per_contract: 2000
   max_dte: 45
   max_holding_hours: 72
   min_dte: 7
   min_open_interest: 100
-  preferred_dte: 30
   price_range:
   - 0.5
   - 5.0
   profit_target_pct: 0.5
-  quick_exit:
-    enabled: true
-    trailing_stop: 0.15
-    trigger_profit: 0.3
   short_strategy:
-    default_method: options_put
-    market_condition_overrides:
-      earnings_season: options_put
-      high_volatility: options_put
-      low_liquidity: options_put
-      normal: null
-    simulated_mode_force_options: false
+    # 2027-01-01 RFC-237 死键清理: default_method 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
+    # 2027-01-01 RFC-237 死键清理: simulated_mode_force_options, [options.short_strategy.market_condition_overrides 整块] 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     stock_short:
       borrow_cost_gate:
         elevated_conviction_threshold: 85
         enabled: true
-        hard_to_borrow_action: fallback_to_put
+        # 2027-01-01 RFC-237 死键清理: hard_to_borrow_action 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
         max_annual_rate: 0.05
-      borrow_fee_max_pct: 0.05
+      # 2027-01-01 RFC-237 死键清理: borrow_fee_max_pct, require_borrow_availability 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
       enabled: true
       max_shares: 100
       pair_preference:
@@ -1015,11 +991,10 @@ options:
       position_sizing:
         max_position_pct: 0.1
         short_to_long_ratio: 0.6
-      require_borrow_availability: true
       squeeze_detector:
         action: block
         enabled: true
-        high_days_to_cover: 5.0
+        # 2027-01-01 RFC-237 死键清理: high_days_to_cover 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
         max_short_float_pct: 20.0
       stop_loss_pct: -0.08
       take_profit_pct: 0.1
@@ -1037,9 +1012,7 @@ options:
         max_holding_days: 5
         no_catalyst_exit_days: 3
   stop_loss_pct: -0.3
-  stop_loss_ratio: 0.5
   take_profit_ratio: 2.0
-  time_decay_warning: 0.1
 paths:
   battle_plan: data/daily_battle_plan_us.json
   config_path: config/unified_config.yaml
@@ -1057,7 +1030,7 @@ paths:
   review_db: data/ftseek_us_review.db
   reviews_dir: data/daily_reviews
   trade_records_db: data/ftseek_us.db
-  trade_records_json: data/trade_records.json
+  # 2027-01-01 RFC-237 死键清理: trade_records_json 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
   trade_records_legacy_db: data/trade_records.db
   us_stock_config: config/us_stock_config.yaml
   vix_cache_dir: data/vix_cache
@@ -1065,11 +1038,10 @@ paths:
   weekly_reviews_dir: data/weekly_reviews
 pipeline:
   market_context:
-    cache_ttl_minutes: 30
+    # 2027-01-01 RFC-237 死键清理: cache_ttl_minutes, vix_threshold 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     # 2026-10-19 减法批: 删除死块 pipeline.market_context.capital_safety
     # (仅 YAML 自引用; 现役水位读 risk.capital_safety.water_levels). 回滚见 git.
     enabled: true
-    vix_threshold: 25
   master_switch: legacy
   overrides:
     exit: null
@@ -1089,7 +1061,7 @@ pipeline:
     enabled: true
     name: risk
     timeout_sec: 30.0
-  use_modular_stages: true
+  # 2027-01-01 RFC-237 死键清理: use_modular_stages 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
 playbook:
   # auto_execute 作用域 (2026-08-28 冲突显性化): 只停 playbook 新开仓循环
   #   (run_playbook_auto_execute 入口, 平仓/monitor 路径不受影响) — 与上方
@@ -2111,7 +2083,7 @@ playbook:
 pre_market_ranker:
   cache_ttl_seconds: 3600
   enabled: false
-  sector_etf_lookback: 20
+  # 2027-01-01 RFC-237 死键清理: sector_etf_lookback 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
   top_n: 8
   weights:
     momentum: 0.35
@@ -2190,9 +2162,9 @@ regime_adaptation:
     TREND_UP: 1.0
 live_readiness:
   slippage_haircut_bps: 15
-  risk_pct_per_trade: 0.25
+  # 2027-01-01 RFC-237 死键清理: risk_pct_per_trade 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
   pilot:
-    size_shares: 1
+    # 2027-01-01 RFC-237 死键清理: size_shares 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     weeks:
     - 2
     - 4
@@ -2260,12 +2232,11 @@ risk:
       fallback: last_known
       timeout_seconds: 3
     safety_guards:
-      max_daily_turnover_pct: 0.3
+      # 2027-01-01 RFC-237 死键清理: max_daily_turnover_pct, slippage_check 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
       max_shares: 10000
       max_single_order_pct: 0.05
       min_shares: 1
       round_lot: true
-      slippage_check: true
     tiers: *id001
     water_levels:
       green:
@@ -2314,9 +2285,8 @@ risk:
   - US.HK.00700
   long_direction_filter:
     bull_regime_exempt:
-      consecutive_up_days_min: 2
+      # 2027-01-01 RFC-237 死键清理: consecutive_up_days_min, spy_above_ma50 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
       spy_above_ma200: true
-      spy_above_ma50: true
       vix_max: 20
     default_discount: 0.7
     dynamic_discounts:
@@ -2330,7 +2300,7 @@ risk:
     use_dynamic: true
   market_regime_filter:
     long_in_high_zone_strength_mult: 0.5
-    short_exempt_critical: false
+    # 2027-01-01 RFC-237 死键清理: short_exempt_critical 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     short_in_high_zone_strength_mult: 0.85
     vix_levels:
       critical: 28
@@ -2357,7 +2327,7 @@ risk:
   p1_regime_gate:
     enabled: true
     vwap_filter_enabled: true
-    vwap_threshold: -0.001
+    # 2027-01-01 RFC-237 死键清理: vwap_threshold 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
   position:
     max_per_direction: 0.65
     max_per_sector: 0.4
@@ -2398,7 +2368,7 @@ risk:
   strategy_enforcement:
     strict_owner_validation: true
   strategy_health:
-    data_accumulation_days: 30
+    # 2027-01-01 RFC-237 死键清理: data_accumulation_days 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     enabled: true
     evaluation_interval_seconds: 3600
     ic_active_threshold: 0.0
@@ -2449,7 +2419,7 @@ scheduler:
     hermes_model: qwen3.6-plus
     max_rounds: 2
     max_total_timeout_seconds: 600
-  event_day_interval_minutes: 3
+  # 2027-01-01 RFC-237 死键清理: event_day_interval_minutes 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
   event_day_symbols: []
   # 2026-11-03 开盘卡顿批: 盘中"执行优先" — TRADING 轮次先跑入场执行, 再跑 catch-up
   #   生成/推送/补量/定桶 (后者顺序同步, 定桶实测最长 31.4min, 整轮实测 122s)。
@@ -2496,7 +2466,7 @@ scheduler:
   watchdog_cross_open_grace_sec: 120
 service:
   api:
-    external_url: http://39.97.58.4:8901
+    # 2027-01-01 RFC-237 死键清理: external_url 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     host: 0.0.0.0
     port: 8901
     token: ${FTSEEK_US_API_TOKEN}
@@ -2828,15 +2798,13 @@ universe_expansion:
   default_tp_pct: 6.0
 strategies:
   coordinator:
-    audit_arbitration: true
+    # 2027-01-01 RFC-237 死键清理: audit_arbitration, unified_dispatcher_enabled 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     enabled: true
     max_total_pct: 0.8
     observe_only: true
     reconcile_interval_sec: 300
-    unified_dispatcher_enabled: false
   defaults:
-    degraded_confidence_offset: -0.1
-    degraded_strength_offset: -10
+    # 2027-01-01 RFC-237 死键清理: degraded_confidence_offset, degraded_strength_offset, signal_expire_seconds 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     direction_bias:
       LONG:
         min_confidence: 0.6
@@ -2845,7 +2813,6 @@ strategies:
     max_positions: 12
     min_confidence: 0.7
     min_strength: 60
-    signal_expire_seconds: 300
   dynamic_pool:
     risk_adjustments:
       blackout:
@@ -2941,9 +2908,7 @@ strategies:
     min_revision_score: 0.15
     min_strength: 45
     min_upgrades: 2
-  fast_lane:
-    capital_pct_of_main: 0.25
-    capital_source: main
+  # 2027-01-01 RFC-237 死键清理: [strategies.fast_lane 整块] 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
   insider:
     enabled: true
     min_buy_amount: 100000
@@ -2978,8 +2943,7 @@ strategies:
   trend_first:
     breakout_min_volume_ratio: 2.0
     breakout_stop_loss_atr_mult: 1.0
-    capital_pct_of_main: 0.35
-    capital_source: main
+    # 2027-01-01 RFC-237 死键清理: capital_pct_of_main, capital_source, sector_max_age_hours, trail_activation_atr, trail_atr_mult 零读者 (census+跨载体+仓外复核); 删. 回滚见 git.
     enabled: false
     leader_bonus: 15
     max_daily_trades: 10
@@ -3000,10 +2964,7 @@ strategies:
     - 45
     - 65
     require_ma_alignment: false
-    sector_max_age_hours: 2
     stop_loss_atr_mult: 1.5
-    trail_activation_atr: 1.0
-    trail_atr_mult: 1.5
   voting_llm:
     enabled: false
 strategy:

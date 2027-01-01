@@ -31,6 +31,14 @@ def test_classify_definition_only_registry():
     assert status == "definition_only"
 
 
+def test_classify_definition_only_dataclass_field():
+    """RFC-237: dataclass 字段定义不是消费 (config_loader.OptionsConfig 死类字段
+    曾把无读者配置键误判 referenced → 死键清理被挡住)。"""
+    corpus = [("config/config_loader.py", "    preferred_dte: int = 30")]
+    status, _ = _MOD.classify_leaf("preferred_dte", corpus)
+    assert status == "definition_only"
+
+
 def test_classify_orphan_zero_hits():
     corpus = [("app/x.py", "print('hello')")]
     status, files = _MOD.classify_leaf("nonexistent_key_xyz", corpus)
