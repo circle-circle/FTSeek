@@ -137,7 +137,8 @@ def build(day: str) -> Dict[str, Any]:
     th = _thresholds()
     instr = _rows("""SELECT symbol, direction, decision_id, skip_reason, executed, entry_price,
         market_regime FROM playbook_instructions
-        WHERE date=? AND row_kind='instruction'""", (day,))
+        WHERE date=? AND row_kind='instruction'
+          AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'""", (day,))
     trades = _rows("""SELECT symbol, direction, decision_id, pnl_net, entry_price, exit_price,
         strategy_id, exit_reason FROM trade_records WHERE trade_date=?""", (day,))
     by_did = {t["decision_id"]: t for t in trades if t.get("decision_id")}

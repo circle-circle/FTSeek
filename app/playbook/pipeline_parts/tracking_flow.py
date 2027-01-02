@@ -140,7 +140,8 @@ def run_playbook_track(
         try:
             from app.playbook.horizon_return_model import HorizonReturnModel
             total_with_outcome = db._conn().execute(
-                "SELECT COUNT(*) FROM playbook_instructions WHERE outcome IN ('win','loss')"
+                "SELECT COUNT(*) FROM playbook_instructions WHERE outcome IN ('win','loss') "
+                "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'"
             ).fetchone()[0]
             if total_with_outcome >= 50:
                 hrm_updated = HorizonReturnModel(db).update(days=90)

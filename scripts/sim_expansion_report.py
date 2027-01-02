@@ -275,7 +275,8 @@ def _dedupe_trades(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
 def load_instructions(conn: sqlite3.Connection, date_from: str, date_to: str) -> List[Dict[str, Any]]:
     rows = _fetch_dicts(
         conn,
-        "SELECT * FROM playbook_instructions WHERE date BETWEEN ? AND ? ORDER BY date, id",
+        "SELECT * FROM playbook_instructions WHERE date BETWEEN ? AND ? "
+        "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' ORDER BY date, id",
         (date_from, date_to),
     )
     return rows

@@ -112,7 +112,8 @@ def reentry_checker(conn: sqlite3.Connection) -> Callable[[str, str], bool]:
         try:
             row = conn.execute(
                 "SELECT decision_id FROM playbook_instructions "
-                "WHERE date = ? AND symbol = ? ORDER BY id DESC LIMIT 1",
+                "WHERE date = ? AND symbol = ? "
+                "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' ORDER BY id DESC LIMIT 1",
                 (date_str, symbol),
             ).fetchone()
             return str(row[0] or "") if row else ""

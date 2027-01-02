@@ -940,7 +940,8 @@ class USPositionSync:
                 try:
                     pending = conn.execute(
                         "SELECT 1 FROM playbook_instructions WHERE symbol=? AND execution_state "
-                        "IN ('UNKNOWN','SUBMITTED','FILLED_UNBOOKED') LIMIT 1", (symbol,),
+                        "IN ('UNKNOWN','SUBMITTED','FILLED_UNBOOKED') "
+                        "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' LIMIT 1", (symbol,),
                     ).fetchone()
                 finally:
                     conn.close()
@@ -1135,7 +1136,9 @@ class USPositionSync:
         try:
             rows = conn.execute(
                 "SELECT id, symbol FROM playbook_instructions WHERE execution_state IN "
-                "('UNKNOWN','SUBMITTED','FILLED_UNBOOKED') ORDER BY updated_at, id LIMIT ?",
+                "('UNKNOWN','SUBMITTED','FILLED_UNBOOKED') "
+                "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' "
+                "ORDER BY updated_at, id LIMIT ?",
                 (int(limit),),
             ).fetchall()
             pdb = PlaybookDB(conn=conn)

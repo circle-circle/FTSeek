@@ -94,6 +94,7 @@ def _window_stats(conn, since: str) -> dict:
                fwd_return_intraday AS fwd, position_size, entry_price, shadow_pnl
         FROM playbook_instructions
         WHERE date >= ?
+          AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'
           AND direction != 'SKIP'
           AND outcome IN ('win', 'loss', 'missed')
           AND fwd_return_intraday IS NOT NULL

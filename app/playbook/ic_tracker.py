@@ -303,6 +303,7 @@ def backfill_forward_returns(db, market_data, trade_date: str = None) -> int:
             rows = db.execute("""
                 SELECT * FROM playbook_instructions
                 WHERE date >= date('now', '-45 days') AND direction != 'SKIP'
+                  AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'
                 ORDER BY date DESC LIMIT 1000
             """).fetchall()
             instructions = [dict(r) if hasattr(r, 'keys') else r for r in rows]
@@ -529,6 +530,7 @@ def compute_playbook_ic(db, days: int = 30) -> Dict[str, Any]:
                 rows = db.execute("""
                     SELECT * FROM playbook_instructions
                     WHERE date >= date('now', ?) AND direction != 'SKIP'
+                      AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'
                     ORDER BY date DESC LIMIT ?
                 """, (f'-{days} days', days * 10)).fetchall()
                 instructions = [dict(r) if hasattr(r, 'keys') else r for r in rows]

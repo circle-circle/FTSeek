@@ -89,7 +89,8 @@ def _load_arms(path: Path, day: str):
 def build_review(day: str, db_path: Path, arms_path: Path, anchor_cap_pct: float = 2.0) -> dict:
     instructions = {
         int(row["id"]): row
-        for row in _rows(db_path, "SELECT * FROM playbook_instructions WHERE date=?", (day,))
+        for row in _rows(db_path, "SELECT * FROM playbook_instructions WHERE date=? "
+                                  "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'", (day,))
     }
     trades = _rows(db_path, f"""SELECT id,trade_date,symbol,direction,entry_time,exit_time,
         entry_price,exit_price,quantity,realized_pnl,fees_est,{NET} AS net_pnl,

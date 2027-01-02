@@ -248,7 +248,7 @@ class PlanEffectivenessTracker:
                     "json_extract(raw_instruction_json, '$.admission.original_direction') "
                     "AS admission_original_direction "
                     "FROM playbook_instructions "
-                    "WHERE date = ? AND ("
+                    "WHERE date = ? AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' AND ("
                     "  direction != 'SKIP' "
                     "  OR (triggered = 1 AND skip_reason = 'entry_confirm_reversed')"
                     "  OR skip_reason LIKE 'admission:%'"
@@ -313,7 +313,8 @@ class PlanEffectivenessTracker:
                     (date,),
                 ).fetchall()
                 instruction_rows = conn.execute(
-                    "SELECT id, decision_id, date, symbol, direction FROM playbook_instructions"
+                    "SELECT id, decision_id, date, symbol, direction FROM playbook_instructions "
+                    "WHERE COALESCE(decision_id,'') NOT LIKE 'EXT-%'"
                 ).fetchall()
                 trades = [dict(r) for r in rows]
                 identities = [dict(r) for r in instruction_rows]

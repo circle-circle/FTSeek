@@ -257,9 +257,13 @@ def _load_candidates(since: str) -> Dict[str, Dict[str, Dict[str, Any]]]:
 
 def _da_rows(conn: sqlite3.Connection, symbol: str, date: str,
              decision_ts: str) -> List[Dict[str, Any]]:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(playbook_instructions)")}
+    ext_filter = ("AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' "
+                  if "decision_id" in columns else "")
     rows = conn.execute(
         "SELECT direction, skip_reason, thesis, created_at, stop_loss, raw_instruction_json "
-        "FROM playbook_instructions WHERE symbol=? AND date=? ORDER BY id", (symbol, date)).fetchall()
+        "FROM playbook_instructions WHERE symbol=? AND date=? "
+        f"{ext_filter}ORDER BY id", (symbol, date)).fetchall()
     out = []
     for r in rows:
         try:

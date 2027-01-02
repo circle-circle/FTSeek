@@ -127,7 +127,7 @@ def _load_instructions(cutoff: str) -> list:
     try:
         rows = conn.execute(
             "SELECT confidence, raw_instruction_json FROM playbook_instructions "
-            "WHERE date >= ?", (cutoff,)).fetchall()
+            "WHERE date >= ? AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'", (cutoff,)).fetchall()
     finally:
         conn.close()
     out = []

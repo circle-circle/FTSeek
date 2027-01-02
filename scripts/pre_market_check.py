@@ -293,7 +293,8 @@ def run_premarket_check() -> dict:
             "COALESCE(SUM(CASE WHEN decision_id LIKE 'DA%' THEN 1 ELSE 0 END),0) "
             # [DEB-20261027 B] 排除供给占位行: "当日指令统计"报的是**指令**数,
             #   占位行 (被筛过但 DA bridge 未提名) 不是指令 ⇒ 报 72 实为 17。
-            f"FROM playbook_instructions WHERE date=? AND {_RK}", (today_et,)).fetchone()
+            f"FROM playbook_instructions WHERE date=? AND {_RK} "
+            "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'", (today_et,)).fetchone()
         _con.close()
         results["checks"].append({"name": "当日指令统计", "status": "PASS" if (_r[0] or 0) > 0 else "WARN",
                                   "detail": _instruction_source_detail(today_et, _r[0] or 0, _r[2] or 0, _r[1] or 0)})
@@ -310,13 +311,16 @@ def run_premarket_check() -> dict:
         _con5 = _sq.connect(f"file:{BASE_DIR / 'data' / 'ftseek_us.db'}?mode=ro", uri=True)
         _dirs = _con5.execute(
             "SELECT COALESCE(direction,'?') d, COUNT(*) n FROM playbook_instructions "
-            f"WHERE date=? AND {_RK} GROUP BY 1 ORDER BY n DESC", (today_et,)).fetchall()
+            f"WHERE date=? AND {_RK} AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' "
+            "GROUP BY 1 ORDER BY n DESC", (today_et,)).fetchall()
         _rg = _con5.execute(
             "SELECT COALESCE(market_regime,'?') g, COUNT(*) n FROM playbook_instructions "
-            f"WHERE date=? AND {_RK} GROUP BY 1 ORDER BY n DESC", (today_et,)).fetchall()
+            f"WHERE date=? AND {_RK} AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' "
+            "GROUP BY 1 ORDER BY n DESC", (today_et,)).fetchall()
         _sk = _con5.execute(
             "SELECT COALESCE(NULLIF(TRIM(skip_reason),''),'?') s, COUNT(*) n FROM playbook_instructions "
             f"WHERE date=? AND COALESCE(direction,'')='SKIP' AND {_RK} "
+            "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' "
             "GROUP BY 1 ORDER BY n DESC LIMIT 3",
             (today_et,)).fetchall()
         _con5.close()

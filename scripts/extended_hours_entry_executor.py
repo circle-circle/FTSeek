@@ -3282,6 +3282,10 @@ def _reconcile_broker_entry_orders(
                 attempt["status"] = "opened"
                 attempt["filled_qty"] = row["filled_qty"]
                 attempt["avg_fill_price"] = row["avg_fill_price"]
+            _record_reconciled_ext_instruction(
+                row, fallback_session, today,
+                snapshot=(attempt or {}).get("decision_snapshot") or {},
+            )
             continue
         snapshot = dict((attempt or {}).get("decision_snapshot") or {})
         snapshot_side = str(snapshot.get("side") or "").upper()
@@ -3324,6 +3328,10 @@ def _reconcile_broker_entry_orders(
                 attempt["status"] = "opened"
                 attempt["filled_qty"] = row["filled_qty"]
                 attempt["avg_fill_price"] = row["avg_fill_price"]
+            if position_id:
+                _record_reconciled_ext_instruction(
+                    row, fallback_session, today, snapshot=snapshot,
+                )
             if position_id and isinstance(state, dict) and today:
                 reconciled_session = _order_session(row, fallback_session)
                 state.setdefault("opened_today", {})
@@ -4612,8 +4620,9 @@ def _write_open_position(
                            "stop_loss": init_sl,           # 盘中 monitor_playbook_sim_exits 读此键做 SL
                            "stop_source": "rule_engine_initial_sl",
                            # RFC-126: admission 统一口径 verdict 留痕 (record-only, 不拦单)。
-                           # EXT 不写 playbook_instructions ⇒ 绕开 save_instruction 收口点;
-                           # 此处成交时补算一遍, 使 EXT 与主链同口径可审计。
+                           # EXT 仅以专用幂等投影写 playbook_instructions，仍绕开
+                           # save_instruction 的 DA 准入口；此处成交时补算一遍，
+                           # 使 EXT 与主链同口径可审计。
                            "decision_id": decision_id or None,
                            **(admission_meta or {}),
                            "entry_price_source": execution_meta["entry_price_source"],
@@ -4692,6 +4701,83 @@ AFTERHOURS_NEW_ENTRY_PAUSE = (
 )
 
 
+def _record_ext_instruction_intent(
+    *, decision_id, symbol, qty, price, stop_loss, session, side,
+    broker_env, raw_context,
+):
+    """Best-effort intent projection; never changes EXT admission or order inputs."""
+    try:
+        from app.playbook.db import PlaybookDB
+        conn = sqlite3.connect(DB, timeout=5)
+        try:
+            risk_amount = abs(float(price) - float(stop_loss)) * float(qty)
+            PlaybookDB(conn=conn).record_ext_instruction_intent({
+                "date": _today_et(), "symbol": symbol,
+                "direction": "SELL_SHORT" if side == "SHORT" else "BUY",
+                "entry_price": price, "stop_loss": stop_loss,
+                # EXT has no fixed take-profit order; exit rules remain untouched.
+                "take_profit": None, "position_size": qty,
+                "risk_amount": risk_amount, "decision_id": decision_id,
+                "broker_env": broker_env,
+                "raw_instruction": {
+                    **(raw_context or {}), "decision_id": decision_id,
+                    "session": session, "original_side": side,
+                    "planned_entry_price": price,
+                    "planned_stop_loss": stop_loss,
+                    "planned_take_profit": None, "planned_quantity": qty,
+                    "price_unit": "USD/share", "quantity_unit": "shares",
+                    "risk_amount_unit": "USD",
+                },
+            })
+        finally:
+            conn.close()
+    except Exception as error:
+        _log.warning(
+            "[ext-entry·instruction-record] 意图记录失败 (不影响下单) did=%s: %s",
+            decision_id, error, exc_info=True,
+        )
+
+
+def _record_ext_instruction_receipt(decision_id, **updates):
+    """Best-effort broker/booking projection; failures never alter order control flow."""
+    try:
+        from app.playbook.db import PlaybookDB
+        conn = sqlite3.connect(DB, timeout=5)
+        try:
+            PlaybookDB(conn=conn).update_ext_instruction_receipt(decision_id, updates)
+        finally:
+            conn.close()
+    except Exception as error:
+        _log.warning(
+            "[ext-entry·instruction-record] 回执记录失败 (不影响订单) did=%s state=%s: %s",
+            decision_id, updates.get("execution_state"), error, exc_info=True,
+        )
+
+
+def _record_reconciled_ext_instruction(row, fallback_session, today, snapshot=None):
+    """Project an already recovered EXT fill onto its pre-existing intent row."""
+    snapshot = snapshot or {}
+    session = snapshot.get("session") or _order_session(row, fallback_session)
+    # The canonical id is derived from the same ET day/session as the entry writer.
+    # Prefer the persisted snapshot id verbatim whenever available.
+    decision_id = snapshot.get("decision_id") or (
+        f"EXT-{today or _order_et_date(row.get('create_time')) or _today_et()}-"
+        f"{row['symbol']}-{session}"
+    )
+    entry_time, _ = _broker_entry_time_evidence(row)
+    record_env = "real" if _mode().is_live else "sim"
+    common = {
+        "broker_order_id": str(row["order_id"]), "broker_env": record_env,
+        "broker_order_status": str(row.get("status") or "FILLED_ALL").upper(),
+        "position_size": row["filled_qty"], "execution_price": row["avg_fill_price"],
+        "execution_time": entry_time or _now_et().isoformat(),
+    }
+    _record_ext_instruction_receipt(
+        decision_id, execution_state="FILLED_UNBOOKED", **common
+    )
+    _record_ext_instruction_receipt(decision_id, execution_state="BOOKED", **common)
+
+
 def _execute(
     symbol, qty, price, session, chg, vol, earn, dry,
     position_usd=None, grade="B", structure=None, gate_mode="strict",
@@ -4726,6 +4812,7 @@ def _execute_account_locked(
     gate_mode (2026-09-22 研究臂): "strict"=财报门严格臂(默认, 缺省不打标即严格臂);
     "research_momentum"=SIM 研究臂 — 随 rec 落审计、随 metadata_json 落仓/交易记录 (样本永不混算)."""
     acc_id = _mode().account_id()
+    record_env = "real" if _mode().is_live else "sim"
     if EXECUTION_ARM not in VALID_EXECUTION_ARMS:
         return {"ok": False, "skip": "invalid_execution_arm", "execution_arm": EXECUTION_ARM}
     if X1_MODE and not _mode().is_simulate:
@@ -4871,17 +4958,37 @@ def _execute_account_locked(
             rec.update({"ok": False, "skip": "kill_switch_active_or_unknown"})
             _audit(rec)
             return rec
+        ext_did = f"EXT-{_today_et()}-{symbol}-{session}"
+        planned_stop = round(float(price) * (
+            1 + float(STOP_PCT) / 100 * (1 if side == "LONG" else -1)), 2)
+        _record_ext_instruction_intent(
+            decision_id=ext_did, symbol=symbol, qty=qty, price=price,
+            stop_loss=planned_stop, session=session, side=side,
+            broker_env=record_env,
+            raw_context={
+                **rec, "experiment_arm": _experiment_arm(),
+                "source": "extended_hours_entry", "record_only": True,
+            },
+        )
         ret, data = tctx.place_order(price=price, qty=qty, code=symbol, trd_side=trd_side,
                                      order_type=OrderType.NORMAL, trd_env=env, acc_id=acc_id,
                                      time_in_force=TimeInForce.DAY, session=Session.ETH, remark="ext_entry")
         if ret != RET_OK:
             rec["ok"] = False
             rec["error"] = str(data)[:120]
+            _record_ext_instruction_receipt(
+                ext_did, execution_state="SKIPPED", broker_env=record_env,
+                broker_order_status="SUBMIT_FAILED", skip_reason=rec["error"],
+            )
             _push(f"❌ {_stage(session)}开仓下单失败\n{symbol} {qty}股 @ ${price:.2f}\n{rec['error']}")
             _audit(rec)
             return rec
         buy_oid = str(data["order_id"].values[0]) if data is not None else ""
         rec["buy_order_id"] = buy_oid
+        _record_ext_instruction_receipt(
+            ext_did, execution_state="SUBMITTED", broker_order_id=buy_oid,
+            broker_env=record_env, broker_order_status="SUBMITTED",
+        )
         if not _mode().is_live:
             from app.risk.sim_entry_budget import observe_sim_submission
             # Never let a marker update failure erase an already accepted order.
@@ -4893,28 +5000,58 @@ def _execute_account_locked(
         # 等成交；部分成交则撤掉剩余并等待券商确认终态。
         fill = wait_order_fill(tctx, env, acc_id, buy_oid, qty, price)
         rec["fill"] = fill
+        fill_status = str(fill.get("status") or "UNKNOWN").upper()
+        try:
+            receipt_qty = float(fill.get("filled_qty") or 0)
+            receipt_price = float(fill.get("avg_fill_price") or 0)
+        except (TypeError, ValueError, OverflowError):
+            receipt_qty = receipt_price = 0.0
+        has_fill_receipt = bool(fill.get("filled")) and receipt_qty > 0 and receipt_price > 0
         if not fill.get("cancel_ok"):
             rec["ok"] = False
             rec["error"] = f"buy_cancel_failed_{fill.get('status')}:{fill.get('error')}"
+            if has_fill_receipt:
+                _record_ext_instruction_receipt(
+                    ext_did, execution_state="FILLED_UNBOOKED",
+                    broker_order_id=buy_oid, broker_env=record_env,
+                    broker_order_status=fill_status, position_size=receipt_qty,
+                    execution_price=receipt_price, skip_reason=rec["error"],
+                )
+            else:
+                # Cancellation is unresolved, not a zero-fill receipt and not SKIP.
+                _record_ext_instruction_receipt(
+                    ext_did, execution_state="SUBMITTED", broker_order_id=buy_oid,
+                    broker_env=record_env, broker_order_status=fill_status,
+                    skip_reason=rec["error"],
+                )
             _push(f"⚠️ {_stage(session)}开仓撤单未确认\n{symbol} 订单 {buy_oid}\n状态 {fill.get('status')}")
             _audit(rec)
             return rec
         if not fill.get("filled"):
             rec["ok"] = False
             rec["error"] = f"buy_not_filled_{fill.get('status')}"
+            _record_ext_instruction_receipt(
+                ext_did, execution_state="SKIPPED", broker_order_id=buy_oid,
+                broker_env=record_env, broker_order_status=fill_status,
+                skip_reason=rec["error"],
+            )
             _push(f"⏳ {_stage(session)}开仓未成交已撤单\n{symbol} {qty}股 @ ${price:.2f}\n状态 {fill.get('status')}")
             _audit(rec)
             return rec
 
         fqty = float(fill["filled_qty"]); fpx = float(fill["avg_fill_price"])
         rec.update({"filled_qty": fqty, "avg_fill_price": fpx})
+        _record_ext_instruction_receipt(
+            ext_did, execution_state="FILLED_UNBOOKED", broker_order_id=buy_oid,
+            broker_env=record_env, broker_order_status=fill_status,
+            position_size=fqty, execution_price=fpx,
+        )
         # 空头 SL 在**上方** (STOP_PCT 为负 ⇒ 取反); 退出链 _dir_sign 另行判向。
         # (RFC-126 提前到 admission 留痕之前, 使 max_sl_pct 判据拿到真值)
         rec["initial_sl"] = round(fpx * (1 + STOP_PCT / 100 * (1 if side == "LONG" else -1)), 2)
         # ── RFC-126: 归因收口 (record-only, 零行为变更) ──
-        # 1) did: EXT-<date>-<symbol>-<session> — 消灭空 did 成交 (10/1 ACN 教训),
+        # 1) did 已在下单前确定: EXT-<date>-<symbol>-<session>，用于意图与成交严格关联。
         #    幂等: 同单重跑生成同 did。
-        ext_did = f"EXT-{_today_et()}-{symbol}-{session}"
         # 2) admission verdict 留痕: 与主链同一纯函数同一生产配置 (unified_config
         #    playbook.admission), 只记录不拦单。EXT 已有同源 $5 价格地板 (9/17
         #    ce54f64eb) ⇒ 预期恒 PASS; 出现 REJECT = 新信号, 体检脚本会 P2 提示。
@@ -4952,6 +5089,12 @@ def _execute_account_locked(
             _audit(rec)
             return rec
         rec["position_id"] = pos_id
+        _record_ext_instruction_receipt(
+            ext_did, execution_state="BOOKED", broker_order_id=buy_oid,
+            broker_env=record_env, broker_order_status=fill_status,
+            position_size=fqty, execution_price=fpx,
+            execution_time=_now_et().isoformat(),
+        )
         rec["ok"] = True
         if not _mode().is_live:
             from app.risk.sim_entry_budget import finish_sim_submission

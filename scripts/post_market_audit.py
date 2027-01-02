@@ -544,6 +544,7 @@ def attribution_plan(db, today, plan):
     rows = db.execute("""
         SELECT confidence FROM playbook_instructions
         WHERE date = ? AND direction != 'SKIP'
+          AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'
     """, (today,)).fetchall()
     confidences = [r['confidence'] for r in rows if r['confidence']]
     avg_conf = round(sum(confidences) / max(len(confidences), 1), 0) if confidences else 0
@@ -559,6 +560,7 @@ def attribution_plan(db, today, plan):
     planned_symbols = {
         row["symbol"] for row in db.execute(
             "SELECT symbol FROM playbook_instructions WHERE date = ? "
+            "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' "
             "AND (direction IN ('BUY','SELL_SHORT') "
             "OR skip_reason = 'entry_confirm_reversed' OR skip_reason LIKE 'admission:%')", (today,)
         ).fetchall()

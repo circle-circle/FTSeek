@@ -48,7 +48,7 @@ def basis_quadrant(conn: sqlite3.Connection, since: str,
                ROUND(100.0*AVG(CASE WHEN fwd_return_t3>0 THEN 1 ELSE 0 END),1) hit_t3,
                ROUND(100.0*AVG(fwd_return_t3),3) mean_t3
         FROM playbook_instructions
-        WHERE date >= ? AND direction IN {_DIR_IN} AND fwd_return_t1 IS NOT NULL {trig}
+        WHERE date >= ? AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' AND direction IN {_DIR_IN} AND fwd_return_t1 IS NOT NULL {trig}
         GROUP BY direction
     """, (since,)):
         out.setdefault(r["direction"], {})["entry"] = _agg(r)
@@ -60,7 +60,7 @@ def basis_quadrant(conn: sqlite3.Connection, since: str,
                ROUND(100.0*AVG(CASE WHEN fwd_return_t3_open>0 THEN 1 ELSE 0 END),1) hit_t3,
                ROUND(100.0*AVG(fwd_return_t3_open),3) mean_t3
         FROM playbook_instructions
-        WHERE date >= ? AND direction IN {_DIR_IN} AND fwd_return_t1_open IS NOT NULL {trig}
+        WHERE date >= ? AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' AND direction IN {_DIR_IN} AND fwd_return_t1_open IS NOT NULL {trig}
         GROUP BY direction
     """, (since,)):
         out.setdefault(r["direction"], {})["open"] = _agg(r)
@@ -84,7 +84,7 @@ def direction_regime_cross(conn: sqlite3.Connection, since: str,
                ROUND(100.0*AVG(CASE WHEN fwd_return_t3>0 THEN 1 ELSE 0 END),1) hit_t3,
                ROUND(100.0*AVG(fwd_return_t3),3) mean_t3
         FROM playbook_instructions
-        WHERE date >= ? AND direction IN {_DIR_IN} AND fwd_return_t1 IS NOT NULL {trig}
+        WHERE date >= ? AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' AND direction IN {_DIR_IN} AND fwd_return_t1 IS NOT NULL {trig}
         GROUP BY direction, regime
     """, (since,)):
         out.setdefault(r["direction"], {})[r["regime"]] = _agg(r)
@@ -105,7 +105,7 @@ def weekly_direction_stability(conn: sqlite3.Connection, weeks: int = 5,
                COUNT(*) n,
                ROUND(100.0*AVG(CASE WHEN fwd_return_t1>0 THEN 1 ELSE 0 END),1) hit_t1
         FROM playbook_instructions
-        WHERE direction IN {_DIR_IN} AND fwd_return_t1 IS NOT NULL {trig}
+        WHERE COALESCE(decision_id,'') NOT LIKE 'EXT-%' AND direction IN {_DIR_IN} AND fwd_return_t1 IS NOT NULL {trig}
         GROUP BY direction, wk ORDER BY wk_start DESC
     """):
         d = out.setdefault(r["direction"], {"weeks": [], "streak": 0, "verdict": "样本不足"})
@@ -144,7 +144,7 @@ def quality_axis_status(conn: sqlite3.Connection, since: str,
                ROUND(100.0*AVG(CASE WHEN fwd_return_t1>0 THEN 1 ELSE 0 END),1) hit_t1,
                ROUND(100.0*AVG(fwd_return_t1),3) mean_t1
         FROM playbook_instructions
-        WHERE date >= ? AND direction IN {_DIR_IN} AND fwd_return_t1 IS NOT NULL
+        WHERE date >= ? AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' AND direction IN {_DIR_IN} AND fwd_return_t1 IS NOT NULL
         GROUP BY 1,2
     """
     rubric_bucket = """

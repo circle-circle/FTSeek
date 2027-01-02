@@ -80,7 +80,8 @@ def plan_anchor_map(conn):
     for row in conn.execute(
         """select date, symbol, direction, entry_price, metadata_json
              from playbook_instructions
-            where direction != 'SKIP' and entry_price > 0"""
+            where direction != 'SKIP' and entry_price > 0
+              and coalesce(decision_id,'') not like 'EXT-%'"""
     ):
         anchor = None
         try:

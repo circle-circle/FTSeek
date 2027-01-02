@@ -248,7 +248,7 @@ def render(cur: Dict, prev: Optional[Dict], days: int,
         "载体 = 看板实盘专属库, 由 app.core.db_utils.get_dashboard_db() 解析)",
         # 2026-10-25 口径互斥提示 (周日综合复盘实测): 同一份报告里 OKR 段还会印一条
         #   "Wnn: $X (nW/nL)" —— 那是指令表口径 (playbook_instructions.date=入场日 ∧
-        #   executed ∧ outcome∈{win,loss} ∧ EXT 旁路不入表), 与本段 trade_records 出场日
+        #   executed ∧ outcome∈{win,loss} ∧ EXT 记录投影从主链口径排除), 与本段 trade_records 出场日
         #   全源口径不同。实测 W42 两数 $582.11(40笔) vs $234.38(27笔), 不标口径会被
         #   读成"报告自相矛盾"或"哪个数才是真的"。
         "⚠️ 口径互斥: 同页 OKR 段的「Wnn: $X」是指令表口径 (入场日/仅主链), 与本段"

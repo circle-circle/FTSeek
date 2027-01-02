@@ -156,7 +156,7 @@ def test_entry_full_fill_writes_position_and_trade_record(
         {"surprise_pct": 10.0, "period": "2026-06-30"}, dry=False,
     )
 
-    assert result["ok"] is True
+    assert result["ok"] is True, result.get("reason") or result.get("error") or result
     connection = sqlite3.connect(entry_environment)
     position = connection.execute(
         "SELECT position_id, size, avg_entry_price, initial_sl FROM open_positions"
@@ -168,6 +168,77 @@ def test_entry_full_fill_writes_position_and_trade_record(
     connection.close()
     assert position[1:] == (100, 10.0, 9.5)
     assert trade == (100, 10.0, "900001", None, "v2", "premarket")
+
+
+def test_instruction_recording_failure_preserves_order_result_and_exact_parameters(
+    entry_environment, monkeypatch, caplog,
+):
+    from app.playbook.db import PlaybookDB, _SCHEMA_SQL
+    with sqlite3.connect(entry_environment) as connection:
+        connection.executescript(_SCHEMA_SQL)
+    monkeypatch.setenv("FUTU_TRD_ENV", "SIMULATE")
+    monkeypatch.setattr(
+        "app.risk.sim_entry_budget.sim_entry_preflight",
+        lambda *args, **kwargs: {"allowed": True, "quantity": kwargs["quantity"]},
+    )
+    monkeypatch.setattr("app.risk.sim_entry_budget.begin_sim_submission", lambda *args: None)
+    monkeypatch.setattr("app.risk.sim_entry_budget.observe_sim_submission", lambda *args: None)
+    monkeypatch.setattr(
+        "app.risk.sim_entry_budget.finish_sim_submission", lambda *args, **kwargs: True
+    )
+    monkeypatch.setitem(
+        sys.modules, "app.us_pipeline.emergency_interceptor",
+        type("EmergencyInterceptor", (), {"check_kill_switch": staticmethod(lambda: False)}),
+    )
+    monkeypatch.setattr(entry_executor, "_prior_move_context", lambda *args: {})
+    monkeypatch.setattr(entry_executor, "_push_filled", lambda *args: None)
+    monkeypatch.setattr(
+        entry_executor, "wait_order_fill",
+        lambda *args, **kwargs: {
+            "filled": True, "filled_qty": 100, "avg_fill_price": 10.0,
+            "status": "FILLED_ALL", "remaining_qty": 0,
+            "cancel_ok": True, "error": "",
+        },
+    )
+    args = (
+        "US.FAKE", 100, 10.0, "premarket", 3.0, 300000.0,
+        {"surprise_pct": 10.0, "period": "2026-06-30"},
+    )
+
+    baseline_context = FakeTradeContext()
+    monkeypatch.setattr(entry_executor, "_open_trade_context", lambda: baseline_context)
+    baseline = entry_executor._execute(*args, dry=False)
+    assert baseline["ok"] is True, baseline
+    with sqlite3.connect(entry_environment) as connection:
+        booked = connection.execute(
+            "SELECT execution_state,executed,broker_order_status FROM playbook_instructions"
+        ).fetchone()
+        assert booked == ("BOOKED", 1, "FILLED_ALL")
+        for table in ("open_positions", "trade_records", "playbook_instructions"):
+            connection.execute(f"DELETE FROM {table}")
+
+    failure_context = FakeTradeContext()
+    monkeypatch.setattr(entry_executor, "_open_trade_context", lambda: failure_context)
+    monkeypatch.setattr(
+        PlaybookDB, "record_ext_instruction_intent",
+        lambda *args, **kwargs: (_ for _ in ()).throw(sqlite3.OperationalError("intent unavailable")),
+    )
+    monkeypatch.setattr(
+        PlaybookDB, "update_ext_instruction_receipt",
+        lambda *args, **kwargs: (_ for _ in ()).throw(sqlite3.OperationalError("receipt unavailable")),
+    )
+    with caplog.at_level("WARNING"):
+        failed_recording = entry_executor._execute(*args, dry=False)
+    assert failed_recording["ok"] is True, failed_recording
+    baseline.pop("position_id")
+    failed_recording.pop("position_id")
+    # Wall-clock audit timestamps naturally differ; all business result fields must match.
+    baseline.pop("ts")
+    failed_recording.pop("ts")
+    assert failed_recording == baseline
+    assert failure_context.placed == baseline_context.placed
+    assert "意图记录失败 (不影响下单)" in caplog.text
+    assert "回执记录失败 (不影响订单)" in caplog.text
 
 
 def test_entry_grade_controls_certainty_lock_metadata(
@@ -190,7 +261,7 @@ def test_entry_grade_controls_certainty_lock_metadata(
         position_usd=5000.0, grade="A", structure={"vwap": 10.0},
     )
 
-    assert result["ok"] is True
+    assert result["ok"] is True, result
     connection = sqlite3.connect(entry_environment)
     metadata = json.loads(connection.execute(
         "SELECT metadata_json FROM trade_records WHERE symbol='US.FAKEA'"
@@ -221,7 +292,7 @@ def test_entry_partial_fill_writes_actual_filled_quantity(
         {"surprise_pct": 10.0, "period": "2026-06-30"}, dry=False,
     )
 
-    assert result["ok"] is True
+    assert result["ok"] is True, result
     connection = sqlite3.connect(entry_environment)
     size = connection.execute("SELECT size FROM open_positions").fetchone()[0]
     connection.close()
@@ -697,7 +768,7 @@ def test_exit_full_fill_updates_records_and_removes_position(
         "US.TEST", "LONG", 100, 11.0, "premarket", "lock_in", dry=False,
     )
 
-    assert result["ok"] is True
+    assert result["ok"] is True, result
     assert result["fully_filled"] is True
     connection = sqlite3.connect(exit_environment)
     positions = connection.execute("SELECT COUNT(*) FROM open_positions").fetchone()[0]
@@ -939,7 +1010,7 @@ def test_exit_next_open_path_uses_rth_session(exit_environment, monkeypatch):
         "US.TEST", "LONG", 100, 11.0, "next_open", "next_open_exit", dry=False,
     )
 
-    assert result["ok"] is True
+    assert result["ok"] is True, result
     assert result["fully_filled"] is True
     assert broker.calls[0]["session"] == "RTH"
 

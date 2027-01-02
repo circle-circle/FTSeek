@@ -73,7 +73,7 @@ def seed_db(path, peak=99999.496):
               futu_order_id TEXT,exit_time TEXT,exit_price REAL,pnl_net REAL,realized_pnl REAL);
             CREATE TABLE open_positions(symbol TEXT,direction TEXT,size REAL,account_type TEXT);
             CREATE TABLE playbook_instructions(id INTEGER PRIMARY KEY,symbol TEXT,
-              execution_state TEXT,broker_env TEXT,broker_order_id TEXT);
+              execution_state TEXT,broker_env TEXT,broker_order_id TEXT,decision_id TEXT);
         """)
         conn.execute("INSERT INTO capital_state VALUES(?,1)", (peak,))
     conn.close()
@@ -252,14 +252,24 @@ def test_account_truth_failures_are_transient_before_claim(admission,mutation):
 @pytest.mark.parametrize("state", ["UNKNOWN","SUBMITTED","FILLED_UNBOOKED","LEGACY_LOCKED"])
 def test_any_other_symbol_unresolved_entry_blocks_account(admission,state):
     with sqlite3.connect(admission.path) as conn:
-        conn.execute("INSERT INTO playbook_instructions VALUES(7,'US.B',?,'sim','')",(state,))
+        conn.execute("INSERT INTO playbook_instructions VALUES(7,'US.B',?,'sim','','DA-TEST')",(state,))
     with budget.sim_entry_account_guard():
         assert preflight(admission)["reason"] == "account_unresolved_entry"
 
 
 def test_live_unresolved_entry_not_used_as_sim_gate(admission):
     with sqlite3.connect(admission.path) as conn:
-        conn.execute("INSERT INTO playbook_instructions VALUES(7,'US.B','UNKNOWN','real','')")
+        conn.execute("INSERT INTO playbook_instructions VALUES(7,'US.B','UNKNOWN','real','','DA-TEST')")
+    with budget.sim_entry_account_guard():
+        assert preflight(admission)["allowed"]
+
+
+def test_ext_record_only_unresolved_entry_does_not_block_da_budget(admission):
+    with sqlite3.connect(admission.path) as conn:
+        conn.execute(
+            "INSERT INTO playbook_instructions VALUES(8,'US.EXT','SUBMITTED','sim','EXT-OID',?)",
+            ("EXT-2027-01-02-US.EXT-premarket",),
+        )
     with budget.sim_entry_account_guard():
         assert preflight(admission)["allowed"]
 
@@ -417,7 +427,7 @@ def test_partial_fallback_still_requires_original_instruction_booked(admission):
         ])
         admission.snapshot["orders"] = [receipt(qty=6, dealt=6)]
         with sqlite3.connect(admission.path) as conn:
-            conn.execute("INSERT INTO playbook_instructions VALUES(1,'US.A','PENDING','sim','OID')")
+            conn.execute("INSERT INTO playbook_instructions VALUES(1,'US.A','PENDING','sim','OID','DA-TEST')")
         assert not budget.finish_sim_submission(admission.owner, db_path=admission.path)
         assert guard.marker() is not None
         with sqlite3.connect(admission.path) as conn:
@@ -563,7 +573,7 @@ def test_closed_trade_receipt_requires_exact_booked_instruction_cas(admission,st
         add_book(admission)
         with sqlite3.connect(admission.path) as conn:
             if state != "MISSING":
-                conn.execute("INSERT INTO playbook_instructions VALUES(1,'US.A',?,'sim','OID')",(state,))
+                conn.execute("INSERT INTO playbook_instructions VALUES(1,'US.A',?,'sim','OID','DA-TEST')",(state,))
             conn.execute("UPDATE trade_records SET exit_time=?,exit_price=100,pnl_net=0 WHERE id=1",(now_et().isoformat(),))
             conn.execute("DELETE FROM open_positions")
         admission.snapshot["positions"]["positions"]=[]

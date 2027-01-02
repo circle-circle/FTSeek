@@ -273,7 +273,8 @@ def _read_local_truth(db_path=None):
         unresolved = [dict(row) for row in conn.execute(
             "SELECT * FROM playbook_instructions WHERE execution_state IN "
             "('UNKNOWN','SUBMITTED','FILLED_UNBOOKED','LEGACY_LOCKED') "
-            "AND COALESCE(broker_env,'') NOT IN ('real','live')")]
+            "AND COALESCE(broker_env,'') NOT IN ('real','live') "
+            "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'")]
         from app.utils.timezone import now_et
         row = conn.execute(
             "SELECT COALESCE(SUM(COALESCE(pnl_net,realized_pnl)),0) FROM trade_records "

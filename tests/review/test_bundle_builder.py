@@ -224,6 +224,37 @@ def test_plan_vs_actual_does_not_call_unrelated_cross_channel_reverse_a_mismatch
     assert plan["direction_mismatch"].value == []
 
 
+def test_ext_instruction_and_fill_stay_out_of_da_plan_and_execution_funnel():
+    connection = _create_db()
+    connection.executemany(
+        "insert into playbook_instructions(id,date,symbol,direction,decision_id) values (?,?,?,?,?)",
+        [
+            (1, "2027-01-02", "US.DA", "BUY", "DA-ONLY"),
+            (2, "2027-01-02", "US.EXT", "BUY", "EXT-2027-01-02-US.EXT-premarket"),
+        ],
+    )
+    _insert_trade(
+        connection, symbol="US.DA", direction="LONG",
+        entry_time="2027-01-02T10:00:00-05:00", exit_time="2027-01-02T11:00:00-05:00",
+        session="regular", net=10.0, decision_id="DA-ONLY", instruction_id=1,
+    )
+    _insert_trade(
+        connection, symbol="US.EXT", direction="LONG",
+        entry_time="2027-01-02T08:00:00-05:00", exit_time="2027-01-02T09:00:00-05:00",
+        session="premarket", net=20.0,
+        decision_id="EXT-2027-01-02-US.EXT-premarket",
+    )
+
+    plan = build_plan_vs_actual(connection, "2027-01-02")
+    assert plan["planned_count"].value == 1
+    assert plan["instruction_count"].value == 1
+    assert plan["executed_count"].value == 1
+    assert plan["executed_instruction_count"].value == 1
+    assert plan["execution_rate"].value == 1.0
+    assert plan["ext_independent_count"].value == 1
+    assert plan["attribution_pending_count"].value == 0
+
+
 def test_plan_vs_actual_metadata_instruction_id_wins_over_ambiguous_decision_id():
     connection = _create_db()
     connection.executemany(

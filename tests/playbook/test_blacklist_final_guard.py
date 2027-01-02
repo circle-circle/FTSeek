@@ -60,7 +60,9 @@ def _flag(monkeypatch, value):
 def _inst(symbol="US.QCOM", direction="BUY", **kw):
     base = {
         "date": "2026-11-27", "symbol": symbol, "direction": direction,
-        "entry_price": 100.0, "stop_loss": 95.0, "take_profit": 110.0,
+        "entry_price": 100.0,
+        "stop_loss": 110.0 if direction == "SELL_SHORT" else 95.0,
+        "take_profit": 90.0 if direction == "SELL_SHORT" else 110.0,
         "position_size": 100, "confidence": 90,
         "decision_id": f"DA-20261127-{symbol}", "thesis": "test",
         "raw_instruction": {"source": "da"},

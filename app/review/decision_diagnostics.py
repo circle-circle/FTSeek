@@ -62,7 +62,8 @@ def _instruction_map(
     rows = connection.execute(
         "select decision_id, entry_price, raw_instruction_json, metadata_json "
         "from playbook_instructions where date between ? and ? "
-        "and coalesce(decision_id, '') <> '' order by id",
+        "and coalesce(decision_id, '') <> '' "
+        "and coalesce(decision_id, '') not like 'EXT-%' order by id",
         (start, end),
     ).fetchall()
     result: Dict[str, Dict[str, Any]] = {}

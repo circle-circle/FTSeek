@@ -26,6 +26,7 @@ rows = db.execute(
        FROM playbook_instructions i
        JOIN trade_records t ON t.decision_id = i.decision_id AND t.source_type='PLAYBOOK_SIM'
        WHERE i.date >= ? AND i.direction IN ('BUY','SELL_SHORT')
+         AND COALESCE(i.decision_id,'') NOT LIKE 'EXT-%'
          AND i.entry_price > 0 AND t.pnl_net IS NOT NULL""", (SINCE,)).fetchall()
 
 recs = []

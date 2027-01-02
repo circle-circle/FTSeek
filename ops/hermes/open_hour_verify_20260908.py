@@ -104,7 +104,8 @@ def main():
     try:
         inst_rows = conn.execute(
             "SELECT decision_id, symbol, direction, triggered, executed, confidence "
-            "FROM playbook_instructions WHERE date=?", (today,)).fetchall()
+            "FROM playbook_instructions WHERE date=? "
+            "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'", (today,)).fetchall()
         inst_trig = sum(1 for r in inst_rows if r["triggered"])
     except Exception as e:
         fails.append(f"指令查询失败: {e}")

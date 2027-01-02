@@ -917,6 +917,11 @@ def _quota_test_environment(monkeypatch, opened_today):
         lambda: {"version": 2, "opened_today": opened_today, "attempts": {}},
     )
     monkeypatch.setattr(executor, "_save_state", lambda state: None)
+    # These cases exercise quota arithmetic on an injected JSON state.  The
+    # production ledger-rebuild authority is tested separately in
+    # test_ext_entry_reconcile_identity_quota.py; leaving it unstubbed would
+    # overwrite this fixture with the developer's real trade_records database.
+    monkeypatch.setattr(executor, "_rebuild_opened_today_from_ledger", lambda state, today: None)
     # P1-4 默认场景: 当日**有**盘后财报 ⇒ 保留额度维持旧行为 (盘前限 2)。
     # 不 seed 会让 `_afterhours_earnings_expected()` 触真实日历源 (触网/开 OpenD)。
     _seed_earnings_calendar(monkeypatch, [
@@ -1132,6 +1137,9 @@ def test_collect_stops_premarket_loop_when_second_position_fills(
     day_key = f"{today}:premarket"
     state = {"version": 2, "opened_today": {day_key: 1}, "attempts": {}}
     monkeypatch.setattr(executor, "_load_state", lambda: state)
+    # Keep the injected opening count authoritative for this in-loop quota test;
+    # the real ledger rebuild has dedicated persistence/recovery contracts.
+    monkeypatch.setattr(executor, "_rebuild_opened_today_from_ledger", lambda state, today: None)
     _seed_earnings_calendar(monkeypatch, [
         {"symbol": "AFTER", "reportDate": today, "timeOfTheDay": "post-market"},
     ])

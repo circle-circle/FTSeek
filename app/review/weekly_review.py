@@ -190,6 +190,7 @@ class WeeklyReviewGenerator:
                 #   它们 direction='SKIP' 且占比位行总数 ~50-70/日, 不排除 ⇒
                 #   total_decisions 虚胖约 4 倍, by_direction_strength 出现巨型 SKIP 桶。
                 f"WHERE date >= ? AND date <= ? AND {ROW_KIND_EXCLUDE_PLACEHOLDER_SQL} "
+                "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' "
                 "GROUP BY date, direction, executed, source",
                 (week_start, week_end)
             )

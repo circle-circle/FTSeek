@@ -390,6 +390,7 @@ def _day_first_direction(date_str: str, symbol: str) -> Optional[str]:
         row = PlaybookDB()._conn().execute(
             "SELECT direction, model_used FROM playbook_instructions "
             "WHERE date=? AND symbol=? AND direction IN ('BUY','SELL_SHORT') "
+            "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' "
             "ORDER BY id ASC LIMIT 1",
             (date_str, symbol),
         ).fetchone()
@@ -707,6 +708,7 @@ def _arm_instruction(symbol: str, direction: str, price: float,
             "SELECT id, decision_id, thesis, confidence, direction, entry_price, "
             "       stop_loss, take_profit, raw_instruction_json, metadata_json "
             "FROM playbook_instructions WHERE date = ? AND symbol = ? "
+            "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' "
             "ORDER BY id ASC LIMIT 1",
             (today, symbol),
         ).fetchone()
@@ -1232,7 +1234,8 @@ def _is_reentry_instruction(symbol: str, date_str: str) -> bool:
         conn = PlaybookDB()._conn()
         row = conn.execute(
             "SELECT decision_id FROM playbook_instructions "
-            "WHERE date = ? AND symbol = ? ORDER BY id DESC LIMIT 1",
+            "WHERE date = ? AND symbol = ? "
+            "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' ORDER BY id DESC LIMIT 1",
             (date_str, symbol),
         ).fetchone()
         did = str(row[0] or "") if row else ""

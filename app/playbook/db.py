@@ -28,6 +28,10 @@ import sqlite3
 from typing import Dict, List, Optional, Any
 from datetime import datetime
 
+from app.playbook.instruction_geometry import (
+    GEOMETRY_INVALID,
+    evaluate_instruction_geometry,
+)
 from app.storage.db_pool import get_db
 from app.utils.symbol_utils import normalize_symbol
 from app.utils.timezone import now_utc
@@ -45,6 +49,10 @@ ROW_KIND_INSTRUCTION = "instruction"
 ROW_KIND_SUPPLY_PLACEHOLDER = "supply_placeholder"
 ROW_KIND_EXCLUDE_PLACEHOLDER_SQL = (
     "COALESCE(row_kind, 'instruction') <> 'supply_placeholder'")
+
+# EXT 只复用指令表留痕，不进入 DA 的生成、执行、恢复或统计母体。
+# decision_id 是既有权威车道标识；无需新增列或新的 row_kind 枚举。
+EXT_INSTRUCTION_EXCLUDE_SQL = "COALESCE(decision_id, '') NOT LIKE 'EXT-%'"
 
 
 # ── [2026-11-03 台账口径] broker 已有持仓 ⇒ 本系统未下单 (幻影行) ─────────────
@@ -595,6 +603,31 @@ class PlaybookDB:
         # 写入侧规范化: 折叠 US.US. 双前缀 + 归并别名(GOOGL->GOOG), 防数据割裂
         inst["symbol"] = normalize_symbol(inst.get("symbol"))
 
+        # 数据正确性终闸: 只把明确非法的几何转既有 SKIP 形态；缺字段/不可解析
+        # 保持 NOT_EVALUABLE 并交回既有流程，合法指令逐字不改。
+        _geometry = evaluate_instruction_geometry(
+            inst.get("direction"), inst.get("entry_price"),
+            inst.get("stop_loss"), inst.get("take_profit"),
+        )
+        if _geometry.status == GEOMETRY_INVALID:
+            _geometry_original_direction = inst.get("direction")
+            _geometry_reason = f"INVALID_INSTRUCTION_GEOMETRY: {_geometry.reason}"
+            inst["direction"] = "SKIP"
+            inst["skip_reason"] = _geometry_reason
+            _geometry_raw = inst.get("raw_instruction")
+            if isinstance(_geometry_raw, dict):
+                _geometry_raw.setdefault("original_direction", _geometry_original_direction)
+                _geometry_raw["instruction_geometry"] = {
+                    "blocked": True,
+                    "original_direction": _geometry_original_direction,
+                    "reason": _geometry.reason,
+                }
+            logger.warning(
+                f"[INSTRUCTION_GEOMETRY] 写库转 SKIP: {inst.get('symbol')} "
+                f"原方向={_geometry_original_direction} reason={_geometry.reason} "
+                f"did={inst.get('decision_id', '')}"
+            )
+
         # RFC-218 §19 (P0 黑名单写入闭环): 全写入方唯一收口点的最终黑名单复核。
         #   病灶 (§18.3 确认): §16 守卫只在 runtime_context/topup 候选边界; DA 正式管线
         #   (仓外 pipeline.py:2529) / UE / generate 直写 save_instruction 绕过 → 被禁标的
@@ -709,7 +742,8 @@ class PlaybookDB:
             "SELECT id, decision_id, executed, outcome, direction, skip_reason, "
             "entry_price, stop_loss, take_profit, confidence, execution_state "
             "FROM playbook_instructions "
-            "WHERE date = ? AND symbol = ? ORDER BY id",
+            "WHERE date = ? AND symbol = ? "
+            f"AND {EXT_INSTRUCTION_EXCLUDE_SQL} ORDER BY id",
             (_date, _symbol),
         ).fetchall()
         try:
@@ -921,11 +955,173 @@ class PlaybookDB:
         conn.commit()
         return _target_id
 
-    def get_instructions_by_date(self, date: str) -> List[Dict]:
-        """获取某日所有指令"""
+    def record_ext_instruction_intent(self, inst: Dict[str, Any]) -> int:
+        """Record one EXT intent without entering DA admission/arbitration.
+
+        The EXT executor remains the sole owner of its order path.  This dedicated
+        writer deliberately bypasses ``save_instruction`` so DA admission,
+        blacklist, quality-shadow and geometry hooks cannot change an EXT order.
+        A write-locked same-decision lookup makes replay idempotent even without
+        adding a unique index or changing the table schema.
+        """
+        decision_id = str(inst.get("decision_id") or "")
+        if not decision_id.startswith("EXT-"):
+            raise ValueError("EXT instruction intent requires an EXT- decision_id")
+        direction = str(inst.get("direction") or "").upper()
+        if direction not in ("BUY", "SELL_SHORT"):
+            raise ValueError("EXT instruction intent requires BUY or SELL_SHORT")
+        if not inst.get("date") or not inst.get("symbol"):
+            raise ValueError("EXT instruction intent requires date and symbol")
+
+        raw = inst.get("raw_instruction")
+        if not isinstance(raw, dict):
+            raw = {"value": raw} if raw is not None else {}
+        raw = {
+            "schema": "ext_instruction_intent.v1",
+            "source": "extended_hours_entry",
+            "record_only": True,
+            **raw,
+        }
+        raw.setdefault("decision_id", decision_id)
+        raw.setdefault("original_direction", direction)
         conn = self._conn()
+        now = now_utc().isoformat()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT id FROM playbook_instructions WHERE decision_id=? "
+                "ORDER BY id LIMIT 1", (decision_id,),
+            ).fetchone()
+            if existing:
+                conn.commit()
+                return int(existing[0])
+            cursor = conn.execute(
+                """
+                INSERT INTO playbook_instructions (
+                    date, symbol, direction, entry_price, stop_loss, take_profit,
+                    position_size, risk_amount, raw_instruction_json, decision_id,
+                    created_at, updated_at, execution_state, execution_attempt,
+                    broker_env, broker_order_status, row_kind, triggered, executed
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'PENDING',0,?,?,'instruction',0,0)
+                """,
+                (
+                    inst.get("date"), inst.get("symbol"), direction,
+                    inst.get("entry_price"), inst.get("stop_loss"),
+                    inst.get("take_profit"), inst.get("position_size"),
+                    inst.get("risk_amount"),
+                    json.dumps(raw, ensure_ascii=False, default=str), decision_id,
+                    inst.get("created_at") or now, now,
+                    str(inst.get("broker_env") or "sim"),
+                    str(inst.get("broker_order_status") or "NOT_SUBMITTED"),
+                ),
+            )
+            conn.commit()
+            return int(cursor.lastrowid)
+        except Exception:
+            conn.rollback()
+            raise
+
+    def update_ext_instruction_receipt(
+        self, decision_id: str, updates: Dict[str, Any] = None, **kwargs
+    ) -> bool:
+        """Persist EXT broker truth; BOOKED requires a filled receipt and booking.
+
+        ``executed`` is never used as an intent/claim latch on this lane.  It is
+        set only by the FILLED_UNBOOKED -> BOOKED transition after the EXT executor
+        has persisted its real fill.  Terminal zero-fill outcomes become SKIP;
+        booked rows cannot be regressed by a late replay.
+        """
+        decision_id = str(decision_id or "")
+        if not decision_id.startswith("EXT-"):
+            raise ValueError("EXT receipt update requires an EXT- decision_id")
+        updates = {**(updates or {}), **kwargs}
+        state = str(updates.get("execution_state") or "").upper()
+        if state not in ("SUBMITTED", "FILLED_UNBOOKED", "BOOKED", "SKIPPED"):
+            raise ValueError(f"unsupported EXT execution_state: {state or 'missing'}")
+
+        allowed = {
+            "broker_order_id", "broker_env", "broker_order_status",
+            "execution_price", "execution_time", "position_size", "skip_reason",
+        }
+        values = {key: updates[key] for key in allowed if key in updates}
+        values["execution_state"] = state
+        conn = self._conn()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT id, execution_state, broker_order_id, broker_order_status, "
+                "execution_price, execution_time, position_size "
+                "FROM playbook_instructions WHERE decision_id=? ORDER BY id LIMIT 1",
+                (decision_id,),
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                return False
+            current_state = str(row[1] or "PENDING")
+            if current_state == "BOOKED":
+                conn.commit()
+                return True
+            merged = {
+                "broker_order_id": values.get("broker_order_id", row[2]),
+                "broker_order_status": values.get("broker_order_status", row[3]),
+                "execution_price": values.get("execution_price", row[4]),
+                "execution_time": values.get("execution_time", row[5]),
+                "position_size": values.get("position_size", row[6]),
+            }
+            status = str(merged["broker_order_status"] or "").upper().rsplit(".", 1)[-1]
+            filled_status = status in ("FILLED_ALL", "CANCELLED_PART")
+            try:
+                fill_price = float(merged["execution_price"] or 0)
+                filled_qty = float(merged["position_size"] or 0)
+            except (TypeError, ValueError, OverflowError):
+                fill_price = filled_qty = 0.0
+
+            if state == "SUBMITTED":
+                if current_state not in ("PENDING", "SUBMITTED") or not merged["broker_order_id"]:
+                    conn.rollback()
+                    return False
+                values["executed"] = 0
+            elif state == "FILLED_UNBOOKED":
+                if (current_state not in ("PENDING", "SUBMITTED", "FILLED_UNBOOKED")
+                        or not merged["broker_order_id"] or not filled_status
+                        or fill_price <= 0 or filled_qty <= 0):
+                    conn.rollback()
+                    return False
+                values["executed"] = 0
+            elif state == "BOOKED":
+                if (current_state != "FILLED_UNBOOKED" or not merged["broker_order_id"]
+                        or not filled_status or fill_price <= 0 or filled_qty <= 0
+                        or not merged["execution_time"]):
+                    conn.rollback()
+                    return False
+                values.update({"executed": 1, "outcome": "holding", "skip_reason": ""})
+            else:  # SKIPPED: only a provably unfilled intent may take this branch.
+                if current_state not in ("PENDING", "SUBMITTED", "SKIPPED"):
+                    conn.rollback()
+                    return False
+                values.update({
+                    "executed": 0, "outcome": "skipped", "direction": "SKIP",
+                })
+
+            values["updated_at"] = now_utc().isoformat()
+            assignments = ", ".join(f"{key}=?" for key in values)
+            cursor = conn.execute(
+                f"UPDATE playbook_instructions SET {assignments} WHERE id=?",
+                (*values.values(), int(row[0])),
+            )
+            conn.commit()
+            return cursor.rowcount == 1
+        except Exception:
+            conn.rollback()
+            raise
+
+    def get_instructions_by_date(self, date: str, include_ext: bool = False) -> List[Dict]:
+        """获取某日 DA/Playbook 指令；EXT 留痕仅在显式请求时返回。"""
+        conn = self._conn()
+        ext_clause = "" if include_ext else f" AND {EXT_INSTRUCTION_EXCLUDE_SQL}"
         rows = conn.execute(
-            "SELECT * FROM playbook_instructions WHERE date = ? ORDER BY id",
+            "SELECT * FROM playbook_instructions WHERE date = ?"
+            f"{ext_clause} ORDER BY id",
             (date,)
         ).fetchall()
         return [_row_to_dict(r) for r in rows]
@@ -940,7 +1136,7 @@ class PlaybookDB:
         row = conn.execute(
             "SELECT COUNT(*) FROM playbook_instructions "
             "WHERE date = ? AND direction = ? AND executed = 1 "
-            f"AND {REAL_EXECUTION_SQL}",
+            f"AND {REAL_EXECUTION_SQL} AND {EXT_INSTRUCTION_EXCLUDE_SQL}",
             (date, direction),
         ).fetchone()
         return int(row[0] or 0) if row else 0
@@ -1014,7 +1210,8 @@ class PlaybookDB:
         conn = self._conn()
         row = conn.execute(
             "SELECT * FROM playbook_instructions "
-            "WHERE date = ? AND symbol = ? ORDER BY id ASC LIMIT 1",
+            "WHERE date = ? AND symbol = ? "
+            f"AND {EXT_INSTRUCTION_EXCLUDE_SQL} ORDER BY id ASC LIMIT 1",
             (date, symbol)
         ).fetchone()
         return _row_to_dict(row) if row else None
@@ -1223,7 +1420,8 @@ class PlaybookDB:
         pending_guard = (
             " AND NOT EXISTS (SELECT 1 FROM playbook_instructions other "
             "WHERE other.symbol=playbook_instructions.symbol AND other.id<>playbook_instructions.id "
-            "AND other.execution_state IN ('UNKNOWN','SUBMITTED','FILLED_UNBOOKED')) "
+            "AND other.execution_state IN ('UNKNOWN','SUBMITTED','FILLED_UNBOOKED') "
+            "AND COALESCE(other.decision_id, '') NOT LIKE 'EXT-%') "
         )
         try:
             row = conn.execute(
@@ -1538,6 +1736,7 @@ class PlaybookDB:
             WHERE outcome IS NOT NULL
               AND outcome != 'holding'
               AND direction != 'SKIP'
+              AND COALESCE(decision_id, '') NOT LIKE 'EXT-%'
         """
         if same_day_only:
             sql += """
@@ -1548,7 +1747,8 @@ class PlaybookDB:
         rows = conn.execute(sql, (days_back * 10,)).fetchall()
         return [_row_to_dict(r) for r in rows]
 
-    def get_recent_instructions(self, limit: int = 50, include_skip: bool = False) -> List[Dict]:
+    def get_recent_instructions(self, limit: int = 50, include_skip: bool = False,
+                                include_ext: bool = False) -> List[Dict]:
         """获取最近的指令
 
         2026-08-21: 口径过滤 — 表中自 6/14 起混入反事实审计基线占位行
@@ -1558,7 +1758,10 @@ class PlaybookDB:
         反事实脚本走 raw SQL 不受影响.
         """
         conn = self._conn()
-        where = "" if include_skip else " WHERE direction != 'SKIP'"
+        clauses = [] if include_skip else ["direction != 'SKIP'"]
+        if not include_ext:
+            clauses.append(EXT_INSTRUCTION_EXCLUDE_SQL)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = conn.execute(
             f"SELECT * FROM playbook_instructions{where} ORDER BY date DESC, id LIMIT ?",
             (limit,)
@@ -1963,7 +2166,8 @@ class PlaybookDB:
 
         # 总指令数
         total = conn.execute(
-            "SELECT COUNT(*) FROM playbook_instructions WHERE direction != 'SKIP'"
+            "SELECT COUNT(*) FROM playbook_instructions WHERE direction != 'SKIP' "
+            f"AND {EXT_INSTRUCTION_EXCLUDE_SQL}"
         ).fetchone()[0]
 
         # 执行了的
@@ -1972,15 +2176,17 @@ class PlaybookDB:
         #   无真实下单, 如 11-02 的 LMT/MRK 再提名行) 此前虚增执行数。
         executed = conn.execute(
             "SELECT COUNT(*) FROM playbook_instructions WHERE executed = 1 "
-            f"AND {REAL_EXECUTION_SQL}"
+            f"AND {REAL_EXECUTION_SQL} AND {EXT_INSTRUCTION_EXCLUDE_SQL}"
         ).fetchone()[0]
 
         # 胜率
         wins = conn.execute(
-            "SELECT COUNT(*) FROM playbook_instructions WHERE outcome = 'win'"
+            "SELECT COUNT(*) FROM playbook_instructions WHERE outcome = 'win' "
+            f"AND {EXT_INSTRUCTION_EXCLUDE_SQL}"
         ).fetchone()[0]
         losses = conn.execute(
-            "SELECT COUNT(*) FROM playbook_instructions WHERE outcome = 'loss'"
+            "SELECT COUNT(*) FROM playbook_instructions WHERE outcome = 'loss' "
+            f"AND {EXT_INSTRUCTION_EXCLUDE_SQL}"
         ).fetchone()[0]
 
         # 总盈亏 (2026-08-07 修复: 排除 outcome='void' — 19 笔 void 中 10 笔 pnl 非零
@@ -1989,7 +2195,8 @@ class PlaybookDB:
         # 2026-11-03: 同法排除 already_held (幻影行, 理由见上方 executed 计数注释)。
         total_pnl = conn.execute(
             "SELECT COALESCE(SUM(pnl), 0) FROM playbook_instructions "
-            "WHERE executed = 1 AND COALESCE(outcome, '') NOT IN ('void', 'already_held')"
+            "WHERE executed = 1 AND COALESCE(outcome, '') NOT IN ('void', 'already_held') "
+            f"AND {EXT_INSTRUCTION_EXCLUDE_SQL}"
         ).fetchone()[0]
 
         decided = wins + losses
@@ -2011,6 +2218,7 @@ class PlaybookDB:
                 # [DEB-20261027 B] 排除供给占位行: 它们 confidence 恒 0 (占位行
                 #   没有真实指令), 全落 'OTHER' 桶 ⇒ avg_conf 被压到 0, 该分布失去意义。
                 f"AND {ROW_KIND_EXCLUDE_PLACEHOLDER_SQL} "
+                f"AND {EXT_INSTRUCTION_EXCLUDE_SQL} "
                 "GROUP BY src"
             ).fetchall()
             conf_stats = [

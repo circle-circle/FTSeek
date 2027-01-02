@@ -62,6 +62,12 @@ def _save_inst(db, **kwargs):
         "conditions": ["above_ma20", "insider_cluster_buy"],
     }
     defaults.update(kwargs)
+    if str(defaults["direction"]).upper() in ("SELL_SHORT", "SHORT"):
+        # 空头夹具也须满足 TP < entry < SL；此前沿用的多头 SL/TP 是非法几何。
+        if "stop_loss" not in kwargs:
+            defaults["stop_loss"] = 105.0
+        if "take_profit" not in kwargs:
+            defaults["take_profit"] = 90.0
     return db.save_instruction(defaults)
 
 
@@ -243,19 +249,22 @@ class TestDirectionGateC:
           - VIX 新鲜度 fail-close + VIXGuard 阈值硬拒
         """
         p_cs = patch("app.risk.capital_safety.get_capital_safety_system")
+        p_cb = patch("app.risk.account_circuit_breaker.check_circuit_breaker")
         p_acb = patch("app.risk.absolute_circuit_breaker.get_absolute_circuit_breaker")
         p_vix = patch("app.analysis.market_state.get_checker")
         p_vg = patch("app.risk.vix_guard.VIXGuard")
         mock_cs = p_cs.start()
         mock_cs.return_value._state.current_equity = 97000.0
         mock_cs.return_value.can_open_position.return_value = (True, "")
+        mock_cb = p_cb.start()
+        mock_cb.return_value.action = "NORMAL"
         mock_acb = p_acb.start()
         mock_acb.return_value.can_open_new_position.return_value = (True, "")
         mock_vix = p_vix.start()
         mock_vix.return_value.get_vix_cached.return_value = 18.0
         mock_vg = p_vg.start()
         mock_vg.return_value.should_block.return_value = (False, "")
-        return (p_cs, p_acb, p_vix, p_vg)
+        return (p_cs, p_cb, p_acb, p_vix, p_vg)
 
     def teardown_method(self):
         patch.stopall()
@@ -340,6 +349,36 @@ class TestDirectionGateC:
                    return_value={"success": True}) as mock_broker:
             svc.execute_instruction(1)
         assert mock_broker.call_args[0][7] == 50
+
+    def test_invalid_effective_geometry_blocks_before_broker(self, svc, db, caplog):
+        """最终下单前必须复核 custom_params 覆盖后的实际几何，并复用拒单留痕。"""
+        self._patch_gates_ok()
+        instruction_id = _save_inst(db)
+        with self._patch_dg(), self._find(db, "US.NTES"), \
+             patch("app.playbook.playbook_service.PlaybookService._execute_via_dual_broker",
+                   return_value={"success": True}) as mock_broker, \
+             caplog.at_level("WARNING"):
+            result = svc.execute_instruction(
+                instruction_id, custom_params={"stop_loss": 110.0})
+        assert result["success"] is False
+        assert result["geometry_blocked"] is True
+        assert result["geometry_reason"] == "long_requires_sl_lt_entry"
+        assert not mock_broker.called
+        row = db.get_instruction("2026-06-18", "US.NTES")
+        assert row["skip_reason"].startswith("INVALID_INSTRUCTION_GEOMETRY:")
+        assert "INSTRUCTION_GEOMETRY" in caplog.text
+
+    def test_valid_effective_geometry_reaches_broker_unchanged(self, svc, db):
+        """合法多头零拦截，仍进入原 broker 路径。"""
+        self._patch_gates_ok()
+        instruction_id = _save_inst(db)
+        with self._patch_dg(), self._find(db, "US.NTES"), \
+             patch("app.playbook.playbook_service.PlaybookService._execute_via_dual_broker",
+                   return_value={"success": True}) as mock_broker:
+            result = svc.execute_instruction(instruction_id)
+        assert result["success"] is True
+        assert mock_broker.call_count == 1
+        assert mock_broker.call_args[0][5:7] == (95.0, 110.0)
 
     def test_execution_origin_and_overrides_audited(self, svc, db):
         """手动/自动通道留痕 (2026-10-17 审计): origin + custom_params 覆盖前后值落 metadata。"""

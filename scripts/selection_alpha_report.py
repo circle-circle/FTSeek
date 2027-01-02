@@ -49,7 +49,8 @@ def run(since: str, until: str, max_symbols: int | None):
     rows = conn.execute(
         """SELECT date, symbol, direction, COALESCE(executed,0) ex, confidence,
                   COALESCE(row_kind,'') rk
-           FROM playbook_instructions WHERE date BETWEEN ? AND ?""", (since, until)
+           FROM playbook_instructions WHERE date BETWEEN ? AND ?
+             AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'""", (since, until)
     ).fetchall()
     print(f"[输入] 指令行 {len(rows)} 条, 区间 {since}..{until}")
 

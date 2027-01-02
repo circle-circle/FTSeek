@@ -155,6 +155,7 @@ def latest_da_rows(db_path: Path = DB_PATH, limit: int = 30) -> List[Dict[str, A
                   confidence, execution_state
            FROM playbook_instructions
            WHERE direction IN ('BUY', 'SELL_SHORT')
+             AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'
            ORDER BY id DESC LIMIT ?""",
         (limit,),
     ).fetchall()
@@ -283,6 +284,7 @@ def load_db_rows(db_path: Path, start: str, end: str) -> List[Dict[str, Any]]:
                       decision_id, execution_state, row_kind, raw_instruction_json
                FROM playbook_instructions
                WHERE date >= ? AND date <= ?
+                 AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'
                ORDER BY id""",
             (start, end),
         ).fetchall()

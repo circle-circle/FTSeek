@@ -145,3 +145,31 @@ def test_quota_rebuild_uses_trade_date_when_broker_time_is_unknown(tmp_path, mon
     executor._rebuild_opened_today_from_ledger(state, "2026-12-18")
 
     assert state["opened_today"] == {"2026-12-18:premarket": 1}
+
+
+def test_quota_rebuild_ignores_ext_instruction_projection_rows(tmp_path, monkeypatch):
+    path = _setup(tmp_path, monkeypatch)
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "INSERT INTO trade_records (trade_date,symbol,direction,entry_time,entry_price,"
+        "quantity,source_type,trade_mode,owner_strategy,futu_order_id,entry_session) "
+        "VALUES ('2026-12-18','US.RVV','LONG','2026-12-18T08:52:00-05:00',100,50,"
+        "'PLAYBOOK_SIM','simulate','extended_hours_entry','REAL-FILL','premarket')")
+    conn.execute(
+        "CREATE TABLE playbook_instructions (id INTEGER PRIMARY KEY, decision_id TEXT, "
+        "symbol TEXT, execution_state TEXT, executed INTEGER)")
+    conn.executemany(
+        "INSERT INTO playbook_instructions VALUES (?,?,?,?,?)",
+        [
+            (index, f"EXT-2026-12-18-US.RVV-premarket-{index}", "US.RVV", "BOOKED", 1)
+            for index in range(1, 6)
+        ],
+    )
+    conn.commit()
+    conn.close()
+    state = {"opened_today": {}}
+
+    executor._rebuild_opened_today_from_ledger(state, "2026-12-18")
+
+    # Five projected instructions still represent only the one real trade ledger fill.
+    assert state["opened_today"] == {"2026-12-18:premarket": 1}

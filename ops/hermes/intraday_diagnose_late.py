@@ -168,6 +168,7 @@ try:
         SELECT symbol, direction, confidence, triggered, executed, outcome, pnl,
                decision_id, skip_reason
         FROM playbook_instructions WHERE date = ? AND direction != 'SKIP'
+          AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'
         ORDER BY rowid
     ''', (today,)).fetchall()
     instr_total = len(instr_rows)

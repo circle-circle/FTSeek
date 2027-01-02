@@ -137,7 +137,8 @@ def load_instructions(date_str):
     rows = con.execute(
         "SELECT symbol, direction, entry_price, stop_loss, take_profit, "
         "entry_low, entry_high, skip_reason, triggered, decision_id, confidence "
-        "FROM playbook_instructions WHERE date=?", (date_str,)).fetchall()
+        "FROM playbook_instructions WHERE date=? "
+        "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'", (date_str,)).fetchall()
     con.close()
     return [dict(r) for r in rows]
 

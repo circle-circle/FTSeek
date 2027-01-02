@@ -194,6 +194,7 @@ def compute(since: str) -> dict:
         SELECT outcome, fwd_return_intraday AS fwd, direction
         FROM playbook_instructions
         WHERE outcome IN ('win','loss')
+          AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'
           AND fwd_return_intraday IS NOT NULL
           AND direction != 'SKIP'
           AND date >= ?

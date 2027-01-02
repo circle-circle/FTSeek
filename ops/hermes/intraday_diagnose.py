@@ -232,7 +232,9 @@ if is_first_round and db is not None:
         rows = db.execute(
             "SELECT symbol, direction, confidence, entry_price, stop_loss, take_profit, "
             "position_size, decision_id FROM playbook_instructions "
-            "WHERE date = ? AND direction != 'SKIP' ORDER BY direction, confidence DESC, id",
+            "WHERE date = ? AND direction != 'SKIP' "
+            "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' "
+            "ORDER BY direction, confidence DESC, id",
             (today,)).fetchall()
         n_long = sum(1 for r in rows if r['direction'] == 'BUY')
         n_short = sum(1 for r in rows if r['direction'] == 'SELL_SHORT')
@@ -294,7 +296,8 @@ if db is not None:
         rows = db.execute(
             "SELECT symbol, direction, skip_reason, execution_state "
             "FROM playbook_instructions "
-            "WHERE date=? AND direction!='SKIP' AND triggered=1 AND executed=0",
+            "WHERE date=? AND direction!='SKIP' AND triggered=1 AND executed=0 "
+            "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'",
             (today,)).fetchall()
         seen_tf = set(state.get('trig_fail_seen', []))
         first_seen = {k: v for k, v in (state.get('trig_pending_first_seen') or {}).items()
@@ -383,7 +386,8 @@ if db is not None:
         rows = db.execute(
             "SELECT symbol, direction, confidence, entry_price, stop_loss, take_profit, "
             "position_size, decision_id FROM playbook_instructions "
-            "WHERE date=? AND direction!='SKIP'", (today,)).fetchall()
+            "WHERE date=? AND direction!='SKIP' "
+            "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'", (today,)).fetchall()
         seen_plan = set(state.get('plan_seen', []))
         if seen_plan:
             for r in rows:

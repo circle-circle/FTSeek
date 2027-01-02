@@ -271,7 +271,8 @@ def _nth_trading_day(by_day: Dict[str, Dict[str, float]], day: str, n: int) -> O
 
 def load_instruction_verdicts(conn: sqlite3.Connection, since: Optional[str]) -> List[dict]:
     sql = ("SELECT id, date, symbol, direction, confidence, skip_reason, created_at "
-           "FROM playbook_instructions WHERE row_kind='instruction'")
+           "FROM playbook_instructions WHERE row_kind='instruction' "
+           "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'")
     args: List[object] = []
     if since:
         sql += " AND date >= ?"

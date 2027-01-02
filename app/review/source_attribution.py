@@ -5,6 +5,7 @@ from typing import Dict, Iterable, List
 
 
 PLAYBOOK_SOURCE_SQL = """CASE
+        WHEN decision_id LIKE 'EXT-%' THEN 'EXT'
         WHEN raw_instruction_json LIKE '%topup_pool%' THEN 'topup'
         WHEN raw_instruction_json LIKE '%universe_expansion%'
              OR decision_id LIKE 'universe_expansion:%' THEN 'UE直写'
@@ -51,4 +52,4 @@ def aggregate_source_direction(rows: Iterable[Dict]) -> Dict[str, int]:
 
 
 def source_labels() -> List[str]:
-    return ["DA自选", "DA-UE确认", "DA-UE新事件", "UE直写", "topup", "MOM-ETF-V1"]
+    return ["DA自选", "DA-UE确认", "DA-UE新事件", "UE直写", "topup", "MOM-ETF-V1", "EXT"]

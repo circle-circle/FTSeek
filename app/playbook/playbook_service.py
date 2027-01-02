@@ -26,6 +26,10 @@ from datetime import datetime, date
 
 from app.core import paths as core_paths
 from app.playbook.db import PlaybookDB
+from app.playbook.instruction_geometry import (
+    GEOMETRY_INVALID,
+    evaluate_instruction_geometry,
+)
 from app.playbook.live_arm_gate import (
     count_open_live_positions,
     evaluate_live_arm_gate,
@@ -1214,6 +1218,13 @@ class PlaybookService:
         if not inst:
             return {"success": False, "message": "指令不存在"}
 
+        if str(inst.get("decision_id") or "").startswith("EXT-"):
+            return {
+                "success": False,
+                "message": "EXT 指令仅作记录，必须由 EXT 执行器处理",
+                "record_only_external_instruction": True,
+            }
+
         if inst.get("executed"):
             return {"success": False, "message": "指令已执行"}
 
@@ -1430,6 +1441,34 @@ class PlaybookService:
         stop_loss = _cp["stop_loss"] if _cp.get("stop_loss") is not None else inst.get("stop_loss", 0)
         take_profit = _cp["take_profit"] if _cp.get("take_profit") is not None else inst.get("take_profit", 0)
         position_size = _cp["position_size"] if _cp.get("position_size") is not None else inst.get("position_size", 0)
+
+        # 最终下单前复核实际生效值（含 custom_params 覆盖）。仅明确非法几何拒单；
+        # NOT_EVALUABLE 不新增拒绝语义，合法指令继续原有管线。
+        _geometry = evaluate_instruction_geometry(
+            direction, entry_price, stop_loss, take_profit,
+        )
+        if _geometry.status == GEOMETRY_INVALID:
+            _geometry_reason = f"INVALID_INSTRUCTION_GEOMETRY: {_geometry.reason}"
+            logger.warning(
+                f"[INSTRUCTION_GEOMETRY] 下单拒绝: id={instruction_id} {symbol} "
+                f"{direction} reason={_geometry.reason}"
+            )
+            try:
+                self.db.update_instruction_tracking(
+                    instruction_id, {"skip_reason": _geometry_reason}
+                )
+            except Exception as _geometry_tracking_error:
+                logger.warning(
+                    f"[INSTRUCTION_GEOMETRY] skip_reason 留痕失败 (仍拒单): "
+                    f"{_geometry_tracking_error}",
+                    exc_info=True,
+                )
+            return {
+                "success": False,
+                "message": _geometry_reason,
+                "geometry_blocked": True,
+                "geometry_reason": _geometry.reason,
+            }
 
         # 2026-10-17 审计: 手动(Dashboard)/自动通道原先在成交后不可区分, 且 custom_params
         #   对 entry/SL/TP/size 的覆盖只存在于调用栈里 (成交后无从复核)。调用方传

@@ -206,12 +206,14 @@ def build_plan_vs_actual(
         "       json_extract(raw_instruction_json, '$.entry_archetype') as archetype, "
         "       json_extract(raw_instruction_json, '$.admission.original_direction') as admission_original_direction "
         "from playbook_instructions "
-        "where date = ? and (direction in ('BUY', 'SELL_SHORT') "
+        "where date = ? and coalesce(decision_id, '') not like 'EXT-%' "
+        "and (direction in ('BUY', 'SELL_SHORT') "
         "or skip_reason = 'entry_confirm_reversed' or skip_reason like 'admission:%') order by id",
         (report_date,),
     ).fetchall()]
     instruction_identities = [dict(row) for row in connection.execute(
-        "select id, date, symbol, direction, decision_id from playbook_instructions"
+        "select id, date, symbol, direction, decision_id from playbook_instructions "
+        "where coalesce(decision_id, '') not like 'EXT-%'"
     ).fetchall()]
     trades = [dict(row) for row in connection.execute(
         "select id, symbol, direction, trade_date, decision_id, metadata_json from trade_records "

@@ -525,7 +525,8 @@ def _build_pretrade_card_coverage(
         ]
         instruction_rows = connection.execute(
             f"select {', '.join(selected_columns)} "
-            "from playbook_instructions where date=? order by id",
+            "from playbook_instructions where date=? "
+            "and coalesce(decision_id,'') not like 'EXT-%' order by id",
             (report_date,),
         ).fetchall()
         instructions = [

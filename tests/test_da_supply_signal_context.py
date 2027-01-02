@@ -19,7 +19,7 @@ def _inst(db, *, decision_id, thesis="真实 DA 论点", row_kind="instruction")
     return db.save_instruction({
         "date": "2026-12-28", "symbol": "US.MU", "direction": "BUY",
         "decision_id": decision_id, "row_kind": row_kind,
-        "entry_price": 741.4, "stop_loss": 760.0, "take_profit": 780.0,
+        "entry_price": 741.4, "stop_loss": 720.0, "take_profit": 780.0,
         "position_size": 7, "thesis": thesis,
         "conditions": ["news_positive", "above_ma20"],
     })
@@ -37,14 +37,14 @@ def test_da_supply_skip_restores_real_instruction_brief():
     assert raw["brief_conclusion"] == "真实 DA 论点"
     assert raw["brief_reasons"] == ["news_positive", "above_ma20"]
     assert raw["entry_strategy"] == "BUY @741.40"
-    assert raw["stop_trigger"] == "SL @760.00"
+    assert raw["stop_trigger"] == "SL @720.00"
     assert raw["data_quality"] == ["context:da_instruction_only", "news_fundamental:unavailable"]
 
     service = PlaybookService.__new__(PlaybookService)
     brief = service._get_signal_context_or_fallback(row, {"symbol": "US.MU"})["brief"]
     assert brief["conclusion"] == "真实 DA 论点"
     assert brief["reasons"] == ["news_positive", "above_ma20"]
-    assert brief["stop_trigger"] == "SL @760.00"
+    assert brief["stop_trigger"] == "SL @720.00"
 
     # 幂等: 同日同票仍一行，不制造额外记录。
     assert persist_da_supply_contexts(db, "2026-12-28", __import__("logging").getLogger(__name__)) == 1

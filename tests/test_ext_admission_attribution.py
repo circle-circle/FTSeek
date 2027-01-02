@@ -147,7 +147,7 @@ def test_replay_same_order_id_is_idempotent_and_keeps_did(ext_db):
 
 def test_execute_did_format_and_record_only_contract():
     import inspect
-    src = inspect.getsource(executor._execute)
+    src = inspect.getsource(executor._execute_account_locked)
     # did 格式钉住 (体检脚本按 EXT- 前缀识别归因)
     assert 'ext_did = f"EXT-{_today_et()}-{symbol}-{session}"' in src
     # record-only: admission 结果只进 rec/metadata, 绝不改 direction/skip
@@ -259,6 +259,166 @@ def test_observer_chase_cap_malformed_rows_are_counted(obs_db, capsys):
     assert "cap/entry 畸形无法判定 1 条" in out
     assert not findings
     obs_db.close()
+
+
+# ── 5. EXT 复用指令表：幂等、DA 隔离与真实回执状态机 ─────────────────
+
+
+def _ext_instruction_db():
+    from app.playbook.db import PlaybookDB
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    db = PlaybookDB(conn=conn)
+    db.ensure_tables()
+    return db, conn
+
+
+def _ext_intent(decision_id="EXT-2027-01-02-US.ACN-premarket", **overrides):
+    payload = {
+        "date": "2027-01-02", "symbol": "US.ACN", "direction": "BUY",
+        "entry_price": 100.0, "stop_loss": 95.0, "take_profit": None,
+        "position_size": 30, "risk_amount": 150.0, "decision_id": decision_id,
+        "broker_env": "sim",
+        "raw_instruction": {"session": "premarket", "unknown_ext_field": {"kept": True}},
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_ext_instruction_replay_is_idempotent_and_da_candidate_query_excludes_it():
+    db, conn = _ext_instruction_db()
+    did = "EXT-2027-01-02-US.ACN-premarket"
+    first_id = db.record_ext_instruction_intent(_ext_intent(did))
+    assert db.record_ext_instruction_intent(_ext_intent(did)) == first_id
+    assert conn.execute(
+        "SELECT COUNT(*) FROM playbook_instructions WHERE decision_id=?", (did,)
+    ).fetchone()[0] == 1
+
+    # Same date+symbol must create an independent DA row, never overwrite EXT.
+    da_id = db.save_instruction({
+        "date": "2027-01-02", "symbol": "US.ACN", "direction": "BUY",
+        "entry_price": 101.0, "stop_loss": 96.0, "take_profit": 112.0,
+        "position_size": 30, "confidence": 70,
+        "decision_id": "DA-20270102080000-US.ACN-test",
+        "raw_instruction": {"source": "deep_analysis"},
+    })
+    assert da_id != first_id
+    candidates = db.get_instructions_by_date("2027-01-02")
+    assert [row["decision_id"] for row in candidates] == [
+        "DA-20270102080000-US.ACN-test"
+    ]
+    assert {row["decision_id"] for row in db.get_instructions_by_date(
+        "2027-01-02", include_ext=True
+    )} == {did, "DA-20270102080000-US.ACN-test"}
+    assert db.get_instruction("2027-01-02", "US.ACN")["decision_id"].startswith("DA-")
+
+    raw = conn.execute(
+        "SELECT raw_instruction_json FROM playbook_instructions WHERE id=?", (first_id,)
+    ).fetchone()[0]
+    assert json.loads(raw)["unknown_ext_field"] == {"kept": True}
+
+
+def test_ext_instruction_booked_requires_real_fill_and_never_regresses():
+    db, conn = _ext_instruction_db()
+    did = "EXT-2027-01-02-US.ACN-premarket"
+    db.record_ext_instruction_intent(_ext_intent(did))
+    common = {
+        "broker_order_id": "OID-EXT-1", "broker_env": "sim",
+        "broker_order_status": "FILLED_ALL", "position_size": 30,
+        "execution_price": 100.2, "execution_time": "2027-01-02T08:01:00-05:00",
+    }
+    # A plan or accepted order cannot jump directly to BOOKED.
+    assert not db.update_ext_instruction_receipt(did, {**common, "execution_state": "BOOKED"})
+    assert db.update_ext_instruction_receipt(
+        did, execution_state="SUBMITTED", broker_order_id="OID-EXT-1",
+        broker_env="sim", broker_order_status="SUBMITTED",
+    )
+    row = conn.execute(
+        "SELECT execution_state,executed FROM playbook_instructions WHERE decision_id=?", (did,)
+    ).fetchone()
+    assert tuple(row) == ("SUBMITTED", 0)
+    assert db.update_ext_instruction_receipt(did, {**common, "execution_state": "FILLED_UNBOOKED"})
+    row = conn.execute(
+        "SELECT execution_state,executed FROM playbook_instructions WHERE decision_id=?", (did,)
+    ).fetchone()
+    assert tuple(row) == ("FILLED_UNBOOKED", 0)
+    assert db.update_ext_instruction_receipt(did, {**common, "execution_state": "BOOKED"})
+    row = conn.execute(
+        "SELECT execution_state,executed,outcome,execution_price "
+        "FROM playbook_instructions WHERE decision_id=?", (did,)
+    ).fetchone()
+    assert tuple(row) == ("BOOKED", 1, "holding", 100.2)
+    assert db.update_ext_instruction_receipt(
+        did, execution_state="SKIPPED", broker_order_status="CANCELLED_ALL"
+    )
+    assert conn.execute(
+        "SELECT execution_state,executed FROM playbook_instructions WHERE decision_id=?", (did,)
+    ).fetchone()[:] == ("BOOKED", 1)
+
+
+def test_ext_instruction_zero_fill_is_skip_without_executed():
+    db, conn = _ext_instruction_db()
+    did = "EXT-2027-01-02-US.ACN-afterhours"
+    db.record_ext_instruction_intent(_ext_intent(did, session="afterhours"))
+    assert db.update_ext_instruction_receipt(
+        did, execution_state="SUBMITTED", broker_order_id="OID-EXT-0",
+        broker_env="sim", broker_order_status="SUBMITTED",
+    )
+    assert db.update_ext_instruction_receipt(
+        did, execution_state="SKIPPED", broker_order_id="OID-EXT-0",
+        broker_env="sim", broker_order_status="CANCELLED_ALL",
+        skip_reason="buy_not_filled_CANCELLED_ALL",
+    )
+    row = conn.execute(
+        "SELECT direction,execution_state,executed,outcome,execution_price "
+        "FROM playbook_instructions WHERE decision_id=?", (did,)
+    ).fetchone()
+    assert tuple(row) == ("SKIP", "SKIPPED", 0, "skipped", None)
+
+
+def test_playbook_service_cannot_execute_ext_record_even_if_called_by_id():
+    from app.playbook.playbook_service import PlaybookService
+    service = object.__new__(PlaybookService)
+    service._find_instruction_by_id = lambda instruction_id: {
+        "id": instruction_id, "decision_id": "EXT-2027-01-02-US.ACN-premarket",
+        "symbol": "US.ACN", "direction": "BUY", "executed": 0,
+    }
+    result = service.execute_instruction(123)
+    assert result["success"] is False
+    assert result["record_only_external_instruction"] is True
+
+
+def test_ext_reconciliation_projects_recovered_fill_to_existing_intent(tmp_path, monkeypatch):
+    from app.playbook.db import PlaybookDB, _SCHEMA_SQL
+    path = tmp_path / "ext-recovery.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(_SCHEMA_SQL)
+    did = "EXT-2027-01-02-US.ACN-premarket"
+    PlaybookDB(conn=conn).record_ext_instruction_intent(_ext_intent(did))
+    assert PlaybookDB(conn=conn).update_ext_instruction_receipt(
+        did, execution_state="SUBMITTED", broker_order_id="OID-RECOVERED",
+        broker_env="sim", broker_order_status="SUBMITTED",
+    )
+    conn.close()
+    monkeypatch.setattr(executor, "DB", path)
+    monkeypatch.setenv("FUTU_TRD_ENV", "SIMULATE")
+    executor._record_reconciled_ext_instruction(
+        {
+            "order_id": "OID-RECOVERED", "symbol": "US.ACN",
+            "status": "FILLED_ALL", "filled_qty": 30, "avg_fill_price": 100.2,
+            "create_time": "2027-01-02 08:00:00",
+            "updated_time": "2027-01-02 08:01:00",
+        },
+        "premarket", "2027-01-02",
+        snapshot={"decision_id": did, "session": "premarket"},
+    )
+    conn = sqlite3.connect(path)
+    row = conn.execute(
+        "SELECT execution_state,executed,execution_price,execution_time "
+        "FROM playbook_instructions WHERE decision_id=?", (did,)
+    ).fetchone()
+    conn.close()
+    assert row == ("BOOKED", 1, 100.2, "2027-01-02T08:01:00-05:00")
 
 
 def test_observer_skew_shadow_prints_pct_not_none(tmp_path, monkeypatch, capsys):

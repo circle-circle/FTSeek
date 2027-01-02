@@ -81,7 +81,8 @@ def _gate_stats(date):
 def _report_date(c, date):
     # 1) 生成
     rows = list(c.execute(
-        "SELECT direction, created_at, confidence FROM playbook_instructions WHERE date=?", (date,)))
+        "SELECT direction, created_at, confidence FROM playbook_instructions "
+        "WHERE date=? AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'", (date,)))
     dir_cnt = Counter(r[0] for r in rows)
     actionable = dir_cnt.get("BUY", 0) + dir_cnt.get("SELL_SHORT", 0)
     et_hours = sorted({_et_hour(r[1]) for r in rows if r[1] and _et_hour(r[1]) is not None})

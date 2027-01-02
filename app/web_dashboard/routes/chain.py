@@ -67,7 +67,8 @@ def register(app, templates):
             "SELECT symbol, decision_id, direction, confidence, thesis, "
             "skip_reason, triggered, executed, outcome, pnl_pct, exit_reason, "
             "entry_price, execution_price, exit_price "
-            "FROM playbook_instructions WHERE date = ? ORDER BY created_at",
+            "FROM playbook_instructions WHERE date = ? "
+            "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' ORDER BY created_at",
             (day,),
         )
 

@@ -868,6 +868,7 @@ def _build_track_record_context(db_path=None, limit: int = 25, days: int = 30) -
             SELECT date, symbol, direction, confidence, fwd_return_t1, fwd_return_t5
             FROM playbook_instructions
             WHERE direction IN ('BUY', 'SELL_SHORT')
+              AND COALESCE(decision_id, '') NOT LIKE 'EXT-%'
               AND date >= ? AND {cond}
             ORDER BY date DESC, id DESC
             LIMIT ?

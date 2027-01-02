@@ -5,8 +5,9 @@
 入场追价与净 bps 的相关性（描述性，非因果）、最低佣金对名义额的侵蚀。
 
 口径：PLAYBOOK_SIM 已平仓、exit_price>0、净额已知、exclusion_reason 为空；
-bps = Σ净 / Σ入场名义 × 1e4；按 ET trade_date 聚类。EXT 不写 playbook_instructions，
-计划价覆盖率预期为 0，不是数据缺失 bug。只读（mode=ro + query_only），不写库不推送。
+bps = Σ净 / Σ入场名义 × 1e4；按 ET trade_date 聚类。EXT 指令仅为记录投影，
+本报告计划价 join 仍只认 metadata.playbook_instruction_id，不按 decision_id 反挂 DA 计划。
+只读（mode=ro + query_only），不写库不推送。
 
 用法：PYTHONPATH=. venv/bin/python scripts/loss_decomposition_report.py --days 90 --out /tmp/loss.json
 """

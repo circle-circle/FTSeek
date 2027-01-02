@@ -66,6 +66,7 @@ DAILY_LLM_SQL = """SELECT
             GROUP BY p2.decision_id
            HAVING COUNT(*) = 1)
      )
+     AND COALESCE(pi.decision_id, '') NOT LIKE 'EXT-%'
    WHERE (tr.trade_date = ? OR substr(tr.exit_time, 1, 10) = ?)
      AND tr.source_type IN ('PLAYBOOK_SIM', 'PLAYBOOK_LIVE')
      AND (tr.exit_reason IS NULL OR tr.exit_reason != 'PHANTOM_RECONCILE_VOID')

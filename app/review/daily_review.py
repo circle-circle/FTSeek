@@ -855,7 +855,8 @@ class DailyReviewGenerator:
                 "SELECT id, symbol, direction, decision_id, skip_reason, "
                 "json_extract(raw_instruction_json, '$.admission.original_direction') "
                 "AS admission_original_direction FROM playbook_instructions "
-                "WHERE date = ? AND (direction IN ('BUY','SELL_SHORT') "
+                "WHERE date = ? AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' "
+                "AND (direction IN ('BUY','SELL_SHORT') "
                 "OR skip_reason = 'entry_confirm_reversed' OR skip_reason LIKE 'admission:%')",
                 (date,)
             )
@@ -871,7 +872,8 @@ class DailyReviewGenerator:
             #   NULL 保留式 — 未平仓单仍计为已执行; 原缺 → 幽灵对账冲销行
             #   被当作真实成交, 可把未执行指令误判为"已执行"/制造假 unplanned)
             instruction_identities = self._query(
-                "SELECT id, date, symbol, direction, decision_id FROM playbook_instructions"
+                "SELECT id, date, symbol, direction, decision_id FROM playbook_instructions "
+                "WHERE COALESCE(decision_id,'') NOT LIKE 'EXT-%'"
             )
             trades = self._query(
                 "SELECT id, symbol, direction, trade_date, decision_id, metadata_json "
@@ -971,7 +973,8 @@ class DailyReviewGenerator:
                 "SELECT id, symbol, direction, executed, execution_state, outcome, "
                 "execution_price, skip_reason, decision_id, raw_instruction_json "
                 "FROM playbook_instructions "
-                "WHERE date = ? AND (direction IN ('BUY','SELL_SHORT') "
+                "WHERE date = ? AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' "
+                "AND (direction IN ('BUY','SELL_SHORT') "
                 "OR skip_reason = 'entry_confirm_reversed' OR skip_reason LIKE 'admission:%') ORDER BY id",
                 (date,)
             )
@@ -1314,7 +1317,8 @@ class DailyReviewGenerator:
             rows = self._query(
                 f"SELECT direction, executed, ({playbook_source_sql()}) AS source, "
                 "COUNT(*) as cnt FROM playbook_instructions "
-                "WHERE date = ? GROUP BY direction, executed, source",
+                "WHERE date = ? AND COALESCE(decision_id,'') NOT LIKE 'EXT-%' "
+                "GROUP BY direction, executed, source",
                 (date,)
             )
             total = sum(r['cnt'] for r in rows)

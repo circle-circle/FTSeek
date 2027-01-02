@@ -1573,7 +1573,8 @@ class TradingScheduler:
         try:
             rows = conn.execute(
                 "SELECT DISTINCT symbol FROM playbook_instructions "
-                "WHERE date=? AND direction IN ('BUY','SELL_SHORT')", (today,)).fetchall()
+                "WHERE date=? AND direction IN ('BUY','SELL_SHORT') "
+                "AND COALESCE(decision_id,'') NOT LIKE 'EXT-%'", (today,)).fetchall()
             return {r[0] for r in rows if r[0]}
         finally:
             conn.close()
