@@ -114,6 +114,8 @@ def _max_open_notional_limit():
 #   ⇒ 提到 3.0 理论上把每笔均值 +0.26% → +1.32% (供给 161→57 笔; 现役口径 46→约 32 笔)。
 #   ⚠️ 两样本**同窗口**(06-22→09-16) ⇒ 非真样本外; 按既定转正门槛(双窗口)未擅自改默认值。
 #   开: EXT_ENTRY_CHANGE_PCT=3.0 (无需改码/重启)
+# 2027-01-02 口径标注: 当前 .env.us 的 EXT_ENTRY_CHG_BAND 已覆盖生产主闸；本参数仍服务
+#   空带/带解析失败回滚、replay 与 overnight shadow，非零引用，不能删除或改默认值。
 ENTRY_CHANGE_PCT = float(os.getenv("EXT_ENTRY_CHANGE_PCT", "2.0"))
 MIN_VOLUME = 200000        # 盘前量门槛 (未分档时的全时段默认)
 # 量闸按时段分档 (RFC-100, 2026-09-23 用户裁「中」): 格式 "4-7:20000,8-9:200000" (ET 小时闭区间)。
@@ -151,6 +153,8 @@ MIN_ASK_DEPTH_RATIO = float(os.getenv("EXT_ENTRY_MIN_ASK_DEPTH_RATIO", "1.0"))
 #   守卫: e[0].period (财季末) 距今必须在 [-7, N] 天内; 缺失/不可解析/超龄一律 fail-closed。
 #   N=150 依据: 财季末→披露常规滞后 30~90 天, 150 天已容纳晚披露者, 而上一季记录
 #   (距今 ~170-270 天) 必被拦下。回滚/调参: env EXT_EARNINGS_MAX_PERIOD_AGE_DAYS。
+# 2027-01-02 口径标注: calendar_actual 已是生产主判据；本参数仍被 legacy_period 回滚及
+#   新旧判据影子分类实读，非零引用，保留原值与原行为。
 EARNINGS_MAX_PERIOD_AGE_DAYS = int(os.getenv("EXT_EARNINGS_MAX_PERIOD_AGE_DAYS", "150"))
 
 # ── 2026-09-23 P0 判据②口径修正 (DEB-20260923 §2.1/§14.3, RFC-097) ──
@@ -309,11 +313,15 @@ def _ext_blacklist_shadow_enabled() -> bool:
 
 
 def _ext_blacklist_set():
-    """黑名单归一化集合 (剥 US. 由 _get_global_blacklist 完成); 读取失败/空 → 空集 fail-open。"""
+    """黑名单归一化集合；读取失败仍按既有 fail-open 返空，但显式留下准入风险告警。"""
     try:
         from app.utils.watchlist_manager import get_watchlist_manager
         return set(get_watchlist_manager()._get_global_blacklist() or [])
-    except Exception:
+    except Exception as exc:
+        _log.warning(
+            "[ext-entry] 黑名单读取异常，沿用 fail-open：禁票可能通过 EXT 准入 "
+            "(本批不改变真实准入): %s", exc, exc_info=True,
+        )
         return set()
 
 
@@ -2053,6 +2061,8 @@ def _pretrade_gate(
         "ask_volume": float(quote.get("ask_volume", 0) or 0),
         "executable_volume": executable_volume,
         "spread_pct": spread_pct,
+        # 仅把已取得的交易所时戳带到最终提交留痕；不触发新报价请求或新鲜度门。
+        "quote_ts": quote.get("quote_ts"),
         "round_trip_fee_est": fee["total"],
         "round_trip_fee_pct": round(fee_pct, 4),
     }, None
@@ -2548,8 +2558,13 @@ def _research_pass_real(
     ordered = 0
     try:
         held = _held_symbols()
-    except Exception:
-        held = set()
+    except Exception as exc:
+        # 仅收紧研究臂的重复送单防护：持仓读不到时本轮逐票跳过，绝不把未知当成未持有。
+        held = None
+        _log.warning(
+            "[ext-entry] 研究臂已持仓读取失败，本轮候选全部跳过以防重复送单: %s",
+            exc, exc_info=True,
+        )
     for item in pool:
         if X1_MODE and x1_opened >= X1_MAX_NEW_PER_DAY:
             counts["x1_daily_limit"] = counts.get("x1_daily_limit", 0) + 1
@@ -2560,6 +2575,12 @@ def _research_pass_real(
             break
         symbol = item["symbol"]
         source = str(item.get("_source") or "?")
+        if held is None:
+            counts["research_held_read_failed"] = (
+                counts.get("research_held_read_failed", 0) + 1
+            )
+            _record_research_funnel(session, today, item, "reject", "held_read_failed")
+            continue
         if symbol in held:
             _record_research_funnel(session, today, item, "reject", "held")
             continue
@@ -2627,6 +2648,7 @@ def _research_pass_real(
                 earnings_stub, False,
                 position_usd=position_usd, grade=grade, structure=structure,
                 gate_mode=RESEARCH_GATE_MODE,
+                decision_context={"decision_price": item["px"], "pretrade": gate},
             )
             result["decision_price"] = item["px"]
             result["pretrade"] = gate
@@ -4400,6 +4422,7 @@ def collect(session, dry=False):
                         earnings or {}, dry,
                         position_usd=position_usd, grade=grade, structure=structure,
                         side=_direction,
+                        decision_context={"decision_price": price, "pretrade": gate},
                     )
                     result["decision_price"] = price
                     result["pretrade"] = gate
@@ -4491,7 +4514,8 @@ def _ext_entry_risk_shadow(symbol, qty, entry_px, session, side, decision_id, in
 
     记什么
     ------
-    ① 跨夜敞口口径: EXT 仓只写 SL 不写 TP (cohort B 允许隔夜), 止盈完全依赖出场引擎;
+    ① 跨夜敞口口径: EXT 仓只写 SL 不写 TP，止盈依赖出场引擎；EOD 净盈利平仓，
+       仅净水下 W_WEEK 仓可豁免且最多持有 5 个交易日，不能把入场候选标成“必然可隔夜”。
        这里落每笔入场的名义/SL/最大亏损, 供事后算"若强制 TP 或不许跨夜会怎样"。
     ② 跨臂方向: 当日 DA 对同一标的的方向 (若此刻已出卡) 与 EXT 方向是否相反。
        **DA 卡是 08:33 ET 批量生成的** (11-09 实测 created_at 全为 13:33:48Z),
@@ -4537,7 +4561,9 @@ def _ext_entry_risk_shadow(symbol, qty, entry_px, session, side, decision_id, in
             "notional": round(notional, 2),
             "sl": round(init_sl, 4), "sl_pct": round(sl_pct, 4) if sl_pct is not None else None,
             "max_loss_usd": round(max_loss, 2) if max_loss is not None else None,
-            "cross_night_candidate": True,      # EXT cohort B 允许隔夜
+            # 仅表示进入 EOD 隔夜规则评估，不表示实际获准持夜；持夜由届时净 PnL 与 W_WEEK 决定。
+            "eod_overnight_eval_candidate": True,
+            "overnight_rule": "EOD_NET_PROFIT_CLOSE;NET_UNDERWATER_W_WEEK_EXEMPTION_MAX_5_TRADING_DAYS",
             "has_tp": False,                     # EXT 写入路径不落 TP (现状)
             "da_available": da_available, "da_direction": da_direction,
             "direction_conflict": bool(da_available and da_direction and da_direction != ext_dir),
@@ -4616,7 +4642,9 @@ def _write_open_position(
                                GRADE_A_CERT_LOCK_PCT if grade == "A"
                                else GRADE_B_CERT_LOCK_PCT
                            ),
-                           "cohort": "B",  # 2026-09-17 用户裁: EXT 仓可隔夜 (cohort B + PLAYBOOK_SIM 默认允许, 盈利跳过 PRE_CLOSE_EXIT)
+                           # cohort 是出场路由键，不能改名：EOD 净盈利平仓；仅净水下
+                           # W_WEEK 仓豁免隔夜，且自入场起最多持有 5 个交易日。
+                           "cohort": "B",
                            "stop_loss": init_sl,           # 盘中 monitor_playbook_sim_exits 读此键做 SL
                            "stop_source": "rule_engine_initial_sl",
                            # RFC-126: admission 统一口径 verdict 留痕 (record-only, 不拦单)。
@@ -4701,6 +4729,60 @@ AFTERHOURS_NEW_ENTRY_PAUSE = (
 )
 
 
+_SUBMISSION_DECISION_UNITS = {
+    "original_decision_price_usd": "USD/share",
+    "bid_usd": "USD/share",
+    "ask_usd": "USD/share",
+    "spread_bps": "bps; (ask-bid)/midpoint*10000",
+    "quote_age_seconds": "seconds",
+    "vwap_usd": "USD/share",
+    "gap_pct": "percent",
+}
+
+
+def _trace_number(value, *, positive=False):
+    """只规范化既有内存值；非法/非有限数记 None，不取数、不抛错、不造门。"""
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or (positive and number <= 0):
+        return None
+    return number
+
+
+def _submission_decision_trace(decision_context, structure, chg):
+    """最终提交点的只读决策快照；全部来自既有闸链输入，缺值显式为 JSON null。"""
+    context = decision_context if isinstance(decision_context, dict) else {}
+    gate = context.get("pretrade") if isinstance(context.get("pretrade"), dict) else {}
+    metrics = structure if isinstance(structure, dict) else {}
+    decision_price = _trace_number(context.get("decision_price"), positive=True)
+    bid = _trace_number(gate.get("bid"), positive=True)
+    ask = _trace_number(gate.get("ask"), positive=True)
+    spread_bps = None
+    if bid is not None and ask is not None and ask >= bid:
+        midpoint = (bid + ask) / 2.0
+        if midpoint > 0:
+            spread_bps = round((ask - bid) / midpoint * 10000.0, 4)
+    try:
+        quote_age_seconds = _quote_age_seconds(gate.get("quote_ts"))
+    except Exception as exc:
+        # 留痕异常必须保持下单路径不变；时间源异常只让该字段缺失。
+        _log.warning("[ext-entry] 提交留痕报价龄计算失败 (记 null，不影响下单): %s", exc)
+        quote_age_seconds = None
+    return {
+        "original_decision_price_usd": decision_price,
+        "bid_usd": bid,
+        "ask_usd": ask,
+        "spread_bps": spread_bps,
+        "quote_age_seconds": quote_age_seconds,
+        "vwap_usd": _trace_number(metrics.get("vwap"), positive=True),
+        "gap_pct": _trace_number(chg),
+        "spread_bps_basis": "midpoint",
+        "units": dict(_SUBMISSION_DECISION_UNITS),
+    }
+
+
 def _record_ext_instruction_intent(
     *, decision_id, symbol, qty, price, stop_loss, session, side,
     broker_env, raw_context,
@@ -4781,7 +4863,7 @@ def _record_reconciled_ext_instruction(row, fallback_session, today, snapshot=No
 def _execute(
     symbol, qty, price, session, chg, vol, earn, dry,
     position_usd=None, grade="B", structure=None, gate_mode="strict",
-    side="LONG",
+    side="LONG", decision_context=None,
 ):
     if session == "afterhours" and AFTERHOURS_NEW_ENTRY_PAUSE:
         # 只拦新仓; 落一条审计让 S0 在暂停期也能看到「本会被拦的是谁」(严格臂候选不在研究漏斗里)。
@@ -4799,13 +4881,13 @@ def _execute(
         return _execute_account_locked(
             symbol, qty, price, session, chg, vol, earn, dry,
             position_usd=position_usd, grade=grade, structure=structure,
-            gate_mode=gate_mode, side=side)
+            gate_mode=gate_mode, side=side, decision_context=decision_context)
 
 
 def _execute_account_locked(
     symbol, qty, price, session, chg, vol, earn, dry,
     position_usd=None, grade="B", structure=None, gate_mode="strict",
-    side="LONG",
+    side="LONG", decision_context=None,
 ):
     """SIM 真下单: 买入→等成交→写 open_positions(含 initial_sl 规则引擎兜底). 用户裁方案1.
     SIM 无券商STOP, 止损靠 ①开盘 monitor_playbook_sim_exits 读 initial_sl ②盘前 tighten exit executor.
@@ -4961,6 +5043,23 @@ def _execute_account_locked(
         ext_did = f"EXT-{_today_et()}-{symbol}-{session}"
         planned_stop = round(float(price) * (
             1 + float(STOP_PCT) / 100 * (1 if side == "LONG" else -1)), 2)
+        try:
+            submission_decision = _submission_decision_trace(
+                decision_context, structure, chg
+            )
+        except Exception as _trace_error:
+            # 决策留痕是 record-only；即使构造快照异常，也必须按原参数继续提交。
+            _log.warning(
+                "[ext-entry] 提交决策留痕构造失败 (字段记 null，不影响下单): %s",
+                _trace_error, exc_info=True,
+            )
+            submission_decision = {
+                key: None for key in _SUBMISSION_DECISION_UNITS
+            }
+            submission_decision.update({
+                "spread_bps_basis": "midpoint",
+                "units": dict(_SUBMISSION_DECISION_UNITS),
+            })
         _record_ext_instruction_intent(
             decision_id=ext_did, symbol=symbol, qty=qty, price=price,
             stop_loss=planned_stop, session=session, side=side,
@@ -4968,6 +5067,7 @@ def _execute_account_locked(
             raw_context={
                 **rec, "experiment_arm": _experiment_arm(),
                 "source": "extended_hours_entry", "record_only": True,
+                "submission_decision": submission_decision,
             },
         )
         ret, data = tctx.place_order(price=price, qty=qty, code=symbol, trd_side=trd_side,

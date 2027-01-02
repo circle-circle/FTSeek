@@ -10,6 +10,7 @@
 
 | 事项 | 下一机械点 | 证据 |
 |---|---|---|
+| EXT 工程修正（held fail-close／留痕／标签） | 主会话统一部署；下一 EXT 自然 tick 核故障不重复送单及 `raw_instruction_json.submission_decision` 字段/null，不新增门 | `docs/debates/DEB-20270102-ext-instruction-and-strategy-review.md` §4.3；核心69P＋黑名单48P，未重启/未提交 |
 | R0 净风险/净 RR | 12-31自然审计已验`da_net_risk_summary_v1`：fills3/valid3/geometry3/coverage1.0/provisional0，费用与几何缺失均0、realized_R<−1=0；后续自然审计持续核 | `docs/debates/DEB-20261225-stop-loss-and-net-rr-design.md` §11 |
 | D0 首日有限修复真实 SIM canary | 下一自然 D0-eligible tick 验证 50/50 分配、patient 状态与旧实验隔离；2027-09-30 死线 | `docs/decisions/RFC-20261228-sim.md` §18–19 |
 | DA/EXT 源头质量与供给可观测性 | 根因修复已实施并回放：PTEN prev_close 11.22→11.03；GNVR双缺失改ANALYSIS_UNAVAILABLE不再调LLM；下一自然运行验证；degraded/RR差异/来源缺口继续治理 | `docs/debates/DEB-20261225-symbol-supply-and-source-validity-audit.md` §10 |
@@ -62,6 +63,7 @@
 
 | 事项 | 待裁边界 | 证据 |
 |---|---|---|
+| 2027-01-02 EXT分段结算与执行留痕（RFC-245） | **已落地**：`ext_segment_pnl_report.py`三段拆分（原始1m同基准、费用两口径）；研究臂held异常逐票跳过零送单、隔夜标签纠偏、死参保留标注；`submission_decision`留决策价/bid/ask/点差bps/报价龄秒/VWAP缺口，订单kwargs不变。主会话69P。MainPID3043603冒烟8/8，4个未平仓一致。**读数**：盘前段+$753.57(t=0.60、CI跨零)、RTH+$482.06、隔夜−$1841.98 ⇒ 亏损集中隔夜段，盘前edge未确认。**不做**：滑点门、放宽财报门、做空扩张、强制EOD平仓。未提交commit | `docs/debates/DEB-20270102-ext-instruction-and-strategy-review.md` §四、`docs/decisions/RFC-245-ext-segment-pnl-and-submission-evidence.md`；产物 `/tmp/ext_segment_pnl_20270102.json` |
 | 2027-01-02 EXT复用指令表记录意图（RFC-244，只记录不切下单） | EXT在意图/接单/成交/撤单/建仓/恢复各点写 playbook_instructions，真实成交且建仓成功才executed=1；DA候选与PlaybookService均排除EXT，复盘审计不混算；记录故障不影响下单、订单kwargs一致、同did幂等。主会话59P、实现方20P；4个旧配额失败为12-18账本重建测试桩未隔离已修并补反例。MainPID3033391冒烟8/8，4个未平仓一致。**下一步**：自然窗逐笔对齐后再议统一提交/恢复（须影子）。另告警合并窗已更正为双job恢复周六凌晨覆盖。未提交commit | `docs/decisions/RFC-244-ext-instruction-intent-recording.md`、`docs/CONTROL-LOOP-LEDGER.md` 2027-01-02合并窗更正 |
 | 2027-01-02 候选与方向规则评审+几何硬校验（RFC-243） | **已落地**：共享几何校验接入写库与最终下单，缺字段不拦、EXT不接线，近30天267行回放0拦截，335P/143P；价格口径影子脚本就绪（dry-run零取数零写盘，未装cron未切实时）。MainPID3017642冒烟8/8，4个未平仓一致。**规则审计**：多数候选规则有效，失真在scanner拒绝未分因、DA报价龄/借券门结构性失效、财报Prompt 3日vs硬门24h、gate与adapter置信14处分叉。**回放**：22 DA日648票修正方向语义后方向变化0、仅22票置信与20票gate变化，7笔成交均PASS→WARN无本可避免成交 ⇒ 低优先语义项，不改方向。**待裁**：confidence SSOT、财报口径、报价龄/借券门修或退、实时口径切换。未提交commit | `docs/debates/DEB-20270102-candidate-and-direction-rules.md` §一–§六、`docs/decisions/RFC-243-instruction-geometry-guard.md` |
 | 2027-01-02 数据正确性专项（价格基准/DA度量/ET日界） | **已落地**：日K显式 autype/source/as_of/fetched_at，旧条目与降级标UNKNOWN，NONE分离命名空间不主动拉取；IC/Shadow PnL/复盘MTM及多报告跨基输出UNKNOWN（SNDK假收益+87.5%已消除），实时ATR/prev_close/SL-TP未改；仓外DA度量拆分任务成功与有效覆盖、重发不计fresh、as_of带时区、fallback标UNAVAILABLE（212P/1S）；execution_flow按ET日逐行换算。主会话91P+106P，配额探测固定日期夹具超时已改动态9P。MainPID2988363冒烟8/8，4个未平仓一致。**未做**：实时取数口径另批影子、历史账本写库订正、候选/方向规则。未提交commit | `docs/debates/DEB-20270102-data-correctness-entry-chain.md` §一–§四 |

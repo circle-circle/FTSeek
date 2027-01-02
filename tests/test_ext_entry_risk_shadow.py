@@ -53,7 +53,8 @@ def test_shadow_writes_required_keys(monkeypatch, tmp_path):
     assert out.exists(), "影子文件未生成"
     row = json.loads(out.read_text().strip().splitlines()[-1])
     for k in ("ts", "date", "symbol", "side", "ext_direction", "session", "entry_px",
-              "qty", "notional", "sl", "sl_pct", "max_loss_usd", "cross_night_candidate",
+              "qty", "notional", "sl", "sl_pct", "max_loss_usd",
+              "eod_overnight_eval_candidate", "overnight_rule",
               "has_tp", "da_available", "da_direction", "direction_conflict", "decision_id"):
         assert k in row, f"缺键 {k}"
     assert row["symbol"] == "US.TEST"
@@ -62,7 +63,11 @@ def test_shadow_writes_required_keys(monkeypatch, tmp_path):
     assert row["max_loss_usd"] == pytest.approx(50.0)
     assert row["sl_pct"] == pytest.approx(-5.0)
     assert row["has_tp"] is False
-    assert row["cross_night_candidate"] is True
+    assert row["eod_overnight_eval_candidate"] is True
+    assert row["overnight_rule"] == (
+        "EOD_NET_PROFIT_CLOSE;NET_UNDERWATER_W_WEEK_EXEMPTION_MAX_5_TRADING_DAYS"
+    )
+    assert "cross_night_candidate" not in row
 
 
 def test_direction_conflict_detected(monkeypatch, tmp_path):

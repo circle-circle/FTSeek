@@ -104,13 +104,15 @@ def test_blacklist_set_from_single_source(real_blacklist):
     assert mod._ext_blacklist_set() == real_blacklist
 
 
-def test_blacklist_set_fail_open_on_reader_error(monkeypatch):
+def test_blacklist_set_fail_open_on_reader_error(monkeypatch, caplog):
     wm = get_watchlist_manager()
 
     def _boom():
         raise RuntimeError("config down")
     monkeypatch.setattr(wm, "_get_global_blacklist", _boom)
-    assert mod._ext_blacklist_set() == set()
+    with caplog.at_level("WARNING"):
+        assert mod._ext_blacklist_set() == set()
+    assert "禁票可能通过 EXT 准入" in caplog.text
 
 
 def test_blacklist_set_fail_open_on_import_error(monkeypatch):

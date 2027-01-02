@@ -145,10 +145,11 @@ def _research_environment(monkeypatch, movers=None, earnings=None,
 
     def default_execute(symbol, qty, price, session, chg, vol, earn, dry,
                         position_usd=None, grade="B", structure=None,
-                        gate_mode="strict", side="LONG"):   # side: 2026-09-23 RFC-099
+                        gate_mode="strict", side="LONG", decision_context=None):
         executed.append({
             "symbol": symbol, "qty": qty, "price": price, "session": session,
             "earn": earn, "grade": grade, "gate_mode": gate_mode, "side": side,
+            "decision_context": decision_context,
         })
         return {"ok": True, "buy_order_id": f"OID-{symbol}",
                 "filled_qty": qty, "avg_fill_price": price}
@@ -261,6 +262,8 @@ def test_collect_real_orders_calendar_missing_candidate_with_tag(
     assert executed[0]["gate_mode"] == "research_momentum"
     assert executed[0]["earn"]["surprise_pct"] is None          # 无财报事件存根
     assert executed[0]["earn"]["gate_mode"] == "research_momentum"
+    assert executed[0]["decision_context"]["decision_price"] == CANDIDATE["px"]
+    assert executed[0]["decision_context"]["pretrade"]["bid"] == QUOTE["bid"]
     ok_rows = [r for r in results if r.get("ok")]
     assert ok_rows and ok_rows[0]["gate_mode"] == "research_momentum"
     # attempts 打标 + opened_today 计数
@@ -269,6 +272,49 @@ def test_collect_real_orders_calendar_missing_candidate_with_tag(
     assert attempt["gate_mode"] == "research_momentum"
     assert attempt["status"] == "opened"
     assert state["opened_today"][f"{today}:premarket"] == 1
+
+
+def test_research_held_read_failure_skips_every_submission(monkeypatch, caplog):
+    """持仓权威读失败不得退化成空集；同一已持票在本轮也不能再次送单。"""
+    attempts = {}
+    funnel = []
+    monkeypatch.setattr(executor, "X1_MODE", False)
+    monkeypatch.setattr(
+        executor, "_held_symbols",
+        lambda: (_ for _ in ()).throw(sqlite3.OperationalError("held unavailable")),
+    )
+    monkeypatch.setattr(
+        executor, "_execute",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("held read failure must not reach order submission")
+        ),
+    )
+    monkeypatch.setattr(
+        executor, "_record_research_funnel",
+        lambda session, today, item, stage, reason="": funnel.append(
+            (item["symbol"], stage, reason)
+        ),
+    )
+    pool = [
+        {"symbol": "US.DUP", "_source": "rank"},
+        {"symbol": "US.DUP", "_source": "rank"},
+    ]
+    counts = {}
+
+    with caplog.at_level("WARNING"):
+        total, session = executor._research_pass_real(
+            pool, "premarket", "2027-01-02", None,
+            {"attempts": attempts}, attempts, {}, "2027-01-02:premarket",
+            0, 0, 9, [], [], counts,
+        )
+
+    assert (total, session) == (0, 0)
+    assert attempts == {}
+    assert counts["research_held_read_failed"] == 2
+    assert counts["research_ordered"] == 0
+    assert funnel == [("US.DUP", "reject", "held_read_failed")] * 2
+    assert "研究臂已持仓读取失败" in caplog.text
+    assert "重复送单" in caplog.text
 
 
 def test_collect_dry_lists_research_candidates_without_state(

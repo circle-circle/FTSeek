@@ -204,16 +204,47 @@ def test_instruction_recording_failure_preserves_order_result_and_exact_paramete
         "US.FAKE", 100, 10.0, "premarket", 3.0, 300000.0,
         {"surprise_pct": 10.0, "period": "2026-06-30"},
     )
+    submission_kwargs = {
+        "structure": {"vwap": 9.95},
+        "decision_context": {
+            "decision_price": 10.0,
+            "pretrade": {
+                "bid": 9.99, "ask": 10.01,
+                "quote_ts": "2026-09-17 03:59:45",
+            },
+        },
+    }
 
     baseline_context = FakeTradeContext()
     monkeypatch.setattr(entry_executor, "_open_trade_context", lambda: baseline_context)
-    baseline = entry_executor._execute(*args, dry=False)
+    baseline = entry_executor._execute(*args, dry=False, **submission_kwargs)
     assert baseline["ok"] is True, baseline
     with sqlite3.connect(entry_environment) as connection:
         booked = connection.execute(
             "SELECT execution_state,executed,broker_order_status FROM playbook_instructions"
         ).fetchone()
         assert booked == ("BOOKED", 1, "FILLED_ALL")
+        raw = json.loads(connection.execute(
+            "SELECT raw_instruction_json FROM playbook_instructions"
+        ).fetchone()[0])
+        trace = raw["submission_decision"]
+        assert trace["original_decision_price_usd"] == pytest.approx(10.0)
+        assert trace["bid_usd"] == pytest.approx(9.99)
+        assert trace["ask_usd"] == pytest.approx(10.01)
+        assert trace["spread_bps"] == pytest.approx(20.0)
+        assert trace["spread_bps_basis"] == "midpoint"
+        assert trace["quote_age_seconds"] == pytest.approx(15.0)
+        assert trace["vwap_usd"] == pytest.approx(9.95)
+        assert trace["gap_pct"] == pytest.approx(3.0)
+        assert trace["units"] == {
+            "original_decision_price_usd": "USD/share",
+            "bid_usd": "USD/share",
+            "ask_usd": "USD/share",
+            "spread_bps": "bps; (ask-bid)/midpoint*10000",
+            "quote_age_seconds": "seconds",
+            "vwap_usd": "USD/share",
+            "gap_pct": "percent",
+        }
         for table in ("open_positions", "trade_records", "playbook_instructions"):
             connection.execute(f"DELETE FROM {table}")
 
@@ -228,7 +259,10 @@ def test_instruction_recording_failure_preserves_order_result_and_exact_paramete
         lambda *args, **kwargs: (_ for _ in ()).throw(sqlite3.OperationalError("receipt unavailable")),
     )
     with caplog.at_level("WARNING"):
-        failed_recording = entry_executor._execute(*args, dry=False)
+        # 对照组不带 decision_context：留痕增删与记录故障都不得改变业务结果或订单 kwargs。
+        failed_recording = entry_executor._execute(
+            *args, dry=False, structure=submission_kwargs["structure"]
+        )
     assert failed_recording["ok"] is True, failed_recording
     baseline.pop("position_id")
     failed_recording.pop("position_id")
@@ -237,8 +271,27 @@ def test_instruction_recording_failure_preserves_order_result_and_exact_paramete
     failed_recording.pop("ts")
     assert failed_recording == baseline
     assert failure_context.placed == baseline_context.placed
+    assert len(baseline_context.placed) == 1
+    placed = baseline_context.placed[0]
+    assert set(placed) == {
+        "price", "qty", "code", "trd_side", "order_type", "trd_env", "acc_id",
+        "time_in_force", "session", "remark",
+    }
+    assert placed["price"] == 10.0 and placed["qty"] == 100
+    assert placed["code"] == "US.FAKE" and placed["remark"] == "ext_entry"
     assert "意图记录失败 (不影响下单)" in caplog.text
     assert "回执记录失败 (不影响订单)" in caplog.text
+
+
+def test_submission_decision_trace_missing_values_serialize_as_null():
+    trace = entry_executor._submission_decision_trace(None, None, None)
+
+    for field in entry_executor._SUBMISSION_DECISION_UNITS:
+        assert trace[field] is None
+    decoded = json.loads(json.dumps(trace))
+    for field in entry_executor._SUBMISSION_DECISION_UNITS:
+        assert field in decoded and decoded[field] is None
+    assert decoded["units"] == entry_executor._SUBMISSION_DECISION_UNITS
 
 
 def test_entry_grade_controls_certainty_lock_metadata(
